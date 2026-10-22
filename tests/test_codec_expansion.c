@@ -86,6 +86,12 @@ static int exp16_decoder(const uint8_t* input, int32_t input_len,
   return output_len;
 }
 
+/* Prefilter that always fails; with disposable output its result is discarded. */
+static int failing_prefilter(blosc2_prefilter_params* params) {
+  BLOSC_UNUSED_PARAM(params);
+  return 1;
+}
+
 CUTEST_TEST_DATA(expansion) {
   blosc2_cparams cparams;
   blosc2_dparams dparams;
@@ -277,18 +283,417 @@ CUTEST_TEST_TEST(expansion) {
   blosc2_free_ctx(dctx);
   free(cbuffer);
 
-  /* Schunk append must fail closed: it sizes the chunk buffer as
-     nbytes + BLOSC2_MAX_OVERHEAD, leaving no room for the expansion.
-     Callers will be made expansion-aware in the chaining work. */
+  /* A constant stream must not fall back to the run-length encoding: that
+     encoding stores the stream's value in cleartext, bypassing the codec.
+     Expansion-declaring codecs must refuse to emit it. */
+  cparams = data->cparams;
+  cparams.compcode = EXPANSION_CODEC16;
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  memset(src, 0x5A, (size_t)isize);
+  cbuffer = malloc((size_t)isize + 1024);
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, isize + 1024);
+  CUTEST_ASSERT("Run-length encodings must be refused for expanding codecs",
+                cbytes == BLOSC2_ERROR_CODEC_EXPANSION);
+  blosc2_free_ctx(cctx);
+  free(cbuffer);
+  for (int i = 0; i < CHUNKSIZE; i++) {
+    src[i] = i * 33;
+  }
+
+  /* Same for a disposable prefilter output: it must not be encoded as a
+     fake run of 0s that readers materialize without involving the codec. */
+  blosc2_prefilter_params preparams = {0};
+  preparams.output_is_disposable = true;
+  cparams.prefilter = failing_prefilter;
+  cparams.preparams = &preparams;
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbuffer = malloc((size_t)isize + 1024);
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, isize + 1024);
+  CUTEST_ASSERT("Disposable outputs must be refused for expanding codecs",
+                cbytes == BLOSC2_ERROR_CODEC_EXPANSION);
+  blosc2_free_ctx(cctx);
+  free(cbuffer);
+
+  /* Reader-side enforcement: a forged chunk pairing an expansion-declaring
+     compcode with bypass encodings must not release plaintext.  Compress with
+     a regular codec (which emits the encodings) and then patch the header's
+     compcode to the expanding codec.  Header bytes: 2 = flags (compformat in
+     bits 5-7), 22 = udcompcode (extended header). */
+  cparams = data->cparams;
+  cparams.compcode = BLOSC_BLOSCLZ;
+  cparams.blocksize = isize / 2;
+
+  /* Runs of 0s (stream lengths of 0): first block all zeros, second all 0x5A,
+     so that the chunk is not re-encoded as a special-value chunk. */
+  memset(src, 0, (size_t)isize / 2);
+  memset((uint8_t*)src + isize / 2, 0x5A, (size_t)isize / 2);
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbuffer = malloc((size_t)isize + 1024);
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, isize + 1024);
+  CUTEST_ASSERT("Error compressing with a regular codec", cbytes > 0);
+  blosc2_free_ctx(cctx);
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+  memset(dest, 0, (size_t)isize);
+  dbytes = blosc2_decompress_ctx(dctx, cbuffer, cbytes, dest, isize);
+  CUTEST_ASSERT("Error decompressing the runs of 0s", dbytes == isize);
+  CUTEST_ASSERT("Runs of 0s data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+  blosc2_free_ctx(dctx);
+
+  /* Once the chunk pretends to come from the expanding codec, the runs are
+     refused rather than materialized without the codec. */
+  cbuffer[2] = (uint8_t)((cbuffer[2] & 0x1F) | (BLOSC_UDCODEC_FORMAT << 5));
+  cbuffer[22] = EXPANSION_CODEC16;
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+  dbytes = blosc2_decompress_ctx(dctx, cbuffer, cbytes, dest, isize);
+  CUTEST_ASSERT("Forged runs of 0s must be refused for expanding codecs",
+                dbytes == BLOSC2_ERROR_CODEC_EXPANSION);
+  CUTEST_ASSERT("Expansion capability not propagated to the decompression context",
+                dctx->codec_max_expansion == EXPANSION_NBYTES);
+  blosc2_free_ctx(dctx);
+
+  /* A run of a non-zero byte (a negative stream length + token). */
+  memset(src, 0x5A, (size_t)isize);
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, isize + 1024);
+  CUTEST_ASSERT("Error compressing a constant stream with a regular codec", cbytes > 0);
+  blosc2_free_ctx(cctx);
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+  memset(dest, 0, (size_t)isize);
+  dbytes = blosc2_decompress_ctx(dctx, cbuffer, cbytes, dest, isize);
+  CUTEST_ASSERT("Error decompressing the constant run", dbytes == isize);
+  CUTEST_ASSERT("Constant run data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+  blosc2_free_ctx(dctx);
+
+  cbuffer[2] = (uint8_t)((cbuffer[2] & 0x1F) | (BLOSC_UDCODEC_FORMAT << 5));
+  cbuffer[22] = EXPANSION_CODEC16;
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+  dbytes = blosc2_decompress_ctx(dctx, cbuffer, cbytes, dest, isize);
+  CUTEST_ASSERT("A forged constant run must be refused for expanding codecs",
+                dbytes == BLOSC2_ERROR_CODEC_EXPANSION);
+  blosc2_free_ctx(dctx);
+
+  /* Partial reads must fail closed too. */
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+  dbytes = blosc2_getitem_ctx(dctx, cbuffer, cbytes, 0, 4, dest,
+                              4 * (int32_t)sizeof(int32_t));
+  CUTEST_ASSERT("A forged constant run must be refused on partial reads",
+                dbytes == BLOSC2_ERROR_CODEC_EXPANSION);
+  blosc2_free_ctx(dctx);
+
+  /* A raw-copy stream (cbytes == neblock) is a cleartext bypass as well. */
+  uint32_t xorshift = 0x12345678u;
+  for (int i = 0; i < CHUNKSIZE; i++) {
+    xorshift ^= xorshift << 13;
+    xorshift ^= xorshift >> 17;
+    xorshift ^= xorshift << 5;
+    src[i] = (int32_t)xorshift;
+  }
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, isize + 1024);
+  CUTEST_ASSERT("Error compressing raw streams with a regular codec", cbytes > 0);
+  blosc2_free_ctx(cctx);
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+  memset(dest, 0, (size_t)isize);
+  dbytes = blosc2_decompress_ctx(dctx, cbuffer, cbytes, dest, isize);
+  CUTEST_ASSERT("Error decompressing the raw streams", dbytes == isize);
+  CUTEST_ASSERT("Raw stream data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+  blosc2_free_ctx(dctx);
+
+  cbuffer[2] = (uint8_t)((cbuffer[2] & 0x1F) | (BLOSC_UDCODEC_FORMAT << 5));
+  cbuffer[22] = EXPANSION_CODEC16;
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+  dbytes = blosc2_decompress_ctx(dctx, cbuffer, cbytes, dest, isize);
+  CUTEST_ASSERT("Forged raw streams must be refused for expanding codecs",
+                dbytes == BLOSC2_ERROR_CODEC_EXPANSION);
+  blosc2_free_ctx(dctx);
+  free(cbuffer);
+  for (int i = 0; i < CHUNKSIZE; i++) {
+    src[i] = i * 33;
+  }
+
+  /* The whole-chunk memcpy fallbacks must be refused for expanding codecs:
+     they store the plaintext without ever involving the codec.  First
+     clevel 0... */
+  cparams = data->cparams;
+  cparams.compcode = EXPANSION_CODEC16;
+  cparams.clevel = 0;
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbuffer = malloc((size_t)isize + 1024);
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, isize + 1024);
+  CUTEST_ASSERT("clevel 0 must be refused for expanding codecs",
+                cbytes == BLOSC2_ERROR_CODEC_EXPANSION);
+  blosc2_free_ctx(cctx);
+
+  /* ... then a buffer too small to compress (smaller than
+     BLOSC_MIN_BUFFERSIZE)... */
+  cparams = data->cparams;
+  cparams.compcode = EXPANSION_CODEC16;
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbytes = blosc2_compress_ctx(cctx, src, 16, cbuffer, 256);
+  CUTEST_ASSERT("Small buffers must be refused for expanding codecs",
+                cbytes == BLOSC2_ERROR_CODEC_EXPANSION);
+  blosc2_free_ctx(cctx);
+
+  /* ... and a destination too small for the header + block starts. */
+  cparams = data->cparams;
+  cparams.compcode = EXPANSION_CODEC16;
+  cparams.blocksize = 1024;
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, 64);
+  CUTEST_ASSERT("A too-small destination must be refused for expanding codecs",
+                cbytes == BLOSC2_ERROR_CODEC_EXPANSION);
+  blosc2_free_ctx(cctx);
+  free(cbuffer);
+
+  /* Regular codecs keep the fallbacks: clevel 0 and tiny buffers memcpy,
+     and a small destination keeps the legacy "did not fit" 0 return. */
+  cparams = data->cparams;
+  cparams.compcode = BLOSC_BLOSCLZ;
+  cparams.clevel = 0;
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbuffer = malloc((size_t)isize + 1024);
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, isize + 1024);
+  CUTEST_ASSERT("clevel 0 with a regular codec must still memcpy", cbytes > 0);
+  blosc2_free_ctx(cctx);
+
+  cparams = data->cparams;
+  cparams.compcode = BLOSC_BLOSCLZ;
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbytes = blosc2_compress_ctx(cctx, src, 16, cbuffer, 256);
+  CUTEST_ASSERT("Small buffers with a regular codec must still memcpy", cbytes > 0);
+  blosc2_free_ctx(cctx);
+
+  cparams = data->cparams;
+  cparams.compcode = BLOSC_BLOSCLZ;
+  cparams.blocksize = 1024;
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, 64);
+  CUTEST_ASSERT("Regular codecs must keep the did-not-fit 0 return", cbytes == 0);
+  blosc2_free_ctx(cctx);
+  free(cbuffer);
+
+  /* Dictionary training emits raw sample copies of the input without
+     invoking the codec.  It cannot be combined with an expanding codec:
+     use_dict is gated to LZ4/LZ4HC/ZSTD (which never declare expansion), so
+     the combination is rejected at parameter validation. */
+  cparams = data->cparams;
+  cparams.compcode = EXPANSION_CODEC16;
+  cparams.use_dict = 1;
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbuffer = malloc((size_t)isize + 1024);
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, isize + 1024);
+  CUTEST_ASSERT("Dictionary training must not be reachable for expanding codecs",
+                cbytes == BLOSC2_ERROR_CODEC_PARAM);
+  blosc2_free_ctx(cctx);
+
+  cparams = data->cparams;
+  cparams.compcode = BLOSC_LZ4;
+  cparams.use_dict = 1;
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, isize + 1024);
+  CUTEST_ASSERT("Dictionary training with a regular codec must keep working", cbytes > 0);
+  blosc2_free_ctx(cctx);
+  free(cbuffer);
+
+  /* A per-stream output budget of zero (ntbytes already at destsize) must be
+     refused for expanding codecs rather than degrade to a raw copy. */
+  cparams = data->cparams;
+  cparams.compcode = EXPANSION_CODEC16;
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbuffer = malloc(1024);
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, 36);
+  CUTEST_ASSERT("A zero per-stream budget must be refused for expanding codecs",
+                cbytes == BLOSC2_ERROR_CODEC_EXPANSION);
+  blosc2_free_ctx(cctx);
+
+  cparams = data->cparams;
+  cparams.compcode = BLOSC_BLOSCLZ;
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, 36);
+  CUTEST_ASSERT("Regular codecs must keep the did-not-fit 0 return", cbytes == 0);
+  blosc2_free_ctx(cctx);
+  free(cbuffer);
+
+  /* Special-value chunks (zeros, uninit, NaNs, repeated values) are
+     materialized by readers without involving the codec, so creating them
+     must be refused for expanding codecs. */
+  uint8_t special_dest[BLOSC_EXTENDED_HEADER_LENGTH + sizeof(int32_t)];
+  int32_t repeatval = 0x01020304;
+  cparams = data->cparams;
+  cparams.compcode = EXPANSION_CODEC16;
+  rc = blosc2_chunk_zeros(cparams, isize, special_dest, sizeof(special_dest));
+  CUTEST_ASSERT("zeros chunks must be refused for expanding codecs",
+                rc == BLOSC2_ERROR_CODEC_EXPANSION);
+  rc = blosc2_chunk_uninit(cparams, isize, special_dest, sizeof(special_dest));
+  CUTEST_ASSERT("uninit chunks must be refused for expanding codecs",
+                rc == BLOSC2_ERROR_CODEC_EXPANSION);
+  rc = blosc2_chunk_nans(cparams, isize, special_dest, sizeof(special_dest));
+  CUTEST_ASSERT("nans chunks must be refused for expanding codecs",
+                rc == BLOSC2_ERROR_CODEC_EXPANSION);
+  rc = blosc2_chunk_repeatval(cparams, isize, special_dest, sizeof(special_dest), &repeatval);
+  CUTEST_ASSERT("repeatval chunks must be refused for expanding codecs",
+                rc == BLOSC2_ERROR_CODEC_EXPANSION);
+
+  /* Regular codecs keep them. */
+  cparams.compcode = BLOSC_BLOSCLZ;
+  rc = blosc2_chunk_zeros(cparams, isize, special_dest, sizeof(special_dest));
+  CUTEST_ASSERT("zeros chunks with a regular codec must keep working",
+                rc == BLOSC_EXTENDED_HEADER_LENGTH);
+  rc = blosc2_chunk_repeatval(cparams, isize, special_dest, sizeof(special_dest), &repeatval);
+  CUTEST_ASSERT("repeatval chunks with a regular codec must keep working",
+                rc == BLOSC_EXTENDED_HEADER_LENGTH + (int32_t)sizeof(int32_t));
+
+  /* The same refusals apply through the schunk special-fill API (both its
+     in-memory and frame paths build on the blosc2_chunk_* constructors). */
+  cparams = data->cparams;
+  cparams.compcode = EXPANSION_CODEC16;
+  blosc2_storage storage_fill = {.cparams=&cparams, .dparams=&data->dparams};
+  blosc2_schunk* schunk_fill = blosc2_schunk_new(&storage_fill);
+  CUTEST_ASSERT("Error creating the schunk", schunk_fill != NULL);
+  int64_t fill_rc = blosc2_schunk_fill_special(schunk_fill, 1000, BLOSC2_SPECIAL_ZERO,
+                                               1000 * (int32_t)sizeof(int32_t));
+  CUTEST_ASSERT("Special fills must be refused for expanding codecs", fill_rc < 0);
+  blosc2_schunk_free(schunk_fill);
+
+  cparams.compcode = BLOSC_BLOSCLZ;
+  blosc2_storage storage_fill_ok = {.cparams=&cparams, .dparams=&data->dparams};
+  blosc2_schunk* schunk_fill_ok = blosc2_schunk_new(&storage_fill_ok);
+  CUTEST_ASSERT("Error creating the schunk", schunk_fill_ok != NULL);
+  fill_rc = blosc2_schunk_fill_special(schunk_fill_ok, 1000, BLOSC2_SPECIAL_ZERO,
+                                       1000 * (int32_t)sizeof(int32_t));
+  CUTEST_ASSERT("Special fills with a regular codec must keep working", fill_rc == 1);
+  blosc2_schunk_free(schunk_fill_ok);
+
+  /* Reader-side: a forged special-value chunk paired with an
+     expansion-declaring compcode must be refused rather than materialized
+     without the codec.  Header bytes: 2 = flags (compformat in bits 5-7),
+     22 = udcompcode (extended header). */
+  cparams = data->cparams;
+  cparams.compcode = BLOSC_BLOSCLZ;
+  uint8_t special_chunk[BLOSC_EXTENDED_HEADER_LENGTH + sizeof(int32_t)];
+  rc = blosc2_chunk_zeros(cparams, isize, special_chunk, BLOSC_EXTENDED_HEADER_LENGTH);
+  CUTEST_ASSERT("Error creating a zeros chunk", rc == BLOSC_EXTENDED_HEADER_LENGTH);
+
+  /* Positive control: the special chunk decodes fine with its own codec. */
+  memset(dest, 0xFF, (size_t)isize);
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+  dbytes = blosc2_decompress_ctx(dctx, special_chunk, rc, dest, isize);
+  CUTEST_ASSERT("Error decompressing the special chunk", dbytes == isize);
+  for (int i = 0; i < CHUNKSIZE; i++) {
+    if (dest[i] != 0) {
+      CUTEST_ASSERT("Special chunk data mismatch", 0);
+    }
+  }
+  blosc2_free_ctx(dctx);
+
+  /* Forged: attribute the special chunk to the expanding codec. */
+  special_chunk[2] = (uint8_t)((special_chunk[2] & 0x1F) | (BLOSC_UDCODEC_FORMAT << 5));
+  special_chunk[22] = EXPANSION_CODEC16;
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+  dbytes = blosc2_decompress_ctx(dctx, special_chunk, rc, dest, isize);
+  CUTEST_ASSERT("Forged special chunks must be refused for expanding codecs",
+                dbytes == BLOSC2_ERROR_CODEC_EXPANSION);
+  blosc2_free_ctx(dctx);
+
+  /* Partial reads must fail closed too. */
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+  dbytes = blosc2_getitem_ctx(dctx, special_chunk, rc, 0, 4, dest,
+                              4 * (int32_t)sizeof(int32_t));
+  CUTEST_ASSERT("Forged special chunks must be refused on partial reads",
+                dbytes == BLOSC2_ERROR_CODEC_EXPANSION);
+  blosc2_free_ctx(dctx);
+
+  /* Reader-side: a forged memcpy'ed chunk paired with an expansion-declaring
+     compcode must be refused too — its payload is a plaintext copy that never
+     went through the codec. */
+  cparams = data->cparams;
+  cparams.compcode = BLOSC_BLOSCLZ;
+  cparams.clevel = 0;   /* forces the memcpy'ed chunk format */
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbuffer = malloc((size_t)isize + BLOSC_EXTENDED_HEADER_LENGTH + 1024);
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer,
+                               isize + BLOSC_EXTENDED_HEADER_LENGTH + 1024);
+  CUTEST_ASSERT("Error creating the memcpy'ed chunk",
+                cbytes == BLOSC_EXTENDED_HEADER_LENGTH + isize);
+  blosc2_free_ctx(cctx);
+
+  /* Positive control: the memcpy'ed chunk decodes fine with its own codec. */
+  memset(dest, 0, (size_t)isize);
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+  dbytes = blosc2_decompress_ctx(dctx, cbuffer, cbytes, dest, isize);
+  CUTEST_ASSERT("Error decompressing the memcpy'ed chunk", dbytes == isize);
+  CUTEST_ASSERT("Memcpy'ed chunk data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+  blosc2_free_ctx(dctx);
+
+  /* Forged: attribute it to the expanding codec. */
+  cbuffer[2] = (uint8_t)((cbuffer[2] & 0x1F) | (BLOSC_UDCODEC_FORMAT << 5));
+  cbuffer[22] = EXPANSION_CODEC16;
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+  dbytes = blosc2_decompress_ctx(dctx, cbuffer, cbytes, dest, isize);
+  CUTEST_ASSERT("Forged memcpy'ed chunks must be refused for expanding codecs",
+                dbytes == BLOSC2_ERROR_CODEC_EXPANSION);
+  blosc2_free_ctx(dctx);
+
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+  dbytes = blosc2_getitem_ctx(dctx, cbuffer, cbytes, 0, 4, dest,
+                              4 * (int32_t)sizeof(int32_t));
+  CUTEST_ASSERT("Forged memcpy'ed chunks must be refused on partial reads",
+                dbytes == BLOSC2_ERROR_CODEC_EXPANSION);
+  blosc2_free_ctx(dctx);
+  free(cbuffer);
+
+  /* Schunk append accounts for the per-stream expansion, so incompressible
+     data appends (and reads back) fine... */
   cparams = data->cparams;
   cparams.compcode = EXPANSION_CODEC16;
   blosc2_storage storage16 = {.cparams=&cparams, .dparams=&data->dparams};
   blosc2_schunk* schunk16 = blosc2_schunk_new(&storage16);
   CUTEST_ASSERT("Error creating the schunk", schunk16 != NULL);
   int64_t nchunks = blosc2_schunk_append_buffer(schunk16, src, isize);
-  CUTEST_ASSERT("Schunk append with an expanding codec must fail closed",
+  CUTEST_ASSERT("Schunk append with an expanding codec must work", nchunks == 1);
+  memset(dest, 0, (size_t)isize);
+  dbytes = blosc2_schunk_decompress_chunk(schunk16, 0, dest, isize);
+  CUTEST_ASSERT("Error decompressing the appended chunk", dbytes == isize);
+  CUTEST_ASSERT("Round-trip data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+
+  /* ...while data that would need a bypass encoding keeps failing closed. */
+  memset(src, 0, (size_t)isize);
+  nchunks = blosc2_schunk_append_buffer(schunk16, src, isize);
+  CUTEST_ASSERT("Appends needing bypass encodings must keep failing closed",
                 nchunks == BLOSC2_ERROR_CODEC_EXPANSION);
   blosc2_schunk_free(schunk16);
+  for (int i = 0; i < CHUNKSIZE; i++) {
+    src[i] = i * 33;
+  }
 
   /* Out-of-range expansions are rejected at registration time. */
   blosc2_codec badcodec;
@@ -307,6 +712,50 @@ CUTEST_TEST_TEST(expansion) {
   badcodec.max_expansion = 0;
   rc = blosc2_register_codec(&badcodec);
   CUTEST_ASSERT("Zero max_expansion must be accepted", rc == BLOSC2_ERROR_SUCCESS);
+
+  /* The expansion capability is resolved at use time, not at context
+     creation: a codec registered after the contexts were created must still
+     trigger the refusals, and regular round-trips must keep working. */
+  const int late_compcode = 165;
+  cparams = data->cparams;
+  cparams.compcode = late_compcode;   /* not registered yet */
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  CUTEST_ASSERT("Unregistered codecs must not declare expansion at creation",
+                cctx->codec_max_expansion == 0);
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+
+  /* Register the codec only now. */
+  blosc2_codec latecodec = exp16;
+  latecodec.compcode = late_compcode;
+  latecodec.complib = late_compcode;
+  rc = blosc2_register_codec(&latecodec);
+  CUTEST_ASSERT("Error registering the late codec", rc == BLOSC2_ERROR_SUCCESS);
+
+  /* Write side: the guards must fire even though the cctx predates the codec. */
+  memset(src, 0x5A, (size_t)isize);
+  cbuffer = malloc((size_t)isize + 1024);
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, isize + 1024);
+  CUTEST_ASSERT("Late registration must not disable the write-side refusals",
+                cbytes == BLOSC2_ERROR_CODEC_EXPANSION);
+  CUTEST_ASSERT("Expansion capability must be re-resolved at compression time",
+                cctx->codec_max_expansion == EXPANSION_NBYTES);
+
+  /* Regular data must still round-trip through the late-registered codec,
+     with both contexts predating the registration. */
+  for (int i = 0; i < CHUNKSIZE; i++) {
+    src[i] = i * 33;
+  }
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, isize + 1024);
+  CUTEST_ASSERT("Error compressing with the late-registered codec", cbytes > 0);
+  memset(dest, 0, (size_t)isize);
+  dbytes = blosc2_decompress_ctx(dctx, cbuffer, cbytes, dest, isize);
+  CUTEST_ASSERT("Error decompressing with the late-registered codec", dbytes == isize);
+  CUTEST_ASSERT("Round-trip data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+  blosc2_free_ctx(cctx);
+  blosc2_free_ctx(dctx);
+  free(cbuffer);
 
   return BLOSC2_ERROR_SUCCESS;
 }

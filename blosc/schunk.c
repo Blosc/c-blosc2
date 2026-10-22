@@ -1455,13 +1455,54 @@ int64_t blosc2_schunk_delete_chunk(blosc2_schunk *schunk, int64_t nchunk) {
 }
 
 
+/* Size the destination buffer for compressing a chunk of `nbytes` with the
+   super-chunk's context.  Besides the regular bound, account for the
+   worst-case per-stream expansion declared by the codec, mirroring the
+   per-stream accounting in blosc_c (each stream reserves its declared
+   expansion plus a length prefix, plus the header and the bstarts). */
+static int32_t chunk_compress_destsize(blosc2_schunk *schunk, int32_t nbytes) {
+  int32_t max_expansion = schunk->cctx->codec_max_expansion;
+  if (max_expansion <= 0) {
+    return nbytes + BLOSC2_MAX_OVERHEAD;
+  }
+
+  int32_t blocksize = schunk->cctx->blocksize;
+  if (blocksize <= 0 && schunk->cctx->tuner_id == BLOSC_STUNE) {
+    /* Resolve the automatic blocksize exactly as
+       initialize_context_compression will, so the stream count below
+       matches the real compression.  This pins the same value stune would
+       compute during the compression itself. */
+    int32_t saved_sourcesize = schunk->cctx->sourcesize;
+    schunk->cctx->sourcesize = nbytes;
+    if (blosc_stune_next_blocksize(schunk->cctx) == BLOSC2_ERROR_SUCCESS) {
+      blocksize = schunk->cctx->blocksize;
+    }
+    schunk->cctx->sourcesize = saved_sourcesize;
+  }
+  if (blocksize <= 0) {
+    /* The layout is not predictable (e.g. a user tuner): keep the legacy
+       sizing and let the compression fail closed if the chunk does not fit. */
+    return nbytes + BLOSC2_MAX_OVERHEAD;
+  }
+
+  int64_t nblocks = ((int64_t)nbytes + blocksize - 1) / blocksize;
+  int64_t nstreams = nblocks * schunk->cctx->typesize;
+  int64_t destsize = (int64_t)nbytes + BLOSC_EXTENDED_HEADER_LENGTH +
+                     4 * nblocks + nstreams * (4 + max_expansion);
+  if (destsize > INT32_MAX) {
+    destsize = INT32_MAX;
+  }
+  return (int32_t)destsize;
+}
+
+
 /* Append a data buffer to a super-chunk. */
 int64_t blosc2_schunk_append_buffer(blosc2_schunk *schunk, const void *src, int32_t nbytes) {
-  uint8_t* chunk = malloc(nbytes + BLOSC2_MAX_OVERHEAD);
+  int32_t destsize = chunk_compress_destsize(schunk, nbytes);
+  uint8_t* chunk = malloc(destsize);
   schunk->current_nchunk = schunk->nchunks;
   /* Compress the src buffer using super-chunk context */
-  int cbytes = blosc2_compress_ctx(schunk->cctx, src, nbytes, chunk,
-                                   nbytes + BLOSC2_MAX_OVERHEAD);
+  int cbytes = blosc2_compress_ctx(schunk->cctx, src, nbytes, chunk, destsize);
   if (cbytes < 0) {
     free(chunk);
     return cbytes;
@@ -2170,8 +2211,9 @@ int blosc2_schunk_set_slice_buffer(blosc2_schunk *schunk, int64_t start, int64_t
       if (chunk_stop == schunk->nbytes % schunk->chunksize) {
         chunksize = chunk_stop;
       }
-      uint8_t *chunk = malloc(chunksize + BLOSC2_MAX_OVERHEAD);
-      if (blosc2_compress_ctx(schunk->cctx, src_ptr, chunksize, chunk, chunksize + BLOSC2_MAX_OVERHEAD) < 0) {
+      int32_t destsize = chunk_compress_destsize(schunk, chunksize);
+      uint8_t *chunk = malloc(destsize);
+      if (blosc2_compress_ctx(schunk->cctx, src_ptr, chunksize, chunk, destsize) < 0) {
         BLOSC_TRACE_ERROR("Cannot compress data of chunk ('%" PRId64 "').", nchunk);
         return BLOSC2_ERROR_FAILURE;
       }
@@ -2188,8 +2230,9 @@ int blosc2_schunk_set_slice_buffer(blosc2_schunk *schunk, int64_t start, int64_t
         return BLOSC2_ERROR_FAILURE;
       }
       memcpy(&data[chunk_start], src_ptr, chunk_stop - chunk_start);
-      uint8_t *chunk = malloc(nbytes + BLOSC2_MAX_OVERHEAD);
-      if (blosc2_compress_ctx(schunk->cctx, data, nbytes, chunk, nbytes + BLOSC2_MAX_OVERHEAD) < 0) {
+      int32_t destsize = chunk_compress_destsize(schunk, nbytes);
+      uint8_t *chunk = malloc(destsize);
+      if (blosc2_compress_ctx(schunk->cctx, data, nbytes, chunk, destsize) < 0) {
         BLOSC_TRACE_ERROR("Cannot compress data of chunk ('%" PRId64 "').", nchunk);
         return BLOSC2_ERROR_FAILURE;
       }

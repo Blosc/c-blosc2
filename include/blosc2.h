@@ -489,7 +489,11 @@ enum {
   BLOSC2_ERROR_MAX_BUFSIZE_EXCEEDED = -35,  //!< Max buffer size exceeded
   BLOSC2_ERROR_TUNER = -36,           //!< Tuner failure
   BLOSC2_ERROR_LOCK = -37,            //!< Frame lock failure
-  BLOSC2_ERROR_CODEC_EXPANSION = -38, //!< Codec expansion contract violated
+  BLOSC2_ERROR_CODEC_EXPANSION = -38, //!< Codec expansion contract violated: a codec
+                                      //!< that declares an expansion (e.g. encryption) was
+                                      //!< asked to produce or process a chunk using an
+                                      //!< encoding that bypasses the codec (run-length or
+                                      //!< raw-copy streams, special values, memcpy'ed chunks)
 };
 
 
@@ -2719,6 +2723,15 @@ typedef struct {
   //!< block (0, the default, means the codec never expands its input).  Codecs
   //!< whose output can be larger than their input (e.g. encryption) must set this
   //!< so that Blosc reserves enough output room for them.
+  //!<
+  //!< Declaring an expansion also opts the codec into a strict contract: every
+  //!< data stream must pass through the codec.  Blosc refuses to write, and
+  //!< refuses to read, chunks that combine an expansion-declaring codec with an
+  //!< encoding that materializes data without invoking the codec (run-length or
+  //!< raw-copy streams, special values, memcpy'ed chunks); such attempts fail
+  //!< with @ref BLOSC2_ERROR_CODEC_EXPANSION.  The encoder must also never return
+  //!< exactly the uncompressed size or 0 for a stream, as those values encode
+  //!< the raw-copy and "could not compress" meanings.
   // int (*free)(void* codec_params);
   // //!< Free the codec_params stored in blosc2_context.
 } blosc2_codec;
