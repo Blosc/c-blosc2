@@ -110,6 +110,9 @@ struct blosc2_context_s {
   blosc2_pthread_mutex_t jobs_mutex;    /* guards job_seq, end_threads, active_workers */
   blosc2_pthread_cond_t jobs_ready;     /* workers sleep here between jobs */
   blosc2_pthread_cond_t jobs_done;      /* main sleeps here until job completes */
+  int32_t codec_max_expansion;  /* Worst-case bytes the codec may add to a stream when
+                                 * compressing (0 = the codec never expands).  Set from
+                                 * the registered blosc2_codec at context setup. */
   // Add new fields here to avoid breaking the ABI.
 };
 

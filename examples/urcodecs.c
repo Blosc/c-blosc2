@@ -101,6 +101,7 @@ int main(void) {
   blosc2_codec udcodec;
   udcodec.compcode = 244;
   udcodec.version = 1;
+  udcodec.max_expansion = 0;
   udcodec.complib = 1;
   udcodec.compname = "udcodec";
   udcodec.encoder = codec_encoder;

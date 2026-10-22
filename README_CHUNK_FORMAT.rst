@@ -236,6 +236,7 @@ preceding it::
     +=======+=======+
 
 There are a couple of special cases for `int32_t csize`.  If zero, that means that the stream is fully made of zeros, *and* there is not a `cdata` section. The actual size of the stream is inferred from `blocksize` and whether or not the block is split.
+If it is equal to the uncompressed size of the stream, the stream is a raw copy of the block: `cdata` holds exactly those bytes and readers copy them verbatim. Writers use this encoding when the codec could not compress the stream at all.
 If negative, the stream is stored like this::
 
     +=======+=======+=======+
@@ -252,6 +253,8 @@ where **token** is a byte for providing different meanings to `int32_t csize`:
     Reserved for secondary codec. TODO: complete description
 :bits 6 and 7:
     Reserved for future use.
+
+A stream whose `csize` is *larger* than its uncompressed size is legal when the chunk's codec has declared an expansion (e.g. an encryption tag appended to the payload): `cdata` then holds `csize` bytes that are passed to the codec as-is.  Codecs that declare an expansion must never emit a stream whose `csize` equals its uncompressed size: it would be indistinguishable from the raw-copy encoding above, so writers refuse it.
 
 If bit 4 of the `flags` header field is set, each block is stored in a single data stream::
 

@@ -21,17 +21,19 @@ void register_codecs(void) {
   blosc2_codec ndlz;
   ndlz.compcode = BLOSC_CODEC_NDLZ;
   ndlz.version = 1;
+  ndlz.max_expansion = 0;
   ndlz.complib = BLOSC_CODEC_NDLZ;
   ndlz.encoder = &ndlz_compress;
   ndlz.decoder = &ndlz_decompress;
   ndlz.compname = "ndlz";
-  // ndlz.free = NULL; 
+  // ndlz.free = NULL;
   register_codec_private(&ndlz);
 
 #if defined(HAVE_ZFP)
   blosc2_codec zfp_acc;
   zfp_acc.compcode = BLOSC_CODEC_ZFP_FIXED_ACCURACY;
   zfp_acc.version = 1;
+  zfp_acc.max_expansion = 0;
   zfp_acc.complib = BLOSC_CODEC_ZFP_FIXED_ACCURACY;
   zfp_acc.encoder = &zfp_acc_compress;
   zfp_acc.decoder = &zfp_acc_decompress;
@@ -42,6 +44,7 @@ void register_codecs(void) {
   blosc2_codec zfp_prec;
   zfp_prec.compcode = BLOSC_CODEC_ZFP_FIXED_PRECISION;
   zfp_prec.version = 1;
+  zfp_prec.max_expansion = 0;
   zfp_prec.complib = BLOSC_CODEC_ZFP_FIXED_PRECISION;
   zfp_prec.encoder = &zfp_prec_compress;
   zfp_prec.decoder = &zfp_prec_decompress;
@@ -52,6 +55,7 @@ void register_codecs(void) {
   blosc2_codec zfp_rate;
   zfp_rate.compcode = BLOSC_CODEC_ZFP_FIXED_RATE;
   zfp_rate.version = 1;
+  zfp_rate.max_expansion = 0;
   zfp_rate.complib = BLOSC_CODEC_ZFP_FIXED_RATE;
   zfp_rate.encoder = &zfp_rate_compress;
   zfp_rate.decoder = &zfp_rate_decompress;
@@ -63,6 +67,7 @@ void register_codecs(void) {
   blosc2_codec openhtj2k;
   openhtj2k.compcode = BLOSC_CODEC_OPENHTJ2K;
   openhtj2k.version = 1;
+  openhtj2k.max_expansion = 0;
   openhtj2k.complib = BLOSC_CODEC_OPENHTJ2K;
   openhtj2k.encoder = NULL;
   openhtj2k.decoder = NULL;
@@ -73,6 +78,7 @@ void register_codecs(void) {
   blosc2_codec grok;
   grok.compcode = BLOSC_CODEC_GROK;
   grok.version = 1;
+  grok.max_expansion = 0;
   grok.complib = BLOSC_CODEC_GROK;
   grok.encoder = NULL;
   grok.decoder = NULL;
@@ -83,6 +89,7 @@ void register_codecs(void) {
   blosc2_codec openzl;
   openzl.compcode = BLOSC_CODEC_OPENZL;
   openzl.version = 1;
+  openzl.max_expansion = 0;
   openzl.complib = BLOSC_CODEC_OPENZL;
   openzl.encoder = NULL;
   openzl.decoder = NULL;
@@ -93,6 +100,7 @@ void register_codecs(void) {
   blosc2_codec j2k;
   j2k.compcode = BLOSC_CODEC_J2K;
   j2k.version = 1;
+  j2k.max_expansion = 0;
   j2k.complib = BLOSC_CODEC_J2K;
   j2k.encoder = NULL;
   j2k.decoder = NULL;
@@ -103,6 +111,7 @@ void register_codecs(void) {
   blosc2_codec htj2k;
   htj2k.compcode = BLOSC_CODEC_HTJ2K;
   htj2k.version = 1;
+  htj2k.max_expansion = 0;
   htj2k.complib = BLOSC_CODEC_HTJ2K;
   htj2k.encoder = NULL;
   htj2k.decoder = NULL;

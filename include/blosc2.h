@@ -489,6 +489,7 @@ enum {
   BLOSC2_ERROR_MAX_BUFSIZE_EXCEEDED = -35,  //!< Max buffer size exceeded
   BLOSC2_ERROR_TUNER = -36,           //!< Tuner failure
   BLOSC2_ERROR_LOCK = -37,            //!< Frame lock failure
+  BLOSC2_ERROR_CODEC_EXPANSION = -38, //!< Codec expansion contract violated
 };
 
 
@@ -2713,6 +2714,11 @@ typedef struct {
   //!< The codec encoder that is used during compression.
   blosc2_codec_decoder_cb decoder;
   //!< The codec decoder that is used during decompression.
+  int32_t max_expansion;
+  //!< Maximum number of bytes the encoder may add to the uncompressed size of a
+  //!< block (0, the default, means the codec never expands its input).  Codecs
+  //!< whose output can be larger than their input (e.g. encryption) must set this
+  //!< so that Blosc reserves enough output room for them.
   // int (*free)(void* codec_params);
   // //!< Free the codec_params stored in blosc2_context.
 } blosc2_codec;
