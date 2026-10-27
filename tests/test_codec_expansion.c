@@ -86,6 +86,59 @@ static int exp16_decoder(const uint8_t* input, int32_t input_len,
   return output_len;
 }
 
+/* Codec reached through the extended (v2) callbacks: like exp16, but logging
+   the coordinates of every stream it is asked to process. */
+#define V2_CODEC 166
+#define V2_MAX_LOG 128
+static int64_t v2_log_nchunk[V2_MAX_LOG];
+static int32_t v2_log_nblock[V2_MAX_LOG];
+static int32_t v2_log_nstream[V2_MAX_LOG];
+static bool v2_log_has_cparams[V2_MAX_LOG];
+static bool v2_log_has_dparams[V2_MAX_LOG];
+static int v2_nlog = 0;
+static bool v2_log_enabled = true;
+
+static void v2_log_reset(void) {
+  v2_nlog = 0;
+}
+
+static void v2_log_coords(blosc2_codec_params* params) {
+  if (!v2_log_enabled || v2_nlog >= V2_MAX_LOG) {
+    return;
+  }
+  v2_log_nchunk[v2_nlog] = params->nchunk;
+  v2_log_nblock[v2_nlog] = params->nblock;
+  v2_log_nstream[v2_nlog] = params->nstream;
+  v2_log_has_cparams[v2_nlog] = params->cparams != NULL;
+  v2_log_has_dparams[v2_nlog] = params->dparams != NULL;
+  v2_nlog++;
+}
+
+static int v2_encoder(blosc2_codec_params* params) {
+  v2_log_coords(params);
+  if (params->output_len < params->input_len + EXPANSION_NBYTES) {
+    /* Not enough room for the expansion: signal "could not compress". */
+    return 0;
+  }
+  memcpy(params->output, params->input, (size_t)params->input_len);
+  memset(params->output + params->input_len, EXPANSION_TAG, EXPANSION_NBYTES);
+  return params->input_len + EXPANSION_NBYTES;
+}
+
+static int v2_decoder(blosc2_codec_params* params) {
+  v2_log_coords(params);
+  if (params->input_len != params->output_len + EXPANSION_NBYTES) {
+    return BLOSC2_ERROR_DATA;
+  }
+  for (int i = 0; i < EXPANSION_NBYTES; i++) {
+    if (params->input[params->output_len + i] != EXPANSION_TAG) {
+      return BLOSC2_ERROR_DATA;
+    }
+  }
+  memcpy(params->output, params->input, (size_t)params->output_len);
+  return params->output_len;
+}
+
 /* Prefilter that always fails; with disposable output its result is discarded. */
 static int failing_prefilter(blosc2_prefilter_params* params) {
   BLOSC_UNUSED_PARAM(params);
@@ -117,7 +170,7 @@ CUTEST_TEST_TEST(expansion) {
   uint8_t* cbuffer = malloc((size_t)isize + 1024);
 
   /* The declared expansion reaches the compression context. */
-  blosc2_codec expcodec;
+  blosc2_codec expcodec = {0};
   expcodec.compname = "expander";
   expcodec.version = 1;
   expcodec.compcode = EXPANSION_CODEC;
@@ -172,7 +225,7 @@ CUTEST_TEST_TEST(expansion) {
   /* A codec that truly expands gets the output room it declared.  Before the
      output budget accounted for expansion, its cbytes > neblock was rejected
      with BLOSC2_ERROR_WRITE_BUFFER. */
-  blosc2_codec exp16;
+  blosc2_codec exp16 = {0};
   exp16.compname = "expander16";
   exp16.version = 1;
   exp16.compcode = EXPANSION_CODEC16;
@@ -182,6 +235,18 @@ CUTEST_TEST_TEST(expansion) {
   exp16.max_expansion = EXPANSION_NBYTES;
   rc = blosc2_register_codec(&exp16);
   CUTEST_ASSERT("Error registering the truly expanding codec", rc == BLOSC2_ERROR_SUCCESS);
+
+  /* The same behavior through the extended (v2) callbacks. */
+  blosc2_codec v2codec = {0};
+  v2codec.compname = "v2expander";
+  v2codec.version = 1;
+  v2codec.compcode = V2_CODEC;
+  v2codec.complib = V2_CODEC;
+  v2codec.encoder2 = v2_encoder;
+  v2codec.decoder2 = v2_decoder;
+  v2codec.max_expansion = EXPANSION_NBYTES;
+  rc = blosc2_register_codec(&v2codec);
+  CUTEST_ASSERT("Error registering the v2 codec", rc == BLOSC2_ERROR_SUCCESS);
 
   cparams = data->cparams;
   cparams.compcode = EXPANSION_CODEC16;
@@ -713,6 +778,46 @@ CUTEST_TEST_TEST(expansion) {
   rc = blosc2_register_codec(&badcodec);
   CUTEST_ASSERT("Zero max_expansion must be accepted", rc == BLOSC2_ERROR_SUCCESS);
 
+  /* If a codec defines both the legacy and the extended callbacks, the
+     extended ones take precedence. */
+  badcodec = exp16;
+  badcodec.compcode = 167;
+  badcodec.encoder2 = v2_encoder;
+  badcodec.decoder2 = v2_decoder;
+  rc = blosc2_register_codec(&badcodec);
+  CUTEST_ASSERT("Codecs defining both callback sets must be accepted",
+                rc == BLOSC2_ERROR_SUCCESS);
+
+  cparams = data->cparams;
+  cparams.compcode = 167;
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the compression context", cctx != NULL);
+  cbuffer = malloc((size_t)isize + 1024);
+  v2_log_reset();
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, isize + 1024);
+  CUTEST_ASSERT("Error compressing with the dual-callback codec", cbytes > 0);
+  CUTEST_ASSERT("The extended encoder must take precedence", v2_nlog > 0);
+  blosc2_free_ctx(cctx);
+
+  v2_log_reset();
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+  memset(dest, 0, (size_t)isize);
+  dbytes = blosc2_decompress_ctx(dctx, cbuffer, cbytes, dest, isize);
+  CUTEST_ASSERT("Error decompressing with the dual-callback codec", dbytes == isize);
+  CUTEST_ASSERT("Round-trip data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+  CUTEST_ASSERT("The extended decoder must take precedence", v2_nlog > 0);
+  blosc2_free_ctx(dctx);
+  free(cbuffer);
+
+  /* The version field is the codec's own: Blosc does not interpret it. */
+  badcodec = exp16;
+  badcodec.compcode = 169;
+  badcodec.version = 42;
+  rc = blosc2_register_codec(&badcodec);
+  CUTEST_ASSERT("The codec version field must remain free for the codec",
+                rc == BLOSC2_ERROR_SUCCESS);
+
   /* The expansion capability is resolved at use time, not at context
      creation: a codec registered after the contexts were created must still
      trigger the refusals, and regular round-trips must keep working. */
@@ -756,6 +861,151 @@ CUTEST_TEST_TEST(expansion) {
   blosc2_free_ctx(cctx);
   blosc2_free_ctx(dctx);
   free(cbuffer);
+
+  /* The extended callbacks receive the stream coordinates (nchunk, nblock,
+     nstream).  Shape of the workload below: isize=20000, typesize=4,
+     blocksize=4096 -> 5 blocks (4 full + 1 leftover); with split forced on,
+     each full block yields 4 streams and the leftover block 1 (the default
+     split heuristic only splits for the built-in fast codecs). */
+  cparams = data->cparams;
+  cparams.compcode = V2_CODEC;
+  cparams.blocksize = 4096;
+  cparams.splitmode = BLOSC_ALWAYS_SPLIT;
+  blosc2_storage v2storage = {.cparams=&cparams, .dparams=&data->dparams};
+  blosc2_schunk* v2schunk = blosc2_schunk_new(&v2storage);
+  CUTEST_ASSERT("Error creating the v2 schunk", v2schunk != NULL);
+
+  /* src[i] = i*33 has constant zero bytes in the upper lanes of the first
+     blocks (i*33 < 2^16 for small i), which the shuffle filter turns into
+     run-length streams; those are refused for expanding codecs.  Use
+     well-mixed data so that every stream reaches the codec. */
+  uint32_t v2_xorshift = 0x9E3779B9u;
+  for (int i = 0; i < CHUNKSIZE; i++) {
+    v2_xorshift ^= v2_xorshift << 13;
+    v2_xorshift ^= v2_xorshift >> 17;
+    v2_xorshift ^= v2_xorshift << 5;
+    src[i] = (int32_t)v2_xorshift;
+  }
+
+  v2_log_reset();
+  int64_t app_rc = blosc2_schunk_append_buffer(v2schunk, src, isize);
+  CUTEST_ASSERT("Error appending the first v2 chunk", app_rc == 1);
+  app_rc = blosc2_schunk_append_buffer(v2schunk, src, isize);
+  CUTEST_ASSERT("Error appending the second v2 chunk", app_rc == 2);
+
+  /* 2 chunks x (4 blocks x 4 streams + 1 leftover block x 1 stream). */
+  CUTEST_ASSERT("Every stream must reach the v2 encoder with its coordinates",
+                v2_nlog == 2 * (4 * 4 + 1));
+  int v2_idx = 0;
+  for (int64_t nchunk = 0; nchunk < 2; nchunk++) {
+    for (int32_t nblock = 0; nblock < 5; nblock++) {
+      int32_t nstreams_expected = nblock < 4 ? 4 : 1;
+      for (int32_t nstream = 0; nstream < nstreams_expected; nstream++) {
+        CUTEST_ASSERT("Encode coordinates mismatch",
+                      v2_log_nchunk[v2_idx] == nchunk &&
+                      v2_log_nblock[v2_idx] == nblock &&
+                      v2_log_nstream[v2_idx] == nstream);
+        CUTEST_ASSERT("The encoder must receive cparams, not dparams",
+                      v2_log_has_cparams[v2_idx] && !v2_log_has_dparams[v2_idx]);
+        v2_idx++;
+      }
+    }
+  }
+
+  /* Decoding through the schunk delivers the same coordinates. */
+  memset(dest, 0, (size_t)isize);
+  v2_log_reset();
+  dbytes = blosc2_schunk_decompress_chunk(v2schunk, 0, dest, isize);
+  CUTEST_ASSERT("Error decompressing the first v2 chunk", dbytes == isize);
+  CUTEST_ASSERT("Round-trip data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+  CUTEST_ASSERT("Every stream must reach the v2 decoder with its coordinates",
+                v2_nlog == 4 * 4 + 1);
+  v2_idx = 0;
+  for (int32_t nblock = 0; nblock < 5; nblock++) {
+    int32_t nstreams_expected = nblock < 4 ? 4 : 1;
+    for (int32_t nstream = 0; nstream < nstreams_expected; nstream++) {
+      CUTEST_ASSERT("Decode coordinates mismatch",
+                    v2_log_nchunk[v2_idx] == 0 &&
+                    v2_log_nblock[v2_idx] == nblock &&
+                    v2_log_nstream[v2_idx] == nstream);
+      CUTEST_ASSERT("The decoder must receive dparams, not cparams",
+                    v2_log_has_dparams[v2_idx] && !v2_log_has_cparams[v2_idx]);
+      v2_idx++;
+    }
+  }
+
+  /* The second chunk reports its own index. */
+  memset(dest, 0, (size_t)isize);
+  v2_log_reset();
+  dbytes = blosc2_schunk_decompress_chunk(v2schunk, 1, dest, isize);
+  CUTEST_ASSERT("Error decompressing the second v2 chunk", dbytes == isize);
+  CUTEST_ASSERT("Round-trip data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+  for (v2_idx = 0; v2_idx < v2_nlog; v2_idx++) {
+    CUTEST_ASSERT("The second chunk must decode with nchunk 1",
+                  v2_log_nchunk[v2_idx] == 1);
+  }
+  blosc2_schunk_free(v2schunk);
+
+  /* Without a schunk the codec still works, and sees nchunk = -1. */
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the v2 compression context", cctx != NULL);
+  cbuffer = malloc((size_t)isize + 1024);
+  v2_log_reset();
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, isize + 1024);
+  CUTEST_ASSERT("Error compressing without a schunk", cbytes > 0);
+  CUTEST_ASSERT("Every stream must reach the v2 encoder without a schunk",
+                v2_nlog == 4 * 4 + 1);
+  for (v2_idx = 0; v2_idx < v2_nlog; v2_idx++) {
+    CUTEST_ASSERT("Schunkless compression must report nchunk -1",
+                  v2_log_nchunk[v2_idx] == -1);
+  }
+  blosc2_free_ctx(cctx);
+
+  v2_log_reset();
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the v2 decompression context", dctx != NULL);
+  memset(dest, 0, (size_t)isize);
+  dbytes = blosc2_decompress_ctx(dctx, cbuffer, cbytes, dest, isize);
+  CUTEST_ASSERT("Error decompressing without a schunk", dbytes == isize);
+  CUTEST_ASSERT("Round-trip data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+  for (v2_idx = 0; v2_idx < v2_nlog; v2_idx++) {
+    CUTEST_ASSERT("Schunkless decompression must report nchunk -1",
+                  v2_log_nchunk[v2_idx] == -1);
+  }
+  blosc2_free_ctx(dctx);
+  free(cbuffer);
+
+  /* A threaded round-trip through the v2 codec; coordinates may interleave
+     across workers, so only the data is checked here.  Split mode is off
+     because its per-stream scratch sizing for expanding codecs is still
+     open work. */
+  cparams = data->cparams;
+  cparams.compcode = V2_CODEC;
+  cparams.blocksize = 4096;
+  cparams.nthreads = 4;
+  cparams.splitmode = BLOSC_NEVER_SPLIT;
+  cctx = blosc2_create_cctx(cparams);
+  CUTEST_ASSERT("Error creating the threaded v2 compression context", cctx != NULL);
+  cbuffer = malloc((size_t)isize + 1024);
+  v2_log_enabled = false;
+  cbytes = blosc2_compress_ctx(cctx, src, isize, cbuffer, isize + 1024);
+  CUTEST_ASSERT("Error compressing with threads", cbytes > 0);
+  blosc2_free_ctx(cctx);
+
+  blosc2_dparams v2_dparams_threaded = data->dparams;
+  v2_dparams_threaded.nthreads = 4;
+  dctx = blosc2_create_dctx(v2_dparams_threaded);
+  CUTEST_ASSERT("Error creating the threaded v2 decompression context", dctx != NULL);
+  memset(dest, 0, (size_t)isize);
+  dbytes = blosc2_decompress_ctx(dctx, cbuffer, cbytes, dest, isize);
+  CUTEST_ASSERT("Error decompressing with threads", dbytes == isize);
+  CUTEST_ASSERT("Round-trip data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+  blosc2_free_ctx(dctx);
+  free(cbuffer);
+  v2_log_enabled = true;
+  for (int i = 0; i < CHUNKSIZE; i++) {
+    src[i] = i * 33;
+  }
 
   return BLOSC2_ERROR_SUCCESS;
 }

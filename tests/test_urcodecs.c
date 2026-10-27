@@ -160,7 +160,7 @@ CUTEST_TEST_TEST(urcodecs) {
 
   int dsize;
 
-  blosc2_codec udcodec;
+  blosc2_codec udcodec = {0};
   udcodec.compname = "arange";
   udcodec.version = 1;
   udcodec.max_expansion = 0;

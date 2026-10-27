@@ -2705,6 +2705,48 @@ typedef int (* blosc2_codec_encoder_cb) (const uint8_t *input, int32_t input_len
 typedef int (* blosc2_codec_decoder_cb) (const uint8_t *input, int32_t input_len, uint8_t *output, int32_t output_len,
             uint8_t meta, blosc2_dparams *dparams, const void* chunk);
 
+/**
+ * @brief The parameters passed to the extended codec callbacks
+ * (@ref blosc2_codec_encoder2_cb and @ref blosc2_codec_decoder2_cb).
+ *
+ * Carries everything the legacy callbacks receive, plus the coordinates of
+ * the stream being processed: (@ref nchunk, @ref nblock, @ref nstream).
+ * Codecs that need a per-message nonce or position binding (e.g. encryption)
+ * can derive it deterministically from these.  Coordinates are always
+ * chunk-relative: partial reads, masked-out blocks and leftover blocks do not
+ * renumber them.  Note that this is not the same as the `codec_params` field
+ * of @ref blosc2_cparams, which is an opaque user-defined bag.
+ */
+typedef struct {
+  const uint8_t *input;
+  //!< The stream input data.
+  int32_t input_len;
+  //!< The input length (in bytes).
+  uint8_t *output;
+  //!< The output buffer.
+  int32_t output_len;
+  //!< The output length (in bytes).
+  uint8_t meta;
+  //!< The codec metadata (@ref blosc2_cparams.compcode_meta).
+  blosc2_cparams *cparams;
+  //!< The compression params (encode only; NULL on decode).
+  blosc2_dparams *dparams;
+  //!< The decompression params (decode only; NULL on encode).
+  const void *chunk;
+  //!< The context source buffer: the raw input data during compression, but
+  //!< the compressed chunk during decompression.  Same field, two meanings.
+  int64_t nchunk;
+  //!< The index of the chunk inside its schunk, or -1 when the operation is
+  //!< not attached to a schunk.
+  int32_t nblock;
+  //!< The index of the block inside the chunk.
+  int32_t nstream;
+  //!< The index of the stream inside the block (0 unless split mode is on).
+} blosc2_codec_params;
+
+typedef int (* blosc2_codec_encoder2_cb) (blosc2_codec_params *params);
+typedef int (* blosc2_codec_decoder2_cb) (blosc2_codec_params *params);
+
 typedef struct {
   uint8_t compcode;
   //!< The codec identifier.
@@ -2732,6 +2774,16 @@ typedef struct {
   //!< with @ref BLOSC2_ERROR_CODEC_EXPANSION.  The encoder must also never return
   //!< exactly the uncompressed size or 0 for a stream, as those values encode
   //!< the raw-copy and "could not compress" meanings.
+  blosc2_codec_encoder2_cb encoder2;
+  //!< The extended encoder, receiving @ref blosc2_codec_params with the
+  //!< stream coordinates.  When non-NULL, it takes precedence over
+  //!< @ref encoder.  Codecs may also define neither callback pair; their
+  //!< callbacks are resolved lazily on first use (dynamically loaded plugins).
+  //!< This field was added after @ref max_expansion, so out-of-tree plugins
+  //!< need to be recompiled against this header (and zero-initialize the
+  //!< struct) to register cleanly.
+  blosc2_codec_decoder2_cb decoder2;
+  //!< The extended decoder; see @ref encoder2.
   // int (*free)(void* codec_params);
   // //!< Free the codec_params stored in blosc2_context.
 } blosc2_codec;

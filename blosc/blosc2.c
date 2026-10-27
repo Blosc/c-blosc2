@@ -1231,7 +1231,7 @@ static bool get_run(const uint8_t* ip, const uint8_t* ip_bound) {
 
 /* Shuffle & compress a single block */
 static int blosc_c(struct thread_context* thread_context, int32_t bsize,
-                   int32_t leftoverblock, int32_t ntbytes, int32_t destsize,
+                   int32_t leftoverblock, int32_t nblock, int32_t ntbytes, int32_t destsize,
                    const uint8_t* src, const int32_t offset, uint8_t* dest,
                    uint8_t* tmp, uint8_t* tmp2) {
   blosc2_context* context = thread_context->parent_context;
@@ -1429,7 +1429,7 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
     else if (context->compcode > BLOSC2_DEFINED_CODECS_STOP) {
       for (int i = 0; i < g_ncodecs; ++i) {
         if (g_codecs[i].compcode == context->compcode) {
-          if (g_codecs[i].encoder == NULL) {
+          if (g_codecs[i].encoder == NULL && g_codecs[i].encoder2 == NULL) {
             // Dynamically load codec plugin
             if (fill_codec(&g_codecs[i]) < 0) {
               BLOSC_TRACE_ERROR("Could not load codec %d.", g_codecs[i].compcode);
@@ -1438,13 +1438,30 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
           }
           blosc2_cparams cparams;
           blosc2_ctx_get_cparams(context, &cparams);
-          cbytes = g_codecs[i].encoder(_src + j * neblock,
-                                        neblock,
-                                        dest,
-                                        maxout,
-                                        context->compcode_meta,
-                                        &cparams,
-                                        context->src);
+          if (g_codecs[i].encoder2 != NULL) {
+            blosc2_codec_params params;
+            params.input = _src + j * neblock;
+            params.input_len = neblock;
+            params.output = dest;
+            params.output_len = maxout;
+            params.meta = context->compcode_meta;
+            params.cparams = &cparams;
+            params.dparams = NULL;
+            params.chunk = context->src;
+            params.nchunk = context->schunk != NULL ? context->schunk->current_nchunk : -1;
+            params.nblock = nblock;
+            params.nstream = j;
+            cbytes = g_codecs[i].encoder2(&params);
+          }
+          else {
+            cbytes = g_codecs[i].encoder(_src + j * neblock,
+                                          neblock,
+                                          dest,
+                                          maxout,
+                                          context->compcode_meta,
+                                          &cparams,
+                                          context->src);
+          }
           goto urcodecsuccess;
         }
       }
@@ -2163,7 +2180,7 @@ static int blosc_d(
           thread_context->zfp_cell_nitems = 0;
           for (int i = 0; i < g_ncodecs; ++i) {
             if (g_codecs[i].compcode == context->compcode) {
-              if (g_codecs[i].decoder == NULL) {
+              if (g_codecs[i].decoder == NULL && g_codecs[i].decoder2 == NULL) {
                 // Dynamically load codec plugin
                 if (fill_codec(&g_codecs[i]) < 0) {
                   BLOSC_TRACE_ERROR("Could not load codec %d.", g_codecs[i].compcode);
@@ -2172,13 +2189,30 @@ static int blosc_d(
               }
               blosc2_dparams dparams;
               blosc2_ctx_get_dparams(context, &dparams);
-              nbytes = g_codecs[i].decoder(src,
-                                           cbytes,
-                                           _dest,
-                                           neblock,
-                                           context->compcode_meta,
-                                           &dparams,
-                                           context->src);
+              if (g_codecs[i].decoder2 != NULL) {
+                blosc2_codec_params params;
+                params.input = src;
+                params.input_len = cbytes;
+                params.output = _dest;
+                params.output_len = neblock;
+                params.meta = context->compcode_meta;
+                params.cparams = NULL;
+                params.dparams = &dparams;
+                params.chunk = context->src;
+                params.nchunk = context->schunk != NULL ? context->schunk->current_nchunk : -1;
+                params.nblock = nblock;
+                params.nstream = j;
+                nbytes = g_codecs[i].decoder2(&params);
+              }
+              else {
+                nbytes = g_codecs[i].decoder(src,
+                                             cbytes,
+                                             _dest,
+                                             neblock,
+                                             context->compcode_meta,
+                                             &dparams,
+                                             context->src);
+              }
               goto urcodecsuccess;
             }
           }
@@ -2260,7 +2294,7 @@ static int serial_blosc(struct thread_context* thread_context) {
       }
       else {
         /* Regular compression */
-        cbytes = blosc_c(thread_context, bsize, leftoverblock, ntbytes,
+        cbytes = blosc_c(thread_context, bsize, leftoverblock, j, ntbytes,
                          context->destsize,
                          vlblocks ? context->vlblock_sources[j] : context->src,
                          vlblocks ? 0 : j * context->blocksize,
@@ -4887,7 +4921,7 @@ static void t_blosc_do_job(void *ctxt)
           cbytes = (int32_t)bsize;
         }
         else {
-          cbytes = blosc_c(thcontext, bsize, leftoverblock, 0,
+          cbytes = blosc_c(thcontext, bsize, leftoverblock, nblock_, 0,
                            ebsize,
                            vlblocks ? context->vlblock_sources[nblock_] : src,
                            vlblocks ? 0 : nblock_ * blocksize,
@@ -4896,7 +4930,7 @@ static void t_blosc_do_job(void *ctxt)
         }
       }
       else {
-        cbytes = blosc_c(thcontext, bsize, leftoverblock, 0,
+        cbytes = blosc_c(thcontext, bsize, leftoverblock, nblock_, 0,
                          ebsize,
                          vlblocks ? context->vlblock_sources[nblock_] : src,
                          vlblocks ? 0 : nblock_ * blocksize,
@@ -5091,7 +5125,7 @@ static void t_blosc_do_job(void *ctxt) {
           cbytes = (int32_t)bsize;
         }
         else {
-          cbytes = blosc_c(thcontext, bsize, leftoverblock, 0,
+          cbytes = blosc_c(thcontext, bsize, leftoverblock, nblock_, 0,
                            ebsize,
                            vlblocks ? context->vlblock_sources[nblock_] : src,
                            vlblocks ? 0 : nblock_ * blocksize,
@@ -5100,7 +5134,7 @@ static void t_blosc_do_job(void *ctxt) {
         }
       }
       else {
-        cbytes = blosc_c(thcontext, bsize, leftoverblock, 0,
+        cbytes = blosc_c(thcontext, bsize, leftoverblock, nblock_, 0,
                          ebsize,
                          vlblocks ? context->vlblock_sources[nblock_] : src,
                          vlblocks ? 0 : nblock_ * blocksize,
