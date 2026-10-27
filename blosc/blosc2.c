@@ -392,9 +392,7 @@ int blosc2_compname_to_compcode(const char* compname) {
 }
 
 
-/* Maximum expansion (in bytes) declared by the registered codec for a compcode.
-   Built-in codecs, as well as unknown or unregistered compcodes, never expand,
-   so this returns 0 for them. */
+/* Maximum expansion (in bytes) declared by the codec registered for a compcode (0 if unregistered or undeclared). */
 static int32_t find_codec_max_expansion(int compcode) {
   for (int i = 0; i < g_ncodecs; ++i) {
     if (g_codecs[i].compcode == compcode) {
@@ -884,23 +882,16 @@ static int blosc2_initialize_context_from_header(blosc2_context* context, blosc_
   if (context->compcode == BLOSC_UDCODEC_FORMAT) {
     context->compcode = header->udcompcode;
   }
-  /* Reader-side half of the expansion contract: decompression needs to
-     recognize bypass encodings (runs, raw streams) that store data without
-     involving the codec, and refuse them for expansion-declaring codecs. */
+  /* Resolve the codec's declared expansion so reader-side bypass encodings can be refused. */
   context->codec_max_expansion = find_codec_max_expansion(context->compcode);
   if (context->codec_max_expansion > 0 &&
       ((header->blosc2_flags >> 4) & BLOSC2_SPECIAL_MASK) != 0) {
-    /* Special values (zeros/NaNs/repeated/uninit) are materialized by readers
-       without involving the codec.  Honest writers never produce this
-       combination (refused at creation); a chunk containing it is corrupt or
-       forged. */
+    /* Special values are materialized without the codec; refuse for expansion-declaring codecs. */
     return BLOSC2_ERROR_CODEC_EXPANSION;
   }
   if (context->codec_max_expansion > 0 &&
       (header->flags & BLOSC_MEMCPYED)) {
-    /* A memcpy'ed chunk is a plain copy of the input: its payload never went
-       through the codec.  Honest writers never produce this combination
-       (refused at creation); a chunk containing it is corrupt or forged. */
+    /* A memcpy'ed chunk never went through the codec; refuse for expansion-declaring codecs. */
     return BLOSC2_ERROR_CODEC_EXPANSION;
   }
   if (context->blosc2_flags2 & BLOSC2_VL_BLOCKS) {
@@ -1265,9 +1256,7 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
   float filter_time = 0.f;
 
   if (dict_training && codec_may_expand) {
-    /* Dictionary training emits raw sample copies of the input, bypassing
-       the codec entirely.  Refuse it for expansion-declaring codecs; binding
-       dictionaries to such codecs belongs to the chaining work. */
+    /* Dictionary training copies raw samples, bypassing the codec; refuse for expansion-declaring codecs. */
     return BLOSC2_ERROR_CODEC_EXPANSION;
   }
 
@@ -1325,10 +1314,7 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
 
       if (!vlblocks && context->header_overhead == BLOSC_EXTENDED_HEADER_LENGTH && output_is_disposable) {
         if (codec_may_expand) {
-          /* Simulating a run of 0s would emit an encoding that readers
-             materialize without involving the codec.  Expansion-declaring
-             codecs (e.g. encryption) must process every stream, so refuse
-             instead of storing an unauthenticated encoding. */
+          /* A simulated 0s run is materialized by readers without the codec; refuse. */
           return BLOSC2_ERROR_CODEC_EXPANSION;
         }
         // Simulate a run of 0s
@@ -1342,9 +1328,7 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
 
       if (!vlblocks && context->header_overhead == BLOSC_EXTENDED_HEADER_LENGTH && get_run(ip, ipbound)) {
         if (codec_may_expand) {
-          /* The run-length encoding stores the stream's value in cleartext,
-             bypassing the codec.  Refuse it for expansion-declaring codecs
-             (e.g. encryption): every stream must go through the codec. */
+          /* Run-length streams store the value in cleartext, bypassing the codec; refuse. */
           return BLOSC2_ERROR_CODEC_EXPANSION;
         }
         // A run
@@ -1394,9 +1378,8 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
     }
 
     maxout = neblock;
-    if (context->codec_max_expansion > 0) {
-      /* The codec may expand its input (e.g. appending an encryption tag),
-         so reserve room for the worst-case expansion it declared. */
+    if (codec_may_expand) {
+      /* Reserve room for the codec's declared worst-case expansion (e.g. an encryption tag). */
       maxout = neblock + context->codec_max_expansion;
     }
     if (ntbytes + maxout > destsize && !instr_codec) {
@@ -1404,8 +1387,7 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
       maxout = destsize - ntbytes;
       if (maxout <= 0) {
         if (codec_may_expand) {
-          /* No room left for the expanded output, and falling back to a raw
-             copy of the block would leak the plaintext. */
+          /* No room for the expanded output; a raw-copy fallback would leak the plaintext. */
           return BLOSC2_ERROR_CODEC_EXPANSION;
         }
         return 0;                  /* non-compressible block */
@@ -1487,9 +1469,7 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
     }
     if (cbytes == 0) {
       if (codec_may_expand) {
-        /* The codec could not fit its expanded output in the given budget.
-           Unlike regular codecs, this must never degrade to a raw copy of the
-           block, as that would bypass the codec and leak the plaintext. */
+        /* Expanded output did not fit; never degrade to a raw copy (it would leak the plaintext). */
         return BLOSC2_ERROR_CODEC_EXPANSION;
       }
       // When cbytes is 0, the compressor has not been able to compress anything
@@ -1519,12 +1499,7 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
     if (!dict_training) {
       if (cbytes == neblock) {
         if (codec_may_expand) {
-          /* An expansion-declaring codec encoding a stream to exactly its
-             uncompressed size is indistinguishable from the raw-stream
-             encoding, which readers interpret as a plain copy of the block.
-             Refuse it so the codec output is never silently mistaken for
-             plaintext on read (codecs must always expand by at least one
-             byte). */
+          /* Exactly uncompressed-size output is indistinguishable from the raw-copy encoding; refuse. */
           return BLOSC2_ERROR_CODEC_EXPANSION;
         }
         /* The compressor has been unable to compress data at all. */
@@ -2098,10 +2073,7 @@ static int blosc_d(
     /* Uncompress */
     if (!vlblocks && cbytes == 0) {
       if (codec_may_expand) {
-        /* A zero length is the run-of-0s encoding: it is materialized here
-           without involving the codec, which would release unauthenticated
-           plaintext.  blosc_c refuses to emit it for expansion-declaring
-           codecs, so a chunk containing it is corrupt or forged. */
+        /* Zero length is the run-of-0s encoding, materialized without the codec; refuse. */
         return BLOSC2_ERROR_CODEC_EXPANSION;
       }
       // A run of 0's
@@ -2110,8 +2082,7 @@ static int blosc_d(
     }
     else if (!vlblocks && cbytes < 0) {
       if (codec_may_expand) {
-        /* Same bypass through the token-encoded run: the repeated value is
-           stored in cleartext and never goes through the codec. */
+        /* Same bypass via the token-encoded run: the value is stored in cleartext. */
         return BLOSC2_ERROR_CODEC_EXPANSION;
       }
       // A negative number means some encoding depending on the token that comes next
@@ -2144,14 +2115,10 @@ static int blosc_d(
     }
     else if (cbytes == neblock) {
       if (codec_may_expand) {
-        /* The raw-copy encoding stores the stream in cleartext, bypassing the
-           codec.  blosc_c refuses to emit it for expansion-declaring codecs
-           (it is indistinguishable from real codec output), so a chunk
-           containing it is corrupt or forged; refuse to materialize it. */
+        /* The raw-copy encoding stores cleartext, bypassing the codec; refuse. */
         return BLOSC2_ERROR_CODEC_EXPANSION;
       }
-      /* A stream whose size equals its uncompressed size is the raw-copy
-         encoding (see "Compressed Data Streams" in README_CHUNK_FORMAT.rst). */
+      /* A stream whose size equals its uncompressed size is the raw-copy encoding (see README_CHUNK_FORMAT.rst). */
       memcpy(_dest, src, (unsigned int)neblock);
       nbytes = (int32_t)neblock;
     }
@@ -2340,8 +2307,7 @@ static int init_thread_context(struct thread_context* thread_context, blosc2_con
 
   int32_t blocksize = context != NULL ? context->blocksize : 0;
   int32_t typesize = context != NULL ? context->typesize : 0;
-  /* The scratch must also accommodate streams that grow beyond the block
-     size by the codec's declared expansion (e.g. encryption tags). */
+  /* The scratch must also fit streams expanded by the codec's declared amount (e.g. encryption tags). */
   ebsize = blocksize + typesize * (signed)sizeof(int32_t) +
            (context != NULL ? context->codec_max_expansion : 0);
   thread_context->tmp_nbytes = (size_t)4 * ebsize;
@@ -3054,9 +3020,7 @@ static int write_compression_header(blosc2_context* context, bool extended_heade
   }
 
   if ((context->header_flags & BLOSC_MEMCPYED) && codec_may_expand) {
-    /* A memcpy'ed chunk stores the plaintext without ever involving the
-       codec.  Expansion-declaring codecs (e.g. encryption) must process every
-       buffer, so refuse instead of silently bypassing the codec. */
+    /* A memcpy'ed chunk stores plaintext without ever going through the codec; refuse. */
     return BLOSC2_ERROR_CODEC_EXPANSION;
   }
 
@@ -3088,8 +3052,7 @@ static int write_compression_header(blosc2_context* context, bool extended_heade
   /* If the header + block starts don't fit in destsize, fall back to memcpy */
   if (!memcpyed && context->output_bytes > context->destsize) {
     if (codec_may_expand) {
-      /* The chunk header cannot fit in destsize at all, and degrading to a
-         plain copy would store the plaintext bypassing the codec.  Refuse. */
+      /* No room for the header; a plain-copy fallback would store the plaintext. */
       return BLOSC2_ERROR_CODEC_EXPANSION;
     }
     context->header_flags |= (uint8_t)BLOSC_MEMCPYED;
@@ -3150,8 +3113,7 @@ static int blosc_compress_context(blosc2_context* context) {
     }
     if (ntbytes == 0) {
       if (context->codec_max_expansion > 0) {
-        /* The data did not fit compressed, and the only fallback is a plain
-           copy of the plaintext, bypassing the codec.  Refuse it. */
+        /* Compressed output did not fit and the only fallback is a plaintext copy; refuse. */
         return BLOSC2_ERROR_CODEC_EXPANSION;
       }
       // Try out with a memcpy later on (last chance for fitting src buffer in dest).
@@ -3195,10 +3157,7 @@ static int blosc_compress_context(blosc2_context* context) {
     int start_csizes = context->header_overhead + 4 * context->nblocks;
     if (!dict_training && ntbytes == (int)(start_csizes + nstreams * sizeof(int32_t))) {
       if (context->codec_max_expansion > 0) {
-        /* Whole-chunk zero runs would be re-encoded as a special value that
-           readers materialize without the codec.  Unreachable today (the run
-           encodings are refused upstream for expansion codecs), but keep the
-           refusal local to the encoding decision. */
+        /* Whole-chunk zero runs would become a codec-free special value (unreachable: refused upstream). */
         return BLOSC2_ERROR_CODEC_EXPANSION;
       }
       // The streams are all zero runs (by construction).  Encode it...
@@ -6624,9 +6583,7 @@ int blosc2_chunk_zeros(blosc2_cparams cparams, const int32_t nbytes, void* dest,
     return BLOSC2_ERROR_NULL_POINTER;
   }
   if (context->codec_max_expansion > 0) {
-    /* Special values are materialized by readers without involving the
-       codec, bypassing expansion-declaring ones (e.g. encryption).  Refuse
-       to create them. */
+    /* Special values are materialized without the codec; refuse for expansion-declaring codecs. */
     blosc2_free_ctx(context);
     return BLOSC2_ERROR_CODEC_EXPANSION;
   }
@@ -6678,9 +6635,7 @@ int blosc2_chunk_uninit(blosc2_cparams cparams, const int32_t nbytes, void* dest
     return BLOSC2_ERROR_NULL_POINTER;
   }
   if (context->codec_max_expansion > 0) {
-    /* Special values are materialized by readers without involving the
-       codec, bypassing expansion-declaring ones (e.g. encryption).  Refuse
-       to create them. */
+    /* Special values are materialized without the codec; refuse for expansion-declaring codecs. */
     blosc2_free_ctx(context);
     return BLOSC2_ERROR_CODEC_EXPANSION;
   }
@@ -6731,9 +6686,7 @@ int blosc2_chunk_nans(blosc2_cparams cparams, const int32_t nbytes, void* dest, 
     return BLOSC2_ERROR_NULL_POINTER;
   }
   if (context->codec_max_expansion > 0) {
-    /* Special values are materialized by readers without involving the
-       codec, bypassing expansion-declaring ones (e.g. encryption).  Refuse
-       to create them. */
+    /* Special values are materialized without the codec; refuse for expansion-declaring codecs. */
     blosc2_free_ctx(context);
     return BLOSC2_ERROR_CODEC_EXPANSION;
   }
@@ -6786,9 +6739,7 @@ int blosc2_chunk_repeatval(blosc2_cparams cparams, const int32_t nbytes,
     return BLOSC2_ERROR_NULL_POINTER;
   }
   if (context->codec_max_expansion > 0) {
-    /* Special values are materialized by readers without involving the
-       codec, bypassing expansion-declaring ones (e.g. encryption).  Refuse
-       to create them. */
+    /* Special values are materialized without the codec; refuse for expansion-declaring codecs. */
     blosc2_free_ctx(context);
     return BLOSC2_ERROR_CODEC_EXPANSION;
   }

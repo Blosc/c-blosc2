@@ -59,7 +59,7 @@ for encoding blocks with a filter pipeline::
     :bit 1 (``0x02``):
         Whether the internal buffer is a pure memcpy or not.  As the payload never
         goes through the codec, this encoding must not be combined with a codec that
-        declares an expansion (see `Bypass encodings and expansion-declaring codecs`_).
+        declares an expansion (see `Bypass encodings and expansion-declaring codecs <bypass-encodings_>`_).
     :bit 2 (``0x04``):
         Whether the bit-shuffle filter has been applied or not.
     :bit 3 (``0x08``):
@@ -176,7 +176,7 @@ for encoding blocks with a filter pipeline::
             :``7``:
                 Reserved.
 
-        Special values are materialized by readers without invoking the codec, so they must not be combined with a codec that declares an expansion (see `Bypass encodings and expansion-declaring codecs`_).
+        Special values are materialized by readers without invoking the codec, so they must not be combined with a codec that declares an expansion (see `Bypass encodings and expansion-declaring codecs <bypass-encodings_>`_).
     :bit 7 (``0x80``):
         Indicate whether codec has been instrumented or not.
 
@@ -262,9 +262,10 @@ A stream whose `csize` is *larger* than its uncompressed size is legal when the 
 
 .. _bypass-encodings:
 
-**Bypass encodings and expansion-declaring codecs**
+.. note::
+    **Bypass encodings and expansion-declaring codecs**
 
-The zero-length (`csize == 0`), token (negative `csize`) and raw-copy (`csize` == uncompressed size) stream encodings, the special values of `blosc2_flags` (bits 4-6) and the pure-memcpy flag (`flags` bit 1) all materialize data at the reader *without invoking the codec*.  That is fine for ordinary codecs, but a chunk whose codec declares an expansion (e.g. an encryption tag) must never use them: the data would bypass the codec entirely (for encryption, leaking unauthenticated plaintext).  Writers therefore refuse to produce such chunks, and readers refuse to decode them — an honest writer never emits the combination, so a chunk containing it is corrupt or forged.  Both fail with ``BLOSC2_ERROR_CODEC_EXPANSION``.
+    The zero-length (`csize == 0`), token (negative `csize`) and raw-copy (`csize` == uncompressed size) stream encodings, the special values of `blosc2_flags` (bits 4-6) and the pure-memcpy flag (`flags` bit 1) all materialize data at the reader *without invoking the codec*.  That is fine for ordinary codecs, but a chunk whose codec declares an expansion (e.g. an encryption tag) must never use them: the data would bypass the codec entirely (for encryption, leaking unauthenticated plaintext).  Writers therefore refuse to produce such chunks, and readers refuse to decode them — an honest writer never emits the combination, so a chunk containing it is corrupt or forged.  Both fail with ``BLOSC2_ERROR_CODEC_EXPANSION``.
 
 If bit 4 of the `flags` header field is set, each block is stored in a single data stream::
 
