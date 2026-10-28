@@ -141,6 +141,40 @@ static int nonce_decoder(blosc2_codec_params *params) {
   return params->output_len;
 }
 
+/* S4a policy vehicle: a codec for which coordinates are mandatory (like the
+   future encryption codec, which derives its nonces from them).  The G3
+   contract delivers nchunk = -1 as-is on schunkless operations and lets the
+   codec refuse; the recommended refusal is BLOSC2_ERROR_CODEC_PARAM.  The
+   library normalizes any negative callback return to BLOSC2_ERROR_DATA at
+   the dispatch boundary (blosc2.c:1483 and :2235), so the test pins the
+   codec-side code here and asserts the surfaced code separately. */
+#define COORDREQ_CODEC 171
+static int coordreq_last_error = BLOSC2_ERROR_SUCCESS;
+
+static int coordreq_guard(blosc2_codec_params *params) {
+  if (params->nchunk < 0) {
+    coordreq_last_error = BLOSC2_ERROR_CODEC_PARAM;
+    return BLOSC2_ERROR_CODEC_PARAM;
+  }
+  return BLOSC2_ERROR_SUCCESS;
+}
+
+static int coordreq_encoder(blosc2_codec_params *params) {
+  int err = coordreq_guard(params);
+  if (err < 0) {
+    return err;
+  }
+  return nonce_encoder(params);
+}
+
+static int coordreq_decoder(blosc2_codec_params *params) {
+  int err = coordreq_guard(params);
+  if (err < 0) {
+    return err;
+  }
+  return nonce_decoder(params);
+}
+
 static void fill_xorshift(int32_t *buf, int n, uint32_t seed) {
   uint32_t x = seed;
   for (int i = 0; i < n; i++) {
@@ -520,6 +554,113 @@ CUTEST_TEST_TEST(nonce) {
   nonce_log_enabled = true;
   free(sbuf);
   free(tbuf);
+
+  /* S4a policy record: schunkless contexts deliver nchunk = -1 as-is, and a
+     codec that needs coordinates may refuse (decision 3: no library-side
+     refusal).  The refusal fails closed on both directions, and the same
+     codec attached to a schunk works unchanged. */
+  blosc2_codec creq = {0};
+  creq.compname = "coordreq";
+  creq.version = 1;
+  creq.compcode = COORDREQ_CODEC;
+  creq.complib = COORDREQ_CODEC;
+  creq.encoder2 = coordreq_encoder;
+  creq.decoder2 = coordreq_decoder;
+  creq.max_expansion = NONCE_LEN;
+  rc = blosc2_register_codec(&creq);
+  CUTEST_ASSERT("Error registering the coordinates-required codec",
+                rc == BLOSC2_ERROR_SUCCESS);
+
+  blosc2_cparams crparams = data->cparams;
+  crparams.compcode = COORDREQ_CODEC;
+  crparams.blocksize = 4096;
+  blosc2_storage crstorage = {.cparams=&crparams, .dparams=&data->dparams};
+  blosc2_schunk* crschunk = blosc2_schunk_new(&crstorage);
+  CUTEST_ASSERT("Error creating the coordinates-required schunk", crschunk != NULL);
+  app_rc = blosc2_schunk_append_buffer(crschunk, data_a, isize);
+  CUTEST_ASSERT("A coordinates-required codec must work attached to a schunk",
+                app_rc == 1);
+  memset(dest, 0, (size_t)isize);
+  dbytes = blosc2_schunk_decompress_chunk(crschunk, 0, dest, isize);
+  CUTEST_ASSERT("Error decompressing with the coordinates-required codec",
+                dbytes == isize);
+  CUTEST_ASSERT("Round-trip data mismatch", memcmp(data_a, dest, (size_t)isize) == 0);
+
+  /* Schunkless compression is refused by the codec; the dispatch boundary
+     surfaces the failure as BLOSC2_ERROR_DATA (see coordreq_guard). */
+  blosc2_context* crcctx = blosc2_create_cctx(crparams);
+  CUTEST_ASSERT("Error creating the schunkless coordinates-required context",
+                crcctx != NULL);
+  cbuffer = malloc((size_t)isize + 1024);
+  coordreq_last_error = BLOSC2_ERROR_SUCCESS;
+  cbytes = blosc2_compress_ctx(crcctx, data_a, isize, cbuffer, isize + 1024);
+  CUTEST_ASSERT("Schunkless compression of a coordinates-required codec must fail closed",
+                cbytes == BLOSC2_ERROR_DATA);
+  CUTEST_ASSERT("The codec must have refused with BLOSC2_ERROR_CODEC_PARAM",
+                coordreq_last_error == BLOSC2_ERROR_CODEC_PARAM);
+  blosc2_free_ctx(crcctx);
+
+  /* Schunkless decompression of a chunk that was bound to index 0: the codec
+     refuses before any checksum comparison. */
+  uint8_t* cr_chunk;
+  int cr_cbytes = blosc2_schunk_get_chunk(crschunk, 0, &cr_chunk, &needs_free);
+  CUTEST_ASSERT("Error getting the coordinates-required chunk", cr_cbytes > 0);
+  CUTEST_ASSERT("Unexpected chunk allocation", !needs_free);
+  coordreq_last_error = BLOSC2_ERROR_SUCCESS;
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the schunkless decompression context", dctx != NULL);
+  memset(dest, 0, (size_t)isize);
+  dbytes = blosc2_decompress_ctx(dctx, cr_chunk, cr_cbytes, dest, isize);
+  CUTEST_ASSERT("Schunkless decompression of a coordinates-required codec must fail closed",
+                dbytes == BLOSC2_ERROR_DATA);
+  CUTEST_ASSERT("The codec must have refused with BLOSC2_ERROR_CODEC_PARAM",
+                coordreq_last_error == BLOSC2_ERROR_CODEC_PARAM);
+  blosc2_free_ctx(dctx);
+  free(cbuffer);
+  blosc2_schunk_free(crschunk);
+
+  /* S4b policy record: G3 keeps split + expansion legal via nstream (decision
+     4; any dont_split restriction belongs to G6, not to this plumbing).  A
+     block whose streams all carry the same payload must still get a distinct
+     binding per stream: with every byte of every item equal, the shuffle
+     filter turns each block into typesize identical lane streams, and only
+     nstream separates their nonces. */
+  static int32_t dupdata[CHUNKSIZE];
+  {
+    uint32_t x = 0x9E3779B9u;
+    for (int i = 0; i < CHUNKSIZE; i++) {
+      x ^= x << 13;
+      x ^= x >> 17;
+      x ^= x << 5;
+      dupdata[i] = (int32_t)(0x01010101u * ((x >> 16) & 0xFFu));
+    }
+  }
+  blosc2_schunk* dupschunk = blosc2_schunk_new(&storage);
+  CUTEST_ASSERT("Error creating the identical-lanes schunk", dupschunk != NULL);
+  app_rc = blosc2_schunk_append_buffer(dupschunk, dupdata, isize);
+  CUTEST_ASSERT("Split + expansion must stay legal: append failed", app_rc == 1);
+
+  uint8_t* dup_chunk;
+  int dup_cbytes = blosc2_schunk_get_chunk(dupschunk, 0, &dup_chunk, &needs_free);
+  CUTEST_ASSERT("Error getting the identical-lanes chunk", dup_cbytes > 0);
+  CUTEST_ASSERT("Unexpected chunk allocation", !needs_free);
+  int32_t dup_bstart = rd32le(dup_chunk + BLOSC_EXTENDED_HEADER_LENGTH);
+  const int32_t dup_reclen = 4 + 4096 / (int32_t)sizeof(int32_t) + NONCE_LEN;
+  /* Streams 0 and 1 of block 0 carry the same payload... */
+  CUTEST_ASSERT("Identical lanes must produce identical stream payloads",
+                memcmp(dup_chunk + dup_bstart + 4 + NONCE_LEN,
+                       dup_chunk + dup_bstart + dup_reclen + 4 + NONCE_LEN,
+                       (size_t)(4096 / (int32_t)sizeof(int32_t))) == 0);
+  /* ...but a different nonce binding per stream. */
+  CUTEST_ASSERT("nstream must distinguish the bindings of identical payloads",
+                memcmp(dup_chunk + dup_bstart + 4,
+                       dup_chunk + dup_bstart + dup_reclen + 4,
+                       (size_t)NONCE_LEN) != 0);
+  memset(dest, 0, (size_t)isize);
+  dbytes = blosc2_schunk_decompress_chunk(dupschunk, 0, dest, isize);
+  CUTEST_ASSERT("Error decompressing the identical-lanes chunk", dbytes == isize);
+  CUTEST_ASSERT("Round-trip data mismatch", memcmp(dupdata, dest, (size_t)isize) == 0);
+  blosc2_schunk_free(dupschunk);
 
   return BLOSC2_ERROR_SUCCESS;
 }

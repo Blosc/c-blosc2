@@ -2737,7 +2737,9 @@ typedef struct {
   //!< the compressed chunk during decompression.  Same field, two meanings.
   int64_t nchunk;
   //!< The index of the chunk inside its schunk, or -1 when the operation is
-  //!< not attached to a schunk.
+  //!< not attached to a schunk.  Codecs that cannot operate without
+  //!< coordinates (e.g. deriving a nonce for encryption) should refuse when
+  //!< this is -1, e.g. with BLOSC2_ERROR_CODEC_PARAM.
   int32_t nblock;
   //!< The index of the block inside the chunk.
   int32_t nstream;
