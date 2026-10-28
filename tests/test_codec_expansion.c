@@ -170,7 +170,7 @@ CUTEST_TEST_TEST(expansion) {
   uint8_t* cbuffer = malloc((size_t)isize + 1024);
 
   /* The declared expansion reaches the compression context. */
-  blosc2_codec expcodec = {0};
+  blosc2_codec expcodec = BLOSC2_CODEC_DEFAULTS;
   expcodec.compname = "expander";
   expcodec.version = 1;
   expcodec.compcode = EXPANSION_CODEC;
@@ -225,7 +225,7 @@ CUTEST_TEST_TEST(expansion) {
   /* A codec that truly expands gets the output room it declared.  Before the
      output budget accounted for expansion, its cbytes > neblock was rejected
      with BLOSC2_ERROR_WRITE_BUFFER. */
-  blosc2_codec exp16 = {0};
+  blosc2_codec exp16 = BLOSC2_CODEC_DEFAULTS;
   exp16.compname = "expander16";
   exp16.version = 1;
   exp16.compcode = EXPANSION_CODEC16;
@@ -237,7 +237,7 @@ CUTEST_TEST_TEST(expansion) {
   CUTEST_ASSERT("Error registering the truly expanding codec", rc == BLOSC2_ERROR_SUCCESS);
 
   /* The same behavior through the extended (v2) callbacks. */
-  blosc2_codec v2codec = {0};
+  blosc2_codec v2codec = BLOSC2_CODEC_DEFAULTS;
   v2codec.compname = "v2expander";
   v2codec.version = 1;
   v2codec.compcode = V2_CODEC;

@@ -2783,12 +2783,24 @@ typedef struct {
   //!< callbacks are resolved lazily on first use (dynamically loaded plugins).
   //!< This field was added after @ref max_expansion, so out-of-tree plugins
   //!< need to be recompiled against this header (and zero-initialize the
-  //!< struct) to register cleanly.
+  //!< struct, e.g. with @ref BLOSC2_CODEC_DEFAULTS) to register cleanly.
   blosc2_codec_decoder2_cb decoder2;
   //!< The extended decoder; see @ref encoder2.
   // int (*free)(void* codec_params);
   // //!< Free the codec_params stored in blosc2_context.
 } blosc2_codec;
+
+/**
+ * @brief Default struct for codec registration, meant for user initialization.
+ *
+ * Zero-initializes every field: codecs that set no callbacks at registration
+ * (e.g. dynamically loaded plugins resolving them lazily on first use)
+ * register cleanly, and fields added in later releases get zero (NULL)
+ * semantics by default.  The struct has grown across releases, so always
+ * initialize through this (or otherwise zero the whole struct) and set the
+ * fields you need afterwards.
+ */
+static const blosc2_codec BLOSC2_CODEC_DEFAULTS = {0, NULL, 0, 0, NULL, NULL, 0, NULL, NULL};
 
 /**
  * @brief Register locally a user-defined codec in Blosc.

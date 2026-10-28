@@ -98,7 +98,7 @@ int main(void) {
   int dsize;
   int64_t nbytes, cbytes;
 
-  blosc2_codec udcodec = {0};
+  blosc2_codec udcodec = BLOSC2_CODEC_DEFAULTS;
   udcodec.compcode = 244;
   udcodec.version = 1;
   udcodec.max_expansion = 0;

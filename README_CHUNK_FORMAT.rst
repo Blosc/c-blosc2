@@ -260,6 +260,8 @@ where **token** is a byte for providing different meanings to `int32_t csize`:
 
 A stream whose `csize` is *larger* than its uncompressed size is legal when the chunk's codec has declared an expansion (e.g. an encryption tag appended to the payload): `cdata` then holds `csize` bytes that are passed to the codec as-is.  Codecs that declare an expansion must never emit a stream whose `csize` equals its uncompressed size: it would be indistinguishable from the raw-copy encoding above, so writers refuse it.
 
+Codecs can also observe *where* the stream they are processing lives.  Through the extended codec callbacks (``blosc2_codec_encoder2_cb`` / ``blosc2_codec_decoder2_cb``) a codec receives the coordinates of its stream: ``nchunk`` (the index of the chunk inside its schunk, or -1 when the operation is not attached to a schunk), ``nblock`` (the index of the block inside the chunk) and ``nstream`` (the position of the stream inside the block, non-zero only when the block is split).  The coordinates are derived from the logical position of the stream and are never stored in the chunk, so this is not a format change.  Codecs may use them to derive per-stream values deterministically: e.g. an encryption codec can bind every stream to its position by deriving its nonce from (key, nchunk, nblock, nstream) instead of storing a nonce per stream, so a stream spliced from another position fails authentication.
+
 .. _bypass-encodings:
 
 .. note::

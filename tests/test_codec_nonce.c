@@ -226,7 +226,7 @@ CUTEST_TEST_TEST(nonce) {
   fill_xorshift(data_c, CHUNKSIZE, 0x452821E6u);
   fill_xorshift(data_d, CHUNKSIZE, 0x85A308D3u);
 
-  blosc2_codec ncodec = {0};
+  blosc2_codec ncodec = BLOSC2_CODEC_DEFAULTS;
   ncodec.compname = "ncodec";
   ncodec.version = 1;
   ncodec.compcode = NONCE_CODEC;
@@ -559,7 +559,7 @@ CUTEST_TEST_TEST(nonce) {
      codec that needs coordinates may refuse (decision 3: no library-side
      refusal).  The refusal fails closed on both directions, and the same
      codec attached to a schunk works unchanged. */
-  blosc2_codec creq = {0};
+  blosc2_codec creq = BLOSC2_CODEC_DEFAULTS;
   creq.compname = "coordreq";
   creq.version = 1;
   creq.compcode = COORDREQ_CODEC;

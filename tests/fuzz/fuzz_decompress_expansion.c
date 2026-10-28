@@ -65,7 +65,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
   /* Registrations survive blosc2_init()/blosc2_destroy() cycles. */
   if (!codec_registered) {
-    blosc2_codec expcodec = {0};
+    blosc2_codec expcodec = BLOSC2_CODEC_DEFAULTS;
     expcodec.compname = "fuzz-expander";
     expcodec.version = 1;
     expcodec.compcode = FUZZ_EXPANSION_CODEC;
