@@ -551,6 +551,38 @@ CUTEST_TEST_TEST(nonce) {
   CUTEST_ASSERT("Error decompressing the threaded split chunk", dbytes == isize);
   CUTEST_ASSERT("Round-trip data mismatch", memcmp(data_a, dest, (size_t)isize) == 0);
   blosc2_free_ctx(tsdctx);
+
+  /* Shared-pool scratch coherence (G1 review #5): a thread context sized by
+     a non-expanding threaded job must be re-sized, not kept, when an
+     expansion codec arrives with the same blocksize through the shared
+     thread pool.  Before the ensure_thread_context_capacity keying fix this
+     silently under-sized the per-stream scratch. */
+  blosc2_cparams poolcp = data->cparams;
+  poolcp.compcode = BLOSC_BLOSCLZ;
+  poolcp.blocksize = 4096;
+  poolcp.nthreads = 4;
+  blosc2_context* poolctx = blosc2_create_cctx(poolcp);
+  CUTEST_ASSERT("Error creating the pool-sizing context", poolctx != NULL);
+  cbytes = blosc2_compress_ctx(poolctx, data_a, isize, tbuf, isize + 1024);
+  CUTEST_ASSERT("Error on the non-expanding pool-sizing job", cbytes > 0);
+  blosc2_free_ctx(poolctx);
+
+  poolcp.compcode = NONCE_CODEC;
+  poolcp.splitmode = BLOSC_ALWAYS_SPLIT;
+  poolctx = blosc2_create_cctx(poolcp);
+  CUTEST_ASSERT("Error creating the shared-pool expansion context", poolctx != NULL);
+  cbytes = blosc2_compress_ctx(poolctx, data_a, isize, tbuf, isize + 1024);
+  CUTEST_ASSERT("A shared-pool expansion job after a non-expanding one must work",
+                cbytes > 0);
+  blosc2_free_ctx(poolctx);
+  blosc2_context* pooldctx = blosc2_create_dctx(tdparams);
+  CUTEST_ASSERT("Error creating the pool scenario decompression context", pooldctx != NULL);
+  memset(dest, 0, (size_t)isize);
+  dbytes = blosc2_decompress_ctx(pooldctx, tbuf, cbytes, dest, isize);
+  CUTEST_ASSERT("Error decompressing the shared-pool expansion chunk", dbytes == isize);
+  CUTEST_ASSERT("Round-trip data mismatch", memcmp(data_a, dest, (size_t)isize) == 0);
+  blosc2_free_ctx(pooldctx);
+
   nonce_log_enabled = true;
   free(sbuf);
   free(tbuf);

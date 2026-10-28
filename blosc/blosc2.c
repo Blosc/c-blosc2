@@ -4865,8 +4865,11 @@ static void t_blosc_do_job(void *ctxt)
   srcsize = context->srcsize;
   dest = context->dest;
 
-  /* Resize the temporaries if needed */
-  if (blocksize > thcontext->tmp_blocksize) {
+  /* Resize the temporaries if needed: a larger block or a codec with a
+     larger per-stream expansion than whatever sized the current buffers
+     (thread contexts move between jobs and codecs through the shared pool,
+     so blocksize alone is not a sufficient key). */
+  if ((size_t)4 * ebsize > thcontext->tmp_nbytes) {
     my_free(thcontext->tmp);
     thcontext->tmp_nbytes = (size_t)4 * ebsize;
     thcontext->tmp = my_malloc(thcontext->tmp_nbytes);
@@ -5008,9 +5011,13 @@ static void t_blosc_do_job(void *ctxt)
 
 static int ensure_thread_context_capacity(struct thread_context* thread_context, blosc2_context* context) {
   int32_t blocksize = context->blocksize;
-  int32_t ebsize = blocksize + context->typesize * (int32_t)sizeof(int32_t) + context->codec_max_expansion;
+  int32_t ebsize = blocksize + context->typesize * ((int32_t)sizeof(int32_t) + context->codec_max_expansion);
 
-  if (blocksize <= thread_context->tmp_blocksize) {
+  /* The scratch must fit both a larger block and a codec with a larger
+     per-stream expansion than whatever sized the current buffers (thread
+     contexts move between jobs and codecs through the shared pool, so
+     blocksize alone is not a sufficient key). */
+  if ((size_t)4 * ebsize <= thread_context->tmp_nbytes) {
     return 0;
   }
 
