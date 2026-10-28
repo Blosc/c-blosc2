@@ -976,14 +976,14 @@ CUTEST_TEST_TEST(expansion) {
   free(cbuffer);
 
   /* A threaded round-trip through the v2 codec; coordinates may interleave
-     across workers, so only the data is checked here.  Split mode is off
-     because its per-stream scratch sizing for expanding codecs is still
-     open work. */
+     across workers, so only the data is checked here.  Split mode is forced
+     on so that the per-stream scratch sizing for expanding codecs is
+     exercised on worker threads too. */
   cparams = data->cparams;
   cparams.compcode = V2_CODEC;
   cparams.blocksize = 4096;
   cparams.nthreads = 4;
-  cparams.splitmode = BLOSC_NEVER_SPLIT;
+  cparams.splitmode = BLOSC_ALWAYS_SPLIT;
   cctx = blosc2_create_cctx(cparams);
   CUTEST_ASSERT("Error creating the threaded v2 compression context", cctx != NULL);
   cbuffer = malloc((size_t)isize + 1024);

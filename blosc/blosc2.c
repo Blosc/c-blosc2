@@ -2342,8 +2342,8 @@ static int init_thread_context(struct thread_context* thread_context, blosc2_con
   int32_t blocksize = context != NULL ? context->blocksize : 0;
   int32_t typesize = context != NULL ? context->typesize : 0;
   /* The scratch must also fit streams expanded by the codec's declared amount (e.g. encryption tags). */
-  ebsize = blocksize + typesize * (signed)sizeof(int32_t) +
-           (context != NULL ? context->codec_max_expansion : 0);
+  ebsize = blocksize + typesize * ((signed)sizeof(int32_t) +
+           (context != NULL ? context->codec_max_expansion : 0));
   thread_context->tmp_nbytes = (size_t)4 * ebsize;
   thread_context->tmp = my_malloc(thread_context->tmp_nbytes);
   BLOSC_ERROR_NULL(thread_context->tmp, BLOSC2_ERROR_MEMORY_ALLOC);
@@ -4856,7 +4856,7 @@ static void t_blosc_do_job(void *ctxt)
   uint8_t* tmp3;
 
   blocksize = context->blocksize;
-  ebsize = blocksize + context->typesize * (int32_t)sizeof(int32_t) + context->codec_max_expansion;
+  ebsize = blocksize + context->typesize * ((int32_t)sizeof(int32_t) + context->codec_max_expansion);
   maxbytes = context->destsize;
   nblocks = context->nblocks;
   leftover = context->leftover;
@@ -5061,7 +5061,7 @@ static void t_blosc_do_job(void *ctxt) {
   uint8_t* tmp3;
 
   blocksize = context->blocksize;
-  ebsize = blocksize + context->typesize * (int32_t)sizeof(int32_t) + context->codec_max_expansion;
+  ebsize = blocksize + context->typesize * ((int32_t)sizeof(int32_t) + context->codec_max_expansion);
   maxbytes = context->destsize;
   nblocks = context->nblocks;
   leftover = context->leftover;
