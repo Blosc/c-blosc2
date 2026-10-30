@@ -19,7 +19,7 @@
 #define NONCE_KEY_LEN 32
 #define NONCE_MAX_LOG 128
 
-/* A stand-in for the future ChaCha20-Poly1305 codec (G5/G6).  It derives a
+/* A stand-in for the future ChaCha20-Poly1305 codec.  It derives a
    deterministic nonce from the (nchunk, nblock, nstream) coordinates that the
    extended callbacks deliver, and prefixes an 8-byte keyed checksum computed
    over the nonce and the payload.  No real crypto and no new dependency, but
@@ -31,7 +31,7 @@
    - every stream of a schunk round-trips only while current_nchunk stays
      coherent across the append/insert/update/decompress/getitem paths.
 
-   The expansion machinery (G1) gives each stream NONCE_LEN extra output
+   The expansion machinery gives each stream NONCE_LEN extra output
    bytes, so this codec declares max_expansion = NONCE_LEN. */
 static const uint8_t nonce_key[NONCE_KEY_LEN] = {
     0x4a, 0x79, 0x23, 0xfe, 0x11, 0x84, 0xc2, 0x5d,
@@ -141,9 +141,9 @@ static int nonce_decoder(blosc2_codec_params *params) {
   return params->output_len;
 }
 
-/* S4a policy vehicle: a codec for which coordinates are mandatory (like the
-   future encryption codec, which derives its nonces from them).  The G3
-   contract delivers nchunk = -1 as-is on schunkless operations and lets the
+/* A codec for which coordinates are mandatory (like the future encryption
+   codec, which derives its nonces from them).  The coordinates contract
+   delivers nchunk = -1 as-is on schunkless operations and lets the
    codec refuse; the recommended refusal is BLOSC2_ERROR_CODEC_PARAM.  The
    library normalizes any negative callback return to BLOSC2_ERROR_DATA at
    the dispatch boundary (blosc2.c:1483 and :2235), so the test pins the
@@ -340,7 +340,7 @@ CUTEST_TEST_TEST(nonce) {
      (data_b, bound to nchunk 1) shifts to position 2: its stored checksums no
      longer match the re-derived nonces, so it must fail closed.  Position
      binding makes renumbering visible; recovering from an insert is policy
-     work for the encryption layers (G5/G6), not something the codec hides. */
+     work for the encryption layers, not something the codec hides. */
   memset(dest, 0, (size_t)isize);
   dbytes = blosc2_schunk_decompress_chunk(schunk, 1, dest, isize);
   CUTEST_ASSERT("Error decompressing before the insert", dbytes == isize);
@@ -552,7 +552,7 @@ CUTEST_TEST_TEST(nonce) {
   CUTEST_ASSERT("Round-trip data mismatch", memcmp(data_a, dest, (size_t)isize) == 0);
   blosc2_free_ctx(tsdctx);
 
-  /* Shared-pool scratch coherence (G1 review #5): a thread context sized by
+  /* Shared-pool scratch coherence: a thread context sized by
      a non-expanding threaded job must be re-sized, not kept, when an
      expansion codec arrives with the same blocksize through the shared
      thread pool.  Before the ensure_thread_context_capacity keying fix this
@@ -587,10 +587,10 @@ CUTEST_TEST_TEST(nonce) {
   free(sbuf);
   free(tbuf);
 
-  /* S4a policy record: schunkless contexts deliver nchunk = -1 as-is, and a
-     codec that needs coordinates may refuse (decision 3: no library-side
-     refusal).  The refusal fails closed on both directions, and the same
-     codec attached to a schunk works unchanged. */
+  /* Policy record: schunkless contexts deliver nchunk = -1 as-is, and a
+     codec that needs coordinates may refuse (there is deliberately no
+     library-side refusal).  The refusal fails closed on both directions, and
+     the same codec attached to a schunk works unchanged. */
   blosc2_codec creq = BLOSC2_CODEC_DEFAULTS;
   creq.compname = "coordreq";
   creq.version = 1;
@@ -651,8 +651,9 @@ CUTEST_TEST_TEST(nonce) {
   free(cbuffer);
   blosc2_schunk_free(crschunk);
 
-  /* S4b policy record: G3 keeps split + expansion legal via nstream (decision
-     4; any dont_split restriction belongs to G6, not to this plumbing).  A
+  /* Policy record: split + expansion stay legal because nstream keeps
+     per-stream nonces well-defined; any dont_split restriction is a chaining
+     policy matter, not something this plumbing decides.  A
      block whose streams all carry the same payload must still get a distinct
      binding per stream: with every byte of every item equal, the shuffle
      filter turns each block into typesize identical lane streams, and only
