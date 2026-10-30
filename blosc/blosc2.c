@@ -1255,6 +1255,11 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
   blosc_timestamp_t last, current;
   float filter_time = 0.f;
 
+  if (context->compcode2 != 0) {
+    /* Chained codec dispatch is not implemented yet; a set second codec must not silently compress chain-less. */
+    return BLOSC2_ERROR_CODEC_PARAM;
+  }
+
   if (dict_training && codec_may_expand) {
     /* Dictionary training copies raw samples, bypassing the codec; refuse for expansion-declaring codecs. */
     return BLOSC2_ERROR_CODEC_EXPANSION;
@@ -6305,9 +6310,17 @@ blosc2_context* blosc2_create_cctx(blosc2_cparams cparams) {
       BLOSC_TRACE_ERROR("User defined codecs cannot be set here. Use Blosc2 mechanism instead.");
       return NULL;
     }
+    if (cparams.compcode2 != 0) {
+      /* A chain fixes its inner codec; an env override must not silently swap it out. */
+      BLOSC_TRACE_ERROR("BLOSC_COMPRESSOR cannot override the inner codec of a chain.");
+      free(context);
+      return NULL;
+    }
     context->compcode = codec;
   }
   context->compcode_meta = cparams.compcode_meta;
+  context->compcode2 = cparams.compcode2;
+  context->compcode2_meta = cparams.compcode2_meta;
   context->codec_max_expansion = find_codec_max_expansion(context->compcode);
 
   context->blocksize = cparams.blocksize;
@@ -6555,6 +6568,8 @@ void blosc2_free_ctx(blosc2_context* context) {
 int blosc2_ctx_get_cparams(blosc2_context *ctx, blosc2_cparams *cparams) {
   cparams->compcode = ctx->compcode;
   cparams->compcode_meta = ctx->compcode_meta;
+  cparams->compcode2 = ctx->compcode2;
+  cparams->compcode2_meta = ctx->compcode2_meta;
   cparams->clevel = ctx->clevel;
   cparams->use_dict = ctx->use_dict;
   cparams->instr_codec = ctx->blosc2_flags & BLOSC2_INSTR_CODEC;

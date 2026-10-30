@@ -113,6 +113,8 @@ struct blosc2_context_s {
   int32_t codec_max_expansion;  /* Worst-case bytes the codec may add to a stream when
                                  * compressing (0 = the codec never expands).  Set from
                                  * the registered blosc2_codec at context setup. */
+  int compcode2;  /* Second codec in a chain (0 = no chain); runs after compcode. */
+  uint8_t compcode2_meta;  /* The metainfo for the second codec in a chain */
   // Add new fields here to avoid breaking the ABI.
 };
 

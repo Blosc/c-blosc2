@@ -1180,6 +1180,11 @@ typedef struct {
   //!< The compressor codec.
   uint8_t compcode_meta;
   //!< The metadata for the compressor codec.
+  uint8_t compcode2;
+  //!< The second codec in a chain (0 = no chain).  When set, the outer codec runs on
+  //!< the output of the inner one (@ref compcode) after the filter pipeline.
+  uint8_t compcode2_meta;
+  //!< The metadata for the second codec in a chain.
   uint8_t clevel;
   //!< The compression level (5).
   int use_dict;
@@ -1219,7 +1224,7 @@ typedef struct {
  * @brief Default struct for compression params meant for user initialization.
  */
 static const blosc2_cparams BLOSC2_CPARAMS_DEFAULTS = {
-        BLOSC_BLOSCLZ, 0, 5, 0, 8, 1, 0,
+        BLOSC_BLOSCLZ, 0, 0, 0, 5, 0, 8, 1, 0,
         BLOSC_FORWARD_COMPAT_SPLIT, NULL,
         {0, 0, 0, 0, 0, BLOSC_SHUFFLE},
         {0, 0, 0, 0, 0, 0},
@@ -1831,6 +1836,10 @@ typedef struct blosc2_schunk {
   //!< The default compressor. Each chunk can override this.
   uint8_t compcode_meta;
   //!< The default compressor metadata. Each chunk can override this.
+  uint8_t compcode2;
+  //!< The default second codec in a chain (0 = no chain). Each chunk can override this.
+  uint8_t compcode2_meta;
+  //!< The default second codec metadata. Each chunk can override this.
   uint8_t clevel;
   //!< The compression level and other compress params.
   uint8_t splitmode;

@@ -76,6 +76,8 @@ int blosc2_schunk_get_cparams(blosc2_schunk *schunk, blosc2_cparams **cparams) {
   }
   (*cparams)->compcode = schunk->compcode;
   (*cparams)->compcode_meta = schunk->compcode_meta;
+  (*cparams)->compcode2 = schunk->compcode2;
+  (*cparams)->compcode2_meta = schunk->compcode2_meta;
   (*cparams)->clevel = schunk->clevel;
   (*cparams)->typesize = schunk->typesize;
   (*cparams)->blocksize = schunk->blocksize;
@@ -115,6 +117,8 @@ int update_schunk_properties(struct blosc2_schunk* schunk) {
   }
   schunk->compcode = cparams->compcode;
   schunk->compcode_meta = cparams->compcode_meta;
+  schunk->compcode2 = cparams->compcode2;
+  schunk->compcode2_meta = cparams->compcode2_meta;
   schunk->clevel = cparams->clevel;
   schunk->splitmode = cparams->splitmode;
   schunk->use_dict = (uint8_t)cparams->use_dict;
@@ -258,6 +262,8 @@ blosc2_schunk* blosc2_schunk_copy(blosc2_schunk *schunk, blosc2_storage *storage
     cparams.clevel = schunk->cctx->clevel;
     cparams.compcode = schunk->cctx->compcode;
     cparams.compcode_meta = schunk->cctx->compcode_meta;
+    cparams.compcode2 = schunk->cctx->compcode2;
+    cparams.compcode2_meta = schunk->cctx->compcode2_meta;
     cparams.splitmode = schunk->cctx->splitmode;
     cparams.use_dict = schunk->cctx->use_dict;
     cparams.blocksize = schunk->cctx->blocksize;
@@ -278,6 +284,7 @@ blosc2_schunk* blosc2_schunk_copy(blosc2_schunk *schunk, blosc2_storage *storage
   if (cparams.typesize != schunk->cctx->typesize ||
       cparams.clevel != schunk->cctx->clevel ||
       cparams.compcode != schunk->cctx->compcode ||
+      cparams.compcode2 != schunk->cctx->compcode2 ||
       cparams.use_dict != schunk->cctx->use_dict ||
       cparams.blocksize != schunk->cctx->blocksize ||
       // In case of prefilters or postfilters, force their execution.
