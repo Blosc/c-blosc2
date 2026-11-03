@@ -633,7 +633,10 @@ void *new_header_frame(blosc2_schunk *schunk, blosc2_frame_s *frame) {
     return NULL;
   }
   // General flags
-  if (schunk->chunksize == 0 || (schunk->flags2 & BLOSC2_VL_BLOCKS)) {
+  if (schunk->compcode2 != 0) {
+    *h2p = BLOSC2_VERSION_FRAME_FORMAT_ENCRYPTED;  // version
+  }
+  else if (schunk->chunksize == 0 || (schunk->flags2 & BLOSC2_VL_BLOCKS)) {
     *h2p = BLOSC2_VERSION_FRAME_FORMAT_VL_BLOCKS;  // version
   }
   else {
@@ -777,8 +780,9 @@ void *new_header_frame(blosc2_schunk *schunk, blosc2_frame_s *frame) {
   uint8_t* codec_meta = h2 + FRAME_CODEC_META;
   *codec_meta = schunk->compcode_meta;
 
-  // Other flags 2 (byte 0x55): bit 0 = use_dict
-  h2[FRAME_OTHER_FLAGS2] = schunk->use_dict ? FRAME_USE_DICT : 0;
+  // Other flags 2 (byte 0x55): bit 0 = use_dict, bit 1 = chain active
+  h2[FRAME_OTHER_FLAGS2] = (schunk->use_dict ? FRAME_USE_DICT : 0) |
+                           (schunk->compcode2 != 0 ? FRAME_USE_CRYPTO : 0);
 
   if (h2p - h2 != FRAME_HEADER_MINLEN) {
     return NULL;
@@ -1210,7 +1214,7 @@ static int frame_refresh_if_stale(blosc2_frame_s *frame, int64_t frame_len_on_di
     const int max_attempts = frame->locking ? 1 : 50;
     for (int attempt = 0; attempt < max_attempts; attempt++) {
       schunk_free_metalayers(frame->schunk);
-      rc = frame_get_metalayers(frame, frame->schunk);
+      rc = frame_get_metalayers(frame, frame->schunk, frame->schunk->storage->io);
       if (rc >= 0) {
         schunk_free_vlmetalayers(frame->schunk);
         rc = frame_get_vlmetalayers(frame, frame->schunk);
@@ -2019,7 +2023,12 @@ int64_t frame_from_schunk(blosc2_schunk *schunk, blosc2_frame_s *frame) {
   else {
     h2[FRAME_FLAGS] &= (uint8_t)~FRAME_VARIABLE_CHUNKS;
   }
-  if (schunk->chunksize == 0 || (schunk->flags2 & BLOSC2_VL_BLOCKS)) {
+  if (schunk->compcode2 != 0) {
+    // Encrypted frames take the version-4 nibble; the VL_BLOCKS / VARIABLE_CHUNKS bits
+    // around it were already set correctly by new_header_frame().
+    h2[FRAME_FLAGS] = (uint8_t)((h2[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_ENCRYPTED);
+  }
+  else if (schunk->chunksize == 0 || (schunk->flags2 & BLOSC2_VL_BLOCKS)) {
     h2[FRAME_FLAGS] = (uint8_t)((h2[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_VL_BLOCKS);
     h2[FRAME_FLAGS] |= FRAME_VL_BLOCKS;
   }
@@ -2518,7 +2527,7 @@ static int get_meta_from_header(blosc2_frame_s* frame, blosc2_schunk* schunk, ui
   return 1;
 }
 
-int frame_get_metalayers(blosc2_frame_s* frame, blosc2_schunk* schunk) {
+int frame_get_metalayers(blosc2_frame_s* frame, blosc2_schunk* schunk, const blosc2_io *io) {
   int32_t header_len;
   int64_t frame_len;
   int64_t nbytes;
@@ -2529,7 +2538,7 @@ int frame_get_metalayers(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   int ret = get_header_info(frame, &header_len, &frame_len, &nbytes, &cbytes,
                             &blocksize, &chunksize, &nchunks,
                             NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                            schunk->storage->io);
+                            io);
   if (ret < 0) {
     BLOSC_TRACE_ERROR("Unable to get the header info from frame.");
     return ret;
@@ -2542,7 +2551,7 @@ int frame_get_metalayers(blosc2_frame_s* frame, blosc2_schunk* schunk) {
     header = frame->cframe;
   } else {
     int64_t rbytes = 0;
-    blosc2_io_cb *io_cb = blosc2_get_io_cb(frame->schunk->storage->io->id);
+    blosc2_io_cb *io_cb = blosc2_get_io_cb(io->id);
     if (io_cb == NULL) {
       BLOSC_TRACE_ERROR("Error getting the input/output API");
       return BLOSC2_ERROR_PLUGIN_IO;
@@ -2559,15 +2568,14 @@ int frame_get_metalayers(blosc2_frame_s* frame, blosc2_schunk* schunk) {
     void* fp = NULL;
     int64_t io_pos = 0;
     if (frame->sframe) {
-      fp = sframe_open_index(frame->urlpath, "rb",
-                             frame->schunk->storage->io);
+      fp = sframe_open_index(frame->urlpath, "rb", io);
       if (fp == NULL) {
         BLOSC_TRACE_ERROR("Error opening file in: %s", frame->urlpath);
         return BLOSC2_ERROR_FILE_OPEN;
       }
     }
     else {
-      fp = frame_reader_acquire(frame, frame->schunk->storage->io);
+      fp = frame_reader_acquire(frame, io);
       if (fp == NULL) {
         BLOSC_TRACE_ERROR("Error opening file in: %s", frame->urlpath);
         return BLOSC2_ERROR_FILE_OPEN;
@@ -3240,7 +3248,7 @@ blosc2_schunk* frame_to_schunk(blosc2_frame_s* frame, bool copy, const blosc2_io
   schunk->blocksize = blocksize;
 
   out:
-  rc = frame_get_metalayers(frame, schunk);
+  rc = frame_get_metalayers(frame, schunk, schunk->storage->io);
   if (rc < 0) {
     BLOSC_TRACE_ERROR("Cannot access the metalayers.");
     goto error;
