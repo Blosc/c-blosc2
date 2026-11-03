@@ -6320,7 +6320,6 @@ blosc2_context* blosc2_create_cctx(blosc2_cparams cparams) {
   }
   context->compcode_meta = cparams.compcode_meta;
   context->compcode2 = cparams.compcode2;
-  context->compcode2_meta = cparams.compcode2_meta;
   context->codec_max_expansion = find_codec_max_expansion(context->compcode);
 
   context->blocksize = cparams.blocksize;
@@ -6569,7 +6568,6 @@ int blosc2_ctx_get_cparams(blosc2_context *ctx, blosc2_cparams *cparams) {
   cparams->compcode = ctx->compcode;
   cparams->compcode_meta = ctx->compcode_meta;
   cparams->compcode2 = ctx->compcode2;
-  cparams->compcode2_meta = ctx->compcode2_meta;
   cparams->clevel = ctx->clevel;
   cparams->use_dict = ctx->use_dict;
   cparams->instr_codec = ctx->blosc2_flags & BLOSC2_INSTR_CODEC;
