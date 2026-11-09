@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "blosc-private.h"
 #include "blosc2.h"
 #include "frame.h"
 #include "test_common.h"
@@ -297,6 +298,34 @@ static char* test_open_rejects_malformed_metalayer(void) {
 }
 
 
+static char* test_register_rejects_reserved_block(void) {
+  /* The 128-159 block is reserved for the core encryption codecs: the generic
+     registration paths must refuse it, while neighboring ids stay registerable. */
+  blosc2_codec codec = BLOSC2_CODEC_DEFAULTS;
+
+  codec.compcode = BLOSC2_CODEC_CHACHA20_POLY1305;
+  codec.compname = "fake_aead_first";
+  mu_assert("register_codec_private must reject the first reserved id",
+            register_codec_private(&codec) == BLOSC2_ERROR_CODEC_PARAM);
+
+  codec.compcode = BLOSC2_CODEC_ENCRYPTION_LAST;
+  codec.compname = "fake_aead_last";
+  mu_assert("register_codec_private must reject the last reserved id",
+            register_codec_private(&codec) == BLOSC2_ERROR_CODEC_PARAM);
+
+  codec.compcode = BLOSC2_CODEC_CHACHA20_POLY1305 - 1;
+  codec.compname = "fake_codec_below_block";
+  mu_assert("the id just below the block must stay registerable",
+            register_codec_private(&codec) >= 0);
+
+  codec.compcode = BLOSC2_USER_REGISTERED_CODECS_START;
+  codec.compname = "fake_codec_user_range";
+  mu_assert("the public API must keep accepting the user range",
+            blosc2_register_codec(&codec) == BLOSC2_ERROR_SUCCESS);
+  return EXIT_SUCCESS;
+}
+
+
 static char* all_tests(void) {
   mu_run_test(test_create_rejects_non_encryption_compcode2);
   mu_run_test(test_create_authors_metalayer);
@@ -307,6 +336,7 @@ static char* all_tests(void) {
   mu_run_test(test_open_rejects_v4_frame_without_chain_bit);
   mu_run_test(test_open_rejects_v4_frame_without_metalayer);
   mu_run_test(test_open_rejects_malformed_metalayer);
+  mu_run_test(test_register_rejects_reserved_block);
   return EXIT_SUCCESS;
 }
 

@@ -6895,6 +6895,16 @@ int register_codec_private(blosc2_codec *codec) {
       BLOSC_TRACE_ERROR("The id must be greater or equal than %d", BLOSC2_GLOBAL_REGISTERED_CODECS_START);
       return BLOSC2_ERROR_FAILURE;
     }
+    if (BLOSC2_CODEC_IS_ENCRYPTION(codec->compcode)) {
+      // The 128-159 block is reserved for the core encryption codecs; only the core
+      // library allocates ids inside it (see the comment at BLOSC2_CODEC_ENCRYPTION_LAST).
+      // Nothing may register there through the generic paths; when the crypto milestone
+      // lands, it adds its own dedicated registration path.
+      BLOSC_TRACE_ERROR("The codec id %d is reserved for the core encryption codecs (%d-%d)",
+                        codec->compcode, BLOSC2_CODEC_CHACHA20_POLY1305,
+                        BLOSC2_CODEC_ENCRYPTION_LAST);
+      return BLOSC2_ERROR_CODEC_PARAM;
+    }
     if (codec->max_expansion < 0 || codec->max_expansion > BLOSC2_MAX_CODEC_EXPANSION) {
       BLOSC_TRACE_ERROR("Invalid codec max_expansion: %d (must be between 0 and %d)",
                         codec->max_expansion, BLOSC2_MAX_CODEC_EXPANSION);
