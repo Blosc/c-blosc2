@@ -1,0 +1,330 @@
+/*
+  Copyright (c) 2026  Blosc Development Team <blosc@blosc.org>
+  https://blosc.org
+  License: BSD 3-Clause (see LICENSE.txt)
+
+  Tests for the persistence of the second-codec (chain) identity: the reserved
+  "b2crypto" metalayer, the frame chain-active bit, and the open-time validation
+  that keeps the bit, the frame version and the metalayer in agreement.
+
+  No codec is registered at the encryption ids (the crypto milestone lands later),
+  so these tests exercise metadata and frame paths only; compression with a chain
+  is expected to fail closed (BLOSC2_ERROR_CODEC_PARAM) and is not attempted here.
+*/
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "blosc2.h"
+#include "frame.h"
+#include "test_common.h"
+
+int tests_run = 0;
+
+
+/* Create a schunk with a given second codec (0 = no chain). */
+static blosc2_schunk* new_schunk_with_chain(uint8_t compcode2) {
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.compcode2 = compcode2;
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+  storage.cparams = &cparams;
+  return blosc2_schunk_new(&storage);
+}
+
+
+/* Serialize a schunk into a freshly-allocated cframe buffer.
+   Returns the length, or -1 on failure. */
+static int64_t to_frame_buffer(blosc2_schunk *schunk, uint8_t **buf) {
+  bool needs_free = false;
+  int64_t len = blosc2_schunk_to_buffer(schunk, buf, &needs_free);
+  if (len <= 0 || !needs_free) {
+    return -1;
+  }
+  return len;
+}
+
+
+/* Locate the content bytes of the "b2crypto" metalayer inside a cframe, or -1.
+   Layout (see get_meta_from_header in frame.c): the metalayer index stores
+   [0xa0|nslen][name][0xd2 + int32 BE offset], and the content lives at
+   [offset] as [0xc6][int32 BE content_len][content]. */
+static int64_t find_crypto_content(const uint8_t *buf, int64_t len) {
+  const char *name = BLOSC2_CRYPTO_METALAYER;
+  size_t nlen = strlen(name);
+  for (int64_t i = 0; i + (int64_t)nlen + 5 <= len; i++) {
+    if (memcmp(buf + i, name, nlen) != 0) {
+      continue;
+    }
+    const uint8_t *p = buf + i + (int64_t)nlen;
+    if (*p != 0xd2) {
+      return -1;
+    }
+    int32_t offset = ((int32_t)p[1] << 24) | ((int32_t)p[2] << 16) | ((int32_t)p[3] << 8) | (int32_t)p[4];
+    if (offset < 0 || (int64_t)offset + 5 > len) {
+      return -1;
+    }
+    if (buf[offset] != 0xc6) {
+      return -1;
+    }
+    int32_t content_len = ((int32_t)buf[offset + 1] << 24) | ((int32_t)buf[offset + 2] << 16) |
+                          ((int32_t)buf[offset + 3] << 8) | (int32_t)buf[offset + 4];
+    if (content_len != BLOSC2_CRYPTO_METALAYER_MINLEN) {
+      return -1;
+    }
+    return offset + 5;
+  }
+  return -1;
+}
+
+
+static char* test_create_rejects_non_encryption_compcode2(void) {
+  /* A regular compressor id must not be accepted as the outer codec. */
+  blosc2_schunk *s = new_schunk_with_chain(BLOSC_ZSTD);
+  mu_assert("compcode2=BLOSC_ZSTD must fail schunk creation", s == NULL);
+  /* 47 was the end of the draft encryption block; it is outside 128-159 now. */
+  s = new_schunk_with_chain(47);
+  mu_assert("compcode2=47 must fail schunk creation", s == NULL);
+  /* User-registered range is also out of the reserved block. */
+  s = new_schunk_with_chain(BLOSC2_USER_REGISTERED_CODECS_START);
+  mu_assert("compcode2=BLOSC2_USER_REGISTERED_CODECS_START must fail schunk creation", s == NULL);
+  return EXIT_SUCCESS;
+}
+
+
+static char* test_create_authors_metalayer(void) {
+  blosc2_schunk *s = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("chained schunk creation failed", s != NULL);
+  mu_assert("compcode2 not kept", s->compcode2 == BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("b2crypto metalayer missing", blosc2_meta_exists(s, BLOSC2_CRYPTO_METALAYER) >= 0);
+  uint8_t *content = NULL;
+  int32_t content_len = 0;
+  mu_assert("blosc2_meta_get failed",
+            blosc2_meta_get(s, BLOSC2_CRYPTO_METALAYER, &content, &content_len) >= 0);
+  mu_assert("unexpected content length", content_len == BLOSC2_CRYPTO_METALAYER_MINLEN);
+  mu_assert("unexpected content version", content[0] == BLOSC2_CRYPTO_METALAYER_VERSION);
+  mu_assert("unexpected codec id", content[1] == BLOSC2_CODEC_CHACHA20_POLY1305);
+  free(content);
+  blosc2_schunk_free(s);
+  return EXIT_SUCCESS;
+}
+
+
+static char* test_meta_api_refuses_reserved_name(void) {
+  uint8_t junk[BLOSC2_CRYPTO_METALAYER_MINLEN] = {1, 2};
+
+  /* On a chained schunk the metalayer exists; every write entry point must refuse it. */
+  blosc2_schunk *s = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("chained schunk creation failed", s != NULL);
+  mu_assert("meta_add must refuse the reserved name",
+            blosc2_meta_add(s, BLOSC2_CRYPTO_METALAYER, junk, sizeof(junk)) == BLOSC2_ERROR_INVALID_PARAM);
+  mu_assert("meta_update must refuse the reserved name",
+            blosc2_meta_update(s, BLOSC2_CRYPTO_METALAYER, junk, sizeof(junk)) == BLOSC2_ERROR_INVALID_PARAM);
+  mu_assert("vlmeta_add must refuse the reserved name",
+            blosc2_vlmeta_add(s, BLOSC2_CRYPTO_METALAYER, junk, sizeof(junk), NULL) == BLOSC2_ERROR_INVALID_PARAM);
+  mu_assert("vlmeta_update must refuse the reserved name",
+            blosc2_vlmeta_update(s, BLOSC2_CRYPTO_METALAYER, junk, sizeof(junk), NULL) == BLOSC2_ERROR_INVALID_PARAM);
+  mu_assert("vlmeta_delete must refuse the reserved name",
+            blosc2_vlmeta_delete(s, BLOSC2_CRYPTO_METALAYER) == BLOSC2_ERROR_INVALID_PARAM);
+  blosc2_schunk_free(s);
+
+  /* The guard precedes the existence checks, so it also fires on chain-less schunks. */
+  blosc2_storage st = BLOSC2_STORAGE_DEFAULTS;
+  blosc2_schunk *p = blosc2_schunk_new(&st);
+  mu_assert("plain schunk creation failed", p != NULL);
+  mu_assert("vlmeta_delete must refuse the reserved name even when absent",
+            blosc2_vlmeta_delete(p, BLOSC2_CRYPTO_METALAYER) == BLOSC2_ERROR_INVALID_PARAM);
+  blosc2_schunk_free(p);
+  return EXIT_SUCCESS;
+}
+
+
+static char* test_copy_reauthors_metalayer(void) {
+  blosc2_schunk *s = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("chained schunk creation failed", s != NULL);
+
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+  blosc2_schunk *d = blosc2_schunk_copy(s, &storage);
+  mu_assert("copy failed", d != NULL);
+  mu_assert("copied compcode2 mismatch", d->compcode2 == BLOSC2_CODEC_CHACHA20_POLY1305);
+
+  int count = 0;
+  for (int i = 0; i < d->nmetalayers; i++) {
+    if (strcmp(d->metalayers[i]->name, BLOSC2_CRYPTO_METALAYER) == 0) {
+      count++;
+    }
+  }
+  mu_assert("copied schunk must carry exactly one b2crypto metalayer", count == 1);
+
+  uint8_t *content = NULL;
+  int32_t content_len = 0;
+  mu_assert("blosc2_meta_get on copy failed",
+            blosc2_meta_get(d, BLOSC2_CRYPTO_METALAYER, &content, &content_len) >= 0);
+  mu_assert("copied content version mismatch", content[0] == BLOSC2_CRYPTO_METALAYER_VERSION);
+  mu_assert("copied codec id mismatch", content[1] == BLOSC2_CODEC_CHACHA20_POLY1305);
+  free(content);
+
+  blosc2_schunk_free(d);
+  blosc2_schunk_free(s);
+  return EXIT_SUCCESS;
+}
+
+
+static char* test_frame_roundtrip(void) {
+  /* Plain frame: no chain after open. */
+  blosc2_storage st = BLOSC2_STORAGE_DEFAULTS;
+  blosc2_schunk *plain = blosc2_schunk_new(&st);
+  mu_assert("plain schunk creation failed", plain != NULL);
+  uint8_t *buf = NULL;
+  int64_t len = to_frame_buffer(plain, &buf);
+  mu_assert("to_buffer (plain) failed", len > 0);
+  mu_assert("plain frame must be pre-v4", (buf[FRAME_FLAGS] & 0x0fu) < BLOSC2_VERSION_FRAME_FORMAT_ENCRYPTED);
+  mu_assert("plain frame must not set the chain bit", !(buf[FRAME_OTHER_FLAGS2] & FRAME_USE_CRYPTO));
+  blosc2_schunk *opened = blosc2_schunk_from_buffer(buf, len, true);
+  mu_assert("open (plain) failed", opened != NULL);
+  mu_assert("plain frame must open chain-less", opened->compcode2 == 0);
+  mu_assert("plain frame must not carry b2crypto",
+            blosc2_meta_exists(opened, BLOSC2_CRYPTO_METALAYER) < 0);
+  blosc2_schunk_free(opened);
+  free(buf);
+  blosc2_schunk_free(plain);
+
+  /* Chained frame: the chain identity must survive the round trip even though
+     no codec is registered at the encryption id yet. */
+  blosc2_schunk *chained = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("chained schunk creation failed", chained != NULL);
+  len = to_frame_buffer(chained, &buf);
+  mu_assert("to_buffer (chained) failed", len > 0);
+  mu_assert("chained frame must be v4",
+            (buf[FRAME_FLAGS] & 0x0fu) == BLOSC2_VERSION_FRAME_FORMAT_ENCRYPTED);
+  mu_assert("chained frame must set the chain bit", (buf[FRAME_OTHER_FLAGS2] & FRAME_USE_CRYPTO) != 0);
+  mu_assert("chained frame must carry b2crypto", find_crypto_content(buf, len) >= 0);
+  opened = blosc2_schunk_from_buffer(buf, len, true);
+  mu_assert("open (chained) failed", opened != NULL);
+  mu_assert("chain dropped on open", opened->compcode2 == BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("b2crypto missing after open", blosc2_meta_exists(opened, BLOSC2_CRYPTO_METALAYER) >= 0);
+  blosc2_schunk_free(opened);
+  free(buf);
+  blosc2_schunk_free(chained);
+  return EXIT_SUCCESS;
+}
+
+
+static char* test_open_rejects_pre_v4_frame_with_crypto_bit(void) {
+  blosc2_storage st = BLOSC2_STORAGE_DEFAULTS;
+  blosc2_schunk *plain = blosc2_schunk_new(&st);
+  mu_assert("plain schunk creation failed", plain != NULL);
+  uint8_t *buf = NULL;
+  int64_t len = to_frame_buffer(plain, &buf);
+  mu_assert("to_buffer failed", len > 0);
+  mu_assert("plain frame must be pre-v4", (buf[FRAME_FLAGS] & 0x0fu) < BLOSC2_VERSION_FRAME_FORMAT_ENCRYPTED);
+
+  buf[FRAME_OTHER_FLAGS2] |= FRAME_USE_CRYPTO;
+  blosc2_schunk *opened = blosc2_schunk_from_buffer(buf, len, true);
+  mu_assert("pre-v4 frame with the chain bit must not open", opened == NULL);
+
+  free(buf);
+  blosc2_schunk_free(plain);
+  return EXIT_SUCCESS;
+}
+
+
+static char* test_open_rejects_v4_frame_without_chain_bit(void) {
+  blosc2_schunk *chained = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("chained schunk creation failed", chained != NULL);
+  uint8_t *buf = NULL;
+  int64_t len = to_frame_buffer(chained, &buf);
+  mu_assert("to_buffer failed", len > 0);
+  mu_assert("chained frame must carry b2crypto", find_crypto_content(buf, len) >= 0);
+
+  buf[FRAME_OTHER_FLAGS2] &= (uint8_t)~FRAME_USE_CRYPTO;
+  blosc2_schunk *opened = blosc2_schunk_from_buffer(buf, len, true);
+  mu_assert("v4 frame with b2crypto but without the chain bit must not open", opened == NULL);
+
+  free(buf);
+  blosc2_schunk_free(chained);
+  return EXIT_SUCCESS;
+}
+
+
+static char* test_open_rejects_v4_frame_without_metalayer(void) {
+  /* A plain frame has an empty metalayer section; claim v4 + chain via the header. */
+  blosc2_storage st = BLOSC2_STORAGE_DEFAULTS;
+  blosc2_schunk *plain = blosc2_schunk_new(&st);
+  mu_assert("plain schunk creation failed", plain != NULL);
+  uint8_t *buf = NULL;
+  int64_t len = to_frame_buffer(plain, &buf);
+  mu_assert("to_buffer failed", len > 0);
+  mu_assert("plain frame must be pre-v4", (buf[FRAME_FLAGS] & 0x0fu) < BLOSC2_VERSION_FRAME_FORMAT_ENCRYPTED);
+
+  buf[FRAME_FLAGS] = (uint8_t)((buf[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_ENCRYPTED);
+  buf[FRAME_OTHER_FLAGS2] |= FRAME_USE_CRYPTO;
+  blosc2_schunk *opened = blosc2_schunk_from_buffer(buf, len, true);
+  mu_assert("v4 frame with the chain bit but no b2crypto must not open", opened == NULL);
+
+  free(buf);
+  blosc2_schunk_free(plain);
+  return EXIT_SUCCESS;
+}
+
+
+static char* test_open_rejects_malformed_metalayer(void) {
+  blosc2_schunk *chained = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("chained schunk creation failed", chained != NULL);
+  uint8_t *buf = NULL;
+  int64_t len = to_frame_buffer(chained, &buf);
+  mu_assert("to_buffer failed", len > 0);
+  int64_t off = find_crypto_content(buf, len);
+  mu_assert("b2crypto content not found", off >= 0);
+  mu_assert("unexpected content version", buf[off] == BLOSC2_CRYPTO_METALAYER_VERSION);
+  mu_assert("unexpected codec id", buf[off + 1] == BLOSC2_CODEC_CHACHA20_POLY1305);
+
+  /* Wrong content version. */
+  buf[off] = 2;
+  blosc2_schunk *opened = blosc2_schunk_from_buffer(buf, len, true);
+  mu_assert("wrong content version must not open", opened == NULL);
+
+  /* Content version ok, but the codec id is not an encryption id. */
+  buf[off] = BLOSC2_CRYPTO_METALAYER_VERSION;
+  buf[off + 1] = BLOSC_ZSTD;
+  opened = blosc2_schunk_from_buffer(buf, len, true);
+  mu_assert("non-encryption codec id must not open", opened == NULL);
+
+  free(buf);
+  blosc2_schunk_free(chained);
+  return EXIT_SUCCESS;
+}
+
+
+static char* all_tests(void) {
+  mu_run_test(test_create_rejects_non_encryption_compcode2);
+  mu_run_test(test_create_authors_metalayer);
+  mu_run_test(test_meta_api_refuses_reserved_name);
+  mu_run_test(test_copy_reauthors_metalayer);
+  mu_run_test(test_frame_roundtrip);
+  mu_run_test(test_open_rejects_pre_v4_frame_with_crypto_bit);
+  mu_run_test(test_open_rejects_v4_frame_without_chain_bit);
+  mu_run_test(test_open_rejects_v4_frame_without_metalayer);
+  mu_run_test(test_open_rejects_malformed_metalayer);
+  return EXIT_SUCCESS;
+}
+
+
+int main(void) {
+  char *result;
+
+  blosc2_init();
+  result = all_tests();
+  blosc2_destroy();
+
+  if (result != EXIT_SUCCESS) {
+    printf(" (%s)\n", result);
+  }
+  else {
+    printf(" ALL TESTS PASSED");
+  }
+  printf("\tTests run: %d\n", tests_run);
+
+  return result != EXIT_SUCCESS;
+}

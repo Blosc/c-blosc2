@@ -330,11 +330,26 @@ enum {
   BLOSC_ZLIB = 4,
   BLOSC_ZSTD = 5,
 #endif // BLOSC_H
+  BLOSC2_CODEC_CHACHA20_POLY1305 = 128,
+  //!< Encryption codec: ChaCha20-Poly1305 AEAD (RFC 8439), registered by the core library and
+  //!< chained as the outer codec.  First id of the reserved block for encryption codecs; the
+  //!< block (up to #BLOSC2_CODEC_ENCRYPTION_LAST) is checked with #BLOSC2_CODEC_IS_ENCRYPTION.
+  //!< Its identity persists in the reserved "b2crypto" metalayer, not in the frame's codec slot.
   BLOSC_LAST_CODEC = 6,
   //!< Determine the last codec defined by Blosc.
   BLOSC_LAST_REGISTERED_CODEC = BLOSC2_GLOBAL_REGISTERED_CODECS_START + BLOSC2_GLOBAL_REGISTERED_CODECS - 1,
   //!< Determine the last registered codec. It is used to check if a codec is registered or not.
 };
+
+// Encryption (AEAD) codecs occupy the reserved global-registered id block
+// BLOSC2_CODEC_CHACHA20_POLY1305 .. BLOSC2_CODEC_ENCRYPTION_LAST (128 - 159): the ids of the
+// global range with the high bit set.  Each cipher suite is its own codec id, following the
+// one-id-per-algorithm convention of the regular codecs; only the core library allocates ids
+// inside the block, taking the next free one from 128 upward.  Third-party encryption codecs
+// register in the public range (>= BLOSC2_USER_REGISTERED_CODECS_START).
+#define BLOSC2_CODEC_ENCRYPTION_LAST 159
+#define BLOSC2_CODEC_IS_ENCRYPTION(compcode) \
+  ((compcode) >= BLOSC2_CODEC_CHACHA20_POLY1305 && (compcode) <= BLOSC2_CODEC_ENCRYPTION_LAST)
 
 
 // Names for the different compressors shipped with Blosc
@@ -1183,7 +1198,10 @@ typedef struct {
   //!< The metadata for the compressor codec.
   uint8_t compcode2;
   //!< The second codec in a chain (0 = no chain).  When set, the outer codec runs on
-  //!< the output of the inner one (@ref compcode) after the filter pipeline.
+  //!< the output of the inner one (@ref compcode) after the filter pipeline.  At the
+  //!< schunk/frame serialization layer only encryption codec ids are accepted
+  //!< (#BLOSC2_CODEC_IS_ENCRYPTION), and the identity persists in the reserved
+  //!< "b2crypto" metalayer.
   uint8_t clevel;
   //!< The compression level (5).
   int use_dict;

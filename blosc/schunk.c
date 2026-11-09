@@ -38,6 +38,9 @@
   #include <stdalign.h>
 #endif
 
+/* Forward declarations of static helpers defined further below. */
+static int meta_add_unlocked(blosc2_schunk *schunk, const char *name, uint8_t *content, int32_t content_len);
+
 static int schunk_get_chunk_flags2(blosc2_schunk *schunk, int64_t nchunk, uint8_t *chunk_flags2);
 
 
@@ -117,6 +120,26 @@ int update_schunk_properties(struct blosc2_schunk* schunk) {
   schunk->compcode = cparams->compcode;
   schunk->compcode_meta = cparams->compcode_meta;
   schunk->compcode2 = cparams->compcode2;
+  if (schunk->compcode2 != 0) {
+    // The second codec slot is reserved for the encryption codecs: one codec id per cipher
+    // suite, persisted in the reserved crypto metalayer.  Author it here so that every
+    // serialization path (frames, schunk_to_buffer, copies) carries it.
+    if (!BLOSC2_CODEC_IS_ENCRYPTION(schunk->compcode2)) {
+      BLOSC_TRACE_ERROR("compcode2 (%d) is reserved for the encryption codec ids (%d-%d).",
+                        schunk->compcode2, BLOSC2_CODEC_CHACHA20_POLY1305,
+                        BLOSC2_CODEC_ENCRYPTION_LAST);
+      return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    if (blosc2_meta_exists(schunk, BLOSC2_CRYPTO_METALAYER) < 0) {
+      uint8_t content[BLOSC2_CRYPTO_METALAYER_MINLEN] = {
+        BLOSC2_CRYPTO_METALAYER_VERSION, schunk->compcode2};
+      if (meta_add_unlocked(schunk, BLOSC2_CRYPTO_METALAYER, content,
+                            BLOSC2_CRYPTO_METALAYER_MINLEN) < 0) {
+        BLOSC_TRACE_ERROR("Cannot author the reserved crypto metalayer.");
+        return BLOSC2_ERROR_FAILURE;
+      }
+    }
+  }
   schunk->clevel = cparams->clevel;
   schunk->splitmode = cparams->splitmode;
   schunk->use_dict = (uint8_t)cparams->use_dict;
@@ -309,6 +332,10 @@ blosc2_schunk* blosc2_schunk_copy(blosc2_schunk *schunk, blosc2_storage *storage
   // Copy metalayers
   for (int nmeta = 0; nmeta < schunk->nmetalayers; ++nmeta) {
     blosc2_metalayer *meta = schunk->metalayers[nmeta];
+    if (strcmp(meta->name, BLOSC2_CRYPTO_METALAYER) == 0) {
+      // Re-authored by update_schunk_properties() on the new schunk.
+      continue;
+    }
     if (blosc2_meta_add(new_schunk, meta->name, meta->content, meta->content_len) < 0) {
       BLOSC_TRACE_ERROR("Can not add %s `metalayer`.", meta->name);
       return NULL;
@@ -2388,15 +2415,11 @@ int metalayer_flush(blosc2_schunk* schunk) {
 }
 
 
-/* Add content into a new metalayer.
+/* Add content into a new metalayer, bypassing the reserved-name guard.
  *
  * If successful, return the index of the new metalayer.  Else, return a negative value.
  */
-int blosc2_meta_add(blosc2_schunk *schunk, const char *name, uint8_t *content, int32_t content_len) {
-  if (schunk == NULL || name == NULL) {
-    BLOSC_TRACE_ERROR("Invalid parameters.");
-    return BLOSC2_ERROR_INVALID_PARAM;
-  }
+static int meta_add_unlocked(blosc2_schunk *schunk, const char *name, uint8_t *content, int32_t content_len) {
   int nmetalayer = blosc2_meta_exists(schunk, name);
   if (nmetalayer >= 0) {
     BLOSC_TRACE_ERROR("Metalayer \"%s\" already exists.", name);
@@ -2449,6 +2472,19 @@ int blosc2_meta_add(blosc2_schunk *schunk, const char *name, uint8_t *content, i
 }
 
 
+int blosc2_meta_add(blosc2_schunk *schunk, const char *name, uint8_t *content, int32_t content_len) {
+  if (schunk == NULL || name == NULL) {
+    BLOSC_TRACE_ERROR("Invalid parameters.");
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
+    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for chained-codec metadata.", name);
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  return meta_add_unlocked(schunk, name, content, content_len);
+}
+
+
 /* Update the content of an existing metalayer.
  *
  * If successful, return the index of the new metalayer.  Else, return a negative value.
@@ -2456,6 +2492,10 @@ int blosc2_meta_add(blosc2_schunk *schunk, const char *name, uint8_t *content, i
 int blosc2_meta_update(blosc2_schunk *schunk, const char *name, uint8_t *content, int32_t content_len) {
   if (schunk == NULL || name == NULL) {
     BLOSC_TRACE_ERROR("Invalid parameters.");
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
+    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for chained-codec metadata.", name);
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   int nmetalayer = blosc2_meta_exists(schunk, name);
@@ -2560,6 +2600,10 @@ int blosc2_vlmeta_add(blosc2_schunk *schunk, const char *name, uint8_t *content,
                       blosc2_cparams *cparams) {
   if (schunk == NULL || name == NULL) {
     BLOSC_TRACE_ERROR("Invalid parameters.");
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
+    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for chained-codec metadata.", name);
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   int nvlmetalayer = blosc2_vlmeta_exists(schunk, name);
@@ -2718,6 +2762,10 @@ int blosc2_vlmeta_update(blosc2_schunk *schunk, const char *name, uint8_t *conte
     BLOSC_TRACE_ERROR("Invalid parameters.");
     return BLOSC2_ERROR_INVALID_PARAM;
   }
+  if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
+    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for chained-codec metadata.", name);
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
   int nvlmetalayer = blosc2_vlmeta_exists(schunk, name);
   if (nvlmetalayer < 0) {
     BLOSC_TRACE_ERROR("User vlmetalayer \"%s\" not found.", name);
@@ -2787,6 +2835,14 @@ int blosc2_vlmeta_update(blosc2_schunk *schunk, const char *name, uint8_t *conte
 }
 
 int blosc2_vlmeta_delete(blosc2_schunk *schunk, const char *name) {
+  if (schunk == NULL || name == NULL) {
+    BLOSC_TRACE_ERROR("Invalid parameters.");
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
+    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for chained-codec metadata.", name);
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
   int nvlmetalayer = blosc2_vlmeta_exists(schunk, name);
   if (nvlmetalayer < 0) {
     BLOSC_TRACE_ERROR("User vlmetalayer \"%s\" not found.", name);
