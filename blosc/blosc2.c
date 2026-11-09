@@ -882,7 +882,10 @@ static int blosc2_initialize_context_from_header(blosc2_context* context, blosc_
   if (context->compcode == BLOSC_UDCODEC_FORMAT) {
     context->compcode = header->udcompcode;
   }
-  /* Resolve the codec's declared expansion so reader-side bypass encodings can be refused. */
+  /* Resolve the codec's declared expansion so reader-side bypass encodings can be refused.
+     For chained chunks this resolves the INNER codec only; the outer layer's expansion
+     (+16-byte AEAD tag) is known by construction from the schunk's chain state (S3), and
+     G5 accounts for it when chained dispatch lands. */
   context->codec_max_expansion = find_codec_max_expansion(context->compcode);
   if (context->codec_max_expansion > 0 &&
       ((header->blosc2_flags >> 4) & BLOSC2_SPECIAL_MASK) != 0) {
@@ -1806,6 +1809,15 @@ static int blosc_d(
   bool codec_may_expand = context->codec_max_expansion > 0;
   const char* compname;
   int rc;
+
+  if (context->schunk != NULL && context->schunk->compcode2 != 0) {
+    /* Read-side counterpart of the compress-entry guard: the chunk header names the
+       INNER codec, and the outer layer is only discoverable per-stream (G5).  Until
+       chained dispatch lands, decoding a chunk of a chained schunk chain-less must
+       fail closed.  G5 replaces this with the chained decode path. */
+    BLOSC_TRACE_ERROR("Chunk belongs to a chained schunk; chained decode is not implemented yet.");
+    return BLOSC2_ERROR_CODEC_PARAM;
+  }
 
   if (context->block_maskout != NULL && context->block_maskout[nblock]) {
     // Do not decompress, but act as if we successfully decompressed everything

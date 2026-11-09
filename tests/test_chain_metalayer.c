@@ -298,6 +298,80 @@ static char* test_open_rejects_malformed_metalayer(void) {
 }
 
 
+static char* test_decompress_with_chain_fails_closed(void) {
+  /* S3 read-side refusal: a chunk decoded through a chained schunk must fail closed
+     until G5 lands chained dispatch.  Build a plain chunk and attach it to a chained
+     schunk via append_chunk (no compression involved), then decode through both. */
+  uint8_t data[256];
+  memset(data, 1, sizeof(data));
+
+  blosc2_storage st = BLOSC2_STORAGE_DEFAULTS;
+  blosc2_schunk *plain = blosc2_schunk_new(&st);
+  mu_assert("plain schunk creation failed", plain != NULL);
+  mu_assert("append failed", blosc2_schunk_append_buffer(plain, data, sizeof(data)) == 1);
+  uint8_t *chunk = NULL;
+  bool needs_free = false;
+  int cbytes = blosc2_schunk_get_chunk(plain, 0, &chunk, &needs_free);
+  mu_assert("get_chunk failed", cbytes > 0);
+
+  blosc2_schunk *chained = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("chained schunk creation failed", chained != NULL);
+  mu_assert("append_chunk failed", blosc2_schunk_append_chunk(chained, chunk, true) == 1);
+
+  /* Through the chained schunk: refused. */
+  uint8_t dest[256];
+  int rc = blosc2_schunk_decompress_chunk(chained, 0, dest, sizeof(dest));
+  mu_assert("decode through a chained schunk must fail closed", rc == BLOSC2_ERROR_CODEC_PARAM);
+
+  /* Through the plain schunk: fine, content intact. */
+  rc = blosc2_schunk_decompress_chunk(plain, 0, dest, sizeof(dest));
+  mu_assert("decode through the plain schunk failed", rc == (int)sizeof(data));
+  mu_assert("content mismatch", memcmp(dest, data, sizeof(data)) == 0);
+
+  /* Raw context route (no schunk): no predicate by design, decodes fine. */
+  blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
+  blosc2_context *dctx = blosc2_create_dctx(dparams);
+  mu_assert("dctx creation failed", dctx != NULL);
+  rc = blosc2_decompress_ctx(dctx, chunk, cbytes, dest, sizeof(dest));
+  mu_assert("raw-context decode failed", rc == (int)sizeof(data));
+  blosc2_free_ctx(dctx);
+
+  if (needs_free) {
+    free(chunk);
+  }
+  blosc2_schunk_free(chained);
+  blosc2_schunk_free(plain);
+  return EXIT_SUCCESS;
+}
+
+
+static char* test_compress_with_chain_fails_closed(void) {
+  /* Chained dispatch is G5's job; until it lands, compressing with compcode2 set
+     must fail closed at the blosc_c entry guard, never silently drop the chain. */
+  uint8_t data[256];
+  memset(data, 0, sizeof(data));
+
+  /* Schunk level: append is the user-visible path. */
+  blosc2_schunk *s = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("chained schunk creation failed", s != NULL);
+  int64_t rc = blosc2_schunk_append_buffer(s, data, sizeof(data));
+  mu_assert("append with a chain must fail closed", rc == BLOSC2_ERROR_CODEC_PARAM);
+  mu_assert("a failed append must not write a chunk", s->nchunks == 0);
+  blosc2_schunk_free(s);
+
+  /* Context level: pins the guard itself, independent of schunk plumbing. */
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.compcode2 = BLOSC2_CODEC_CHACHA20_POLY1305;
+  blosc2_context *cctx = blosc2_create_cctx(cparams);
+  mu_assert("cctx creation with compcode2 failed", cctx != NULL);
+  uint8_t dest[512];
+  int cbytes = blosc2_compress_ctx(cctx, data, sizeof(data), dest, sizeof(dest));
+  mu_assert("compress_ctx with a chain must fail closed", cbytes == BLOSC2_ERROR_CODEC_PARAM);
+  blosc2_free_ctx(cctx);
+  return EXIT_SUCCESS;
+}
+
+
 static char* test_register_rejects_reserved_block(void) {
   /* The 128-159 block is reserved for the core encryption codecs: the generic
      registration paths must refuse it, while neighboring ids stay registerable. */
@@ -336,6 +410,8 @@ static char* all_tests(void) {
   mu_run_test(test_open_rejects_v4_frame_without_chain_bit);
   mu_run_test(test_open_rejects_v4_frame_without_metalayer);
   mu_run_test(test_open_rejects_malformed_metalayer);
+  mu_run_test(test_decompress_with_chain_fails_closed);
+  mu_run_test(test_compress_with_chain_fails_closed);
   mu_run_test(test_register_rejects_reserved_block);
   return EXIT_SUCCESS;
 }
