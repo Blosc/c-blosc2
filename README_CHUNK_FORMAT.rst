@@ -48,6 +48,19 @@ for encoding blocks with a filter pipeline::
 :version:
     (``uint8``) Blosc format version.
 
+    :``2``:
+        Blosc1.
+    :``3``:
+        Blosc2 2.0.0-alpha.
+    :``4``:
+        Blosc2 2.0.0-beta1.
+    :``5``:
+        Blosc2 2.0.0 (stable) and after; written by chunks without newer features.
+    :``6``:
+        Variable-length blocks.
+    :``7``:
+        Chained chunks (see `Chained chunks`_); such chunks may set `blosc2_flags2` bits other than bit 0.
+
 :versionlz:
     (``uint8``) Version of the *format* of the internal compressor used (normally always 1).
 
@@ -185,7 +198,9 @@ for encoding blocks with a filter pipeline::
 
     :bit 0 (``0x01``):
         Whether the chunk uses variable-length blocks or not.
-    :bits 1 to 7:
+    :bit 1 (``0x02``):
+        Whether the chunk carries a codec chain (a second, outer codec processed every block); see `Chained chunks`_.
+    :bits 2 to 7:
         Reserved.
 
 
@@ -252,9 +267,9 @@ where **token** is a byte for providing different meanings to `int32_t csize`:
 :bit 0:
     Repeated byte (stream is a run-length of bytes). This byte, representing the repeated value in the stream, is encoded in the LSB of the `int32_t csize`. In this case there is not a `cdata` section. Note that repeated zeros cannot happen here (already handled by the `csize == 0` case above).
 :bits 1 and 2:
-    Reserved for two-codecs in a row. TODO: complete description
+    Unused; writers must emit 0.  (Chaining of two codecs is encoded at the chunk level, not per stream; see `Chained chunks`_.)
 :bits 3, 4 and 5:
-    Reserved for secondary codec. TODO: complete description
+    Unused; writers must emit 0.
 :bits 6 and 7:
     Reserved for future use.
 
@@ -301,6 +316,26 @@ In this variant:
 - `csize` stores the uncompressed size of the block
 - the compressed size is derived from adjacent entries in `bstarts` and the end of the chunk
 - the special `csize == 0` and `csize < 0` encodings are not used
+
+.. _chained chunks:
+
+**Chained chunks**
+
+When `blosc2_flags2` bit 1 is set, the chunk carries a *codec chain*: every block was first processed by the codec
+named in the chunk header (the *inner* codec), and the resulting bytes were then processed by a second, *outer*
+codec.  Writers set chunk format version 7 for such chunks; the chained bit is only meaningful on version-7 chunks,
+and readers older than version 7 reject them with ``BLOSC2_ERROR_VERSION_SUPPORT``.
+
+Each block region then holds the outer codec's output for that block's complete inner bytes — exactly the bytes the
+block would contain without chaining, its full layout of compressed data streams (including any run-length or
+raw-copy streams) preserved inside.  Block lengths need no new bookkeeping: they are derived from `bstarts` and
+`cbytes` as usual, or from the per-block entries in variable-length-block chunks.  The two variants compose: a
+chained chunk using variable-length blocks carries version 7 with both `blosc2_flags2` bits 0 and 1 set.
+
+The identity of the outer codec is not stored in the chunk.  It is a parameter of the decoding operation, supplied
+together with the rest of the outer codec's parameters (e.g. key material), either from the super-chunk or directly
+by the caller.  Readers cannot decode a chained chunk without it, and a chunk whose chained bit disagrees with the
+operation's chain state is rejected.
 
 Trailer
 -------

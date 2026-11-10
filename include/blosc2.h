@@ -133,6 +133,8 @@ enum {
      3 -> Blosc 2-alpha.x series
      4 -> Blosc 2.x beta.1 series
      5 -> Blosc 2.x stable series
+     6 -> Blosc2 variable-length blocks
+     7 -> Blosc2 chained chunks (a second, outer codec processed every block)
      */
   BLOSC1_VERSION_FORMAT_PRE1 = 1,
   BLOSC1_VERSION_FORMAT = 2,
@@ -140,8 +142,9 @@ enum {
   BLOSC2_VERSION_FORMAT_BETA1 = 4,
   BLOSC2_VERSION_FORMAT_STABLE = 5,
   BLOSC2_VERSION_FORMAT_VL_BLOCKS = 6,
+  BLOSC2_VERSION_FORMAT_CHAINED = 7,
   /* Highest chunk format version supported by this library. */
-  BLOSC2_VERSION_FORMAT = BLOSC2_VERSION_FORMAT_VL_BLOCKS,
+  BLOSC2_VERSION_FORMAT = BLOSC2_VERSION_FORMAT_CHAINED,
 };
 
 
@@ -292,6 +295,7 @@ enum {
  */
 enum {
   BLOSC2_VL_BLOCKS = 0x1,        //!< chunk uses variable-length blocks
+  BLOSC2_CHAINED = 0x2,          //!< chunk carries a codec chain (a second, outer codec processed every block)
 };
 
 /**
