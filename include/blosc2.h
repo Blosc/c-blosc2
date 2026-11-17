@@ -2796,14 +2796,16 @@ typedef struct {
   //!< whose output can be larger than their input (e.g. encryption) must set this
   //!< so that Blosc reserves enough output room for them.
   //!<
-  //!< Declaring an expansion also opts the codec into a strict contract: every
-  //!< data stream must pass through the codec.  Blosc refuses to write, and
-  //!< refuses to read, chunks that combine an expansion-declaring codec with an
-  //!< encoding that materializes data without invoking the codec (run-length or
-  //!< raw-copy streams, special values, memcpy'ed chunks); such attempts fail
-  //!< with @ref BLOSC2_ERROR_CODEC_EXPANSION.  The encoder must also never return
-  //!< exactly the uncompressed size or 0 for a stream, as those values encode
-  //!< the raw-copy and "could not compress" meanings.
+  //!< The declaration is honored only for the outer codec of a chain (the second
+  //!< codec, set via @ref blosc2_cparams.compcode2), which wraps a whole block, so
+  //!< its declared amount is reserved once per block.  The codec in the primary
+  //!< slot must be a compressor and must never expand its input: creating a
+  //!< compression context with an expansion-declaring codec in the primary slot,
+  //!< or decoding a chunk that names one there, fails with @ref
+  //!< BLOSC2_ERROR_CODEC_PARAM.  A chained chunk must carry every byte through
+  //!< the outer codec, so chunks that pair the chained flag with an encoding that
+  //!< materializes data without it (special values, a memcpy'ed payload) are
+  //!< refused with @ref BLOSC2_ERROR_CODEC_EXPANSION.
   blosc2_codec_encoder2_cb encoder2;
   //!< The extended encoder, receiving @ref blosc2_codec_params with the
   //!< stream coordinates.  When non-NULL, it takes precedence over

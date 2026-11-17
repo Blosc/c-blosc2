@@ -1488,14 +1488,16 @@ int64_t blosc2_schunk_delete_chunk(blosc2_schunk *schunk, int64_t nchunk) {
 
 /* Size the destination buffer for compressing a chunk of `nbytes` with the
    super-chunk's context.  Besides the regular bound, account for the
-   worst-case per-stream expansion declared by the codec, mirroring the
-   per-stream accounting in blosc_c (each stream reserves its declared
-   expansion plus a length prefix, plus the header and the bstarts). */
+   worst-case per-block expansion declared by the chain's outer codec,
+   mirroring the accounting in scratch_ebsize (a length prefix per stream,
+   plus the header and the bstarts).  Chained chunks always take the precise
+   path: they cannot fall back to a memcpy'ed chunk, so a tight bound would
+   fail the append. */
 static int32_t chunk_compress_destsize(blosc2_schunk *schunk, int32_t nbytes) {
-  int32_t max_expansion = schunk->cctx->codec_max_expansion;
-  if (max_expansion <= 0) {
+  if (schunk->cctx->compcode2 == 0) {
     return nbytes + BLOSC2_MAX_OVERHEAD;
   }
+  int32_t chain_expansion = schunk->cctx->codec2_max_expansion;
 
   int32_t blocksize = schunk->cctx->blocksize;
   if (blocksize <= 0 && schunk->cctx->tuner_id == BLOSC_STUNE) {
@@ -1519,7 +1521,8 @@ static int32_t chunk_compress_destsize(blosc2_schunk *schunk, int32_t nbytes) {
   int64_t nblocks = ((int64_t)nbytes + blocksize - 1) / blocksize;
   int64_t nstreams = nblocks * schunk->cctx->typesize;
   int64_t destsize = (int64_t)nbytes + BLOSC_EXTENDED_HEADER_LENGTH +
-                     4 * nblocks + nstreams * (4 + max_expansion);
+                     4 * nblocks + nstreams * 4 +
+                     nblocks * chain_expansion;
   if (destsize > INT32_MAX) {
     destsize = INT32_MAX;
   }

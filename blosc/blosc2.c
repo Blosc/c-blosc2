@@ -882,19 +882,22 @@ static int blosc2_initialize_context_from_header(blosc2_context* context, blosc_
   if (context->compcode == BLOSC_UDCODEC_FORMAT) {
     context->compcode = header->udcompcode;
   }
-  /* Resolve the codec's declared expansion so reader-side bypass encodings can be refused.
-     For chained chunks this resolves the INNER codec only; the outer layer's expansion
-     (+16-byte AEAD tag) is known by construction from the schunk's chain state (S3), and
-     G5 accounts for it when chained dispatch lands. */
-  context->codec_max_expansion = find_codec_max_expansion(context->compcode);
-  if (context->codec_max_expansion > 0 &&
+  /* The codec named by the chunk header must be a compressor: codecs that declare
+     expansion are honored only as the outer codec of a chain (compcode2). */
+  if (find_codec_max_expansion(context->compcode) > 0) {
+    BLOSC_TRACE_ERROR("Codec %d declares expansion and cannot decode as the inner codec.",
+                      context->compcode);
+    return BLOSC2_ERROR_CODEC_PARAM;
+  }
+  if ((context->blosc2_flags2 & BLOSC2_CHAINED) != 0 &&
       ((header->blosc2_flags >> 4) & BLOSC2_SPECIAL_MASK) != 0) {
-    /* Special values are materialized without the codec; refuse for expansion-declaring codecs. */
+    /* A chained chunk is wrapped by the outer codec; a special value would be
+       materialized without ever invoking it (leaking the plaintext). */
     return BLOSC2_ERROR_CODEC_EXPANSION;
   }
-  if (context->codec_max_expansion > 0 &&
+  if ((context->blosc2_flags2 & BLOSC2_CHAINED) != 0 &&
       (header->flags & BLOSC_MEMCPYED)) {
-    /* A memcpy'ed chunk never went through the codec; refuse for expansion-declaring codecs. */
+    /* A chained chunk must go through the outer codec; a memcpy'ed chunk stores plaintext. */
     return BLOSC2_ERROR_CODEC_EXPANSION;
   }
   if (context->blosc2_flags2 & BLOSC2_VL_BLOCKS) {
@@ -1031,8 +1034,8 @@ static int blosc2_initialize_header_from_context(blosc2_context* context, blosc_
   }
   memset(header, 0, sizeof(blosc_header));
 
-  header->version = (context->blosc2_flags2 & BLOSC2_VL_BLOCKS) ?
-                    BLOSC2_VERSION_FORMAT_VL_BLOCKS :
+  header->version = (context->blosc2_flags2 & BLOSC2_CHAINED) ? BLOSC2_VERSION_FORMAT_CHAINED :
+                    (context->blosc2_flags2 & BLOSC2_VL_BLOCKS) ? BLOSC2_VERSION_FORMAT_VL_BLOCKS :
                     BLOSC2_VERSION_FORMAT_STABLE;
   header->versionlz = compcode_to_compversion(context->compcode);
   header->flags = context->header_flags;
@@ -1233,6 +1236,60 @@ static bool get_run(const uint8_t* ip, const uint8_t* ip_bound) {
 
 
 /* Shuffle & compress a single block */
+/* Worst-case size of the per-thread scratch for one block: the block's inner
+   content (block data plus a length prefix per stream) plus the outer codec's
+   declared expansion when a chain is active.  The inner codec must never expand. */
+static int32_t scratch_ebsize(blosc2_context* context, int32_t blocksize) {
+  int32_t typesize = context != NULL ? context->typesize : 0;
+  int32_t chain_expansion = context != NULL ? context->codec2_max_expansion : 0;
+  return blocksize + typesize * (int32_t)sizeof(int32_t) + chain_expansion;
+}
+
+
+/* Feed the complete inner bytes of one block through the outer codec (the second codec
+   of a chain).  Returns the outer cbytes, the codec's (negative) error, or
+   BLOSC2_ERROR_CODEC_SUPPORT when the outer codec is not registered. */
+static int32_t blosc2_chain_encode(blosc2_context* context, const uint8_t* input, int32_t input_len,
+                                   uint8_t* output, int32_t output_len, int32_t nblock) {
+  for (int i = 0; i < g_ncodecs; ++i) {
+    if (g_codecs[i].compcode == context->compcode2) {
+      if (g_codecs[i].encoder == NULL && g_codecs[i].encoder2 == NULL) {
+        // Dynamically load codec plugin
+        if (fill_codec(&g_codecs[i]) < 0) {
+          BLOSC_TRACE_ERROR("Could not load codec %d.", g_codecs[i].compcode);
+          return BLOSC2_ERROR_CODEC_SUPPORT;
+        }
+      }
+      blosc2_cparams cparams;
+      blosc2_ctx_get_cparams(context, &cparams);
+      int32_t cbytes;
+      if (g_codecs[i].encoder2 != NULL) {
+        blosc2_codec_params params;
+        params.input = input;
+        params.input_len = input_len;
+        params.output = output;
+        params.output_len = output_len;
+        params.meta = 0;  // the chain carries no per-call meta; outer params (e.g. keys) arrive with the decryption parameters
+        params.cparams = &cparams;
+        params.dparams = NULL;
+        params.chunk = context->src;
+        params.nchunk = context->schunk != NULL ? context->schunk->current_nchunk : -1;
+        params.nblock = nblock;
+        params.nstream = 0;  // the outer codec wraps the whole block, not a stream inside it
+        cbytes = g_codecs[i].encoder2(&params);
+      }
+      else {
+        cbytes = g_codecs[i].encoder(input, input_len, output, output_len,
+                                     0, &cparams, context->src);
+      }
+      return cbytes;
+    }
+  }
+  BLOSC_TRACE_ERROR("Outer codec %d not found during chained compression", context->compcode2);
+  return BLOSC2_ERROR_CODEC_SUPPORT;
+}
+
+
 static int blosc_c(struct thread_context* thread_context, int32_t bsize,
                    int32_t leftoverblock, int32_t nblock, int32_t ntbytes, int32_t destsize,
                    const uint8_t* src, const int32_t offset, uint8_t* dest,
@@ -1254,19 +1311,16 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
   int last_filter_index = last_filter(context->filters, 'c');
   bool memcpyed = context->header_flags & (uint8_t)BLOSC_MEMCPYED;
   bool instr_codec = context->blosc2_flags & BLOSC2_INSTR_CODEC;
-  bool codec_may_expand = context->codec_max_expansion > 0;
   blosc_timestamp_t last, current;
   float filter_time = 0.f;
 
-  if (context->compcode2 != 0) {
-    /* Chained codec dispatch is not implemented yet; a set second codec must not silently compress chain-less. */
+  bool chain_active = context->compcode2 != 0;
+  if (chain_active && (vlblocks || instr_codec || context->use_dict)) {
+    /* Chained dispatch does not combine (yet) with variable-length blocks, instrumented codecs or dictionaries. */
     return BLOSC2_ERROR_CODEC_PARAM;
   }
-
-  if (dict_training && codec_may_expand) {
-    /* Dictionary training copies raw samples, bypassing the codec; refuse for expansion-declaring codecs. */
-    return BLOSC2_ERROR_CODEC_EXPANSION;
-  }
+  uint8_t* block_dest = dest;          /* block's final location (used by the chain's phase 2) */
+  int32_t block_space = destsize - ntbytes;  /* room left for this block there */
 
   if (instr_codec) {
     blosc_set_timestamp(&last);
@@ -1321,10 +1375,6 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
       ctbytes += sizeof(int32_t);
 
       if (!vlblocks && context->header_overhead == BLOSC_EXTENDED_HEADER_LENGTH && output_is_disposable) {
-        if (codec_may_expand) {
-          /* A simulated 0s run is materialized by readers without the codec; refuse. */
-          return BLOSC2_ERROR_CODEC_EXPANSION;
-        }
         // Simulate a run of 0s
         BLOSC_TRACE_INFO("Output is disposable, simulating a run of 0s");
         memset(dest - 4, 0, sizeof(int32_t));
@@ -1335,10 +1385,6 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
       const uint8_t *ipbound = (uint8_t *) _src + (j + 1) * neblock;
 
       if (!vlblocks && context->header_overhead == BLOSC_EXTENDED_HEADER_LENGTH && get_run(ip, ipbound)) {
-        if (codec_may_expand) {
-          /* Run-length streams store the value in cleartext, bypassing the codec; refuse. */
-          return BLOSC2_ERROR_CODEC_EXPANSION;
-        }
         // A run
         int32_t value = _src[j * neblock];
         if (ntbytes > destsize) {
@@ -1386,18 +1432,10 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
     }
 
     maxout = neblock;
-    if (codec_may_expand) {
-      /* Reserve room for the codec's declared worst-case expansion (e.g. an encryption tag). */
-      maxout = neblock + context->codec_max_expansion;
-    }
     if (ntbytes + maxout > destsize && !instr_codec) {
       /* avoid buffer * overrun */
       maxout = destsize - ntbytes;
       if (maxout <= 0) {
-        if (codec_may_expand) {
-          /* No room for the expanded output; a raw-copy fallback would leak the plaintext. */
-          return BLOSC2_ERROR_CODEC_EXPANSION;
-        }
         return 0;                  /* non-compressible block */
       }
     }
@@ -1493,10 +1531,6 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
       return BLOSC2_ERROR_DATA;
     }
     if (cbytes == 0) {
-      if (codec_may_expand) {
-        /* Expanded output did not fit; never degrade to a raw copy (it would leak the plaintext). */
-        return BLOSC2_ERROR_CODEC_EXPANSION;
-      }
       // When cbytes is 0, the compressor has not been able to compress anything
       cbytes = neblock;
     }
@@ -1523,10 +1557,6 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
 
     if (!dict_training) {
       if (cbytes == neblock) {
-        if (codec_may_expand) {
-          /* Exactly uncompressed-size output is indistinguishable from the raw-copy encoding; refuse. */
-          return BLOSC2_ERROR_CODEC_EXPANSION;
-        }
         /* The compressor has been unable to compress data at all. */
         /* Before doing the copy, check that we are not running into a
            buffer overflow. */
@@ -1542,6 +1572,27 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
     ntbytes += cbytes;
     ctbytes += cbytes;
   }  /* Closes j < nstreams */
+
+  if (chain_active) {
+    /* Feed the complete inner block through the outer codec.  The inner bytes are at block_dest;
+       the outer output lands in scratch first (it may exceed the inner size) and is moved into place. */
+    int32_t scratch_cap = scratch_ebsize(context, bsize);
+    int32_t outer_len = block_space < scratch_cap ? block_space : scratch_cap;
+    if (outer_len <= 0) {
+      /* No room for the wrapped block; never fall back to storing the inner bytes. */
+      return BLOSC2_ERROR_CODEC_EXPANSION;
+    }
+    int32_t outer_cbytes = blosc2_chain_encode(context, block_dest, ctbytes, tmp, outer_len, nblock);
+    if (outer_cbytes == 0) {
+      /* The outer codec could not produce its output in the room given; a raw fallback would leak the inner block. */
+      return BLOSC2_ERROR_CODEC_EXPANSION;
+    }
+    if (outer_cbytes < 0) {
+      return outer_cbytes;
+    }
+    memcpy(block_dest, tmp, (unsigned int)outer_cbytes);
+    return outer_cbytes;
+  }
 
   return ctbytes;
 }
@@ -1806,7 +1857,6 @@ static int blosc_d(
   uint8_t* _dest;
   int32_t typesize = context->typesize;
   bool instr_codec = context->blosc2_flags & BLOSC2_INSTR_CODEC;
-  bool codec_may_expand = context->codec_max_expansion > 0;
   const char* compname;
   int rc;
 
@@ -2106,19 +2156,11 @@ static int blosc_d(
 
     /* Uncompress */
     if (!vlblocks && cbytes == 0) {
-      if (codec_may_expand) {
-        /* Zero length is the run-of-0s encoding, materialized without the codec; refuse. */
-        return BLOSC2_ERROR_CODEC_EXPANSION;
-      }
       // A run of 0's
       memset(_dest, 0, (unsigned int)neblock);
       nbytes = neblock;
     }
     else if (!vlblocks && cbytes < 0) {
-      if (codec_may_expand) {
-        /* Same bypass via the token-encoded run: the value is stored in cleartext. */
-        return BLOSC2_ERROR_CODEC_EXPANSION;
-      }
       // A negative number means some encoding depending on the token that comes next
       uint8_t token;
 
@@ -2148,10 +2190,6 @@ static int blosc_d(
       cbytes = 0;  // everything is encoded in the cbytes token
     }
     else if (cbytes == neblock) {
-      if (codec_may_expand) {
-        /* The raw-copy encoding stores cleartext, bypassing the codec; refuse. */
-        return BLOSC2_ERROR_CODEC_EXPANSION;
-      }
       /* A stream whose size equals its uncompressed size is the raw-copy encoding (see README_CHUNK_FORMAT.rst). */
       memcpy(_dest, src, (unsigned int)neblock);
       nbytes = (int32_t)neblock;
@@ -2357,10 +2395,8 @@ static int init_thread_context(struct thread_context* thread_context, blosc2_con
   thread_context->tid = tid;
 
   int32_t blocksize = context != NULL ? context->blocksize : 0;
-  int32_t typesize = context != NULL ? context->typesize : 0;
   /* The scratch must also fit streams expanded by the codec's declared amount (e.g. encryption tags). */
-  ebsize = blocksize + typesize * ((signed)sizeof(int32_t) +
-           (context != NULL ? context->codec_max_expansion : 0));
+  ebsize = scratch_ebsize(context, blocksize);
   thread_context->tmp_nbytes = (size_t)4 * ebsize;
   thread_context->tmp = my_malloc(thread_context->tmp_nbytes);
   BLOSC_ERROR_NULL(thread_context->tmp, BLOSC2_ERROR_MEMORY_ALLOC);
@@ -2543,7 +2579,13 @@ static int initialize_context_compression(
     context->filters_meta[i] = filters_meta[i];
   }
   context->compcode = compressor;
-  context->codec_max_expansion = find_codec_max_expansion(compressor);
+  if (find_codec_max_expansion(compressor) > 0) {
+    /* The primary-slot codec must be a compressor: expansion is declared only by
+       the outer codec of a chain (compcode2). */
+    BLOSC_TRACE_ERROR("Codec %d declares expansion and cannot be used as the inner codec.", compressor);
+    return BLOSC2_ERROR_CODEC_PARAM;
+  }
+  context->codec2_max_expansion = find_codec_max_expansion(context->compcode2);
   context->nthreads = nthreads;
   context->new_nthreads = new_nthreads;
   context->clevel = clevel;
@@ -2553,6 +2595,9 @@ static int initialize_context_compression(
   context->splitmode = splitmode;
   context->header_blocksize = (int32_t)blocksize;
   context->blosc2_flags2 = 0;
+  if (context->compcode2 != 0) {
+    context->blosc2_flags2 |= BLOSC2_CHAINED;
+  }
   if (context->blocknbytes != NULL) {
     free(context->blocknbytes);
     context->blocknbytes = NULL;
@@ -3050,7 +3095,6 @@ static int write_compression_header(blosc2_context* context, bool extended_heade
   blosc_header header;
   int dont_split;
   bool vlblocks = (context->blosc2_flags2 & BLOSC2_VL_BLOCKS) != 0;
-  bool codec_may_expand = context->codec_max_expansion > 0;
 
   if (context->clevel == 0) {
     /* Compression level 0 means no compression — dicts serve no purpose here */
@@ -3070,8 +3114,8 @@ static int write_compression_header(blosc2_context* context, bool extended_heade
     context->header_flags |= (uint8_t)BLOSC_MEMCPYED;
   }
 
-  if ((context->header_flags & BLOSC_MEMCPYED) && codec_may_expand) {
-    /* A memcpy'ed chunk stores plaintext without ever going through the codec; refuse. */
+  if ((context->header_flags & BLOSC_MEMCPYED) && context->compcode2 != 0) {
+    /* A memcpy'ed chunk stores plaintext without ever going through the chain's outer codec; refuse. */
     return BLOSC2_ERROR_CODEC_EXPANSION;
   }
 
@@ -3102,7 +3146,7 @@ static int write_compression_header(blosc2_context* context, bool extended_heade
 
   /* If the header + block starts don't fit in destsize, fall back to memcpy */
   if (!memcpyed && context->output_bytes > context->destsize) {
-    if (codec_may_expand) {
+    if (context->compcode2 != 0) {
       /* No room for the header; a plain-copy fallback would store the plaintext. */
       return BLOSC2_ERROR_CODEC_EXPANSION;
     }
@@ -3163,7 +3207,7 @@ static int blosc_compress_context(blosc2_context* context) {
       return ntbytes;
     }
     if (ntbytes == 0) {
-      if (context->codec_max_expansion > 0) {
+      if (context->compcode2 != 0) {
         /* Compressed output did not fit and the only fallback is a plaintext copy; refuse. */
         return BLOSC2_ERROR_CODEC_EXPANSION;
       }
@@ -3207,8 +3251,8 @@ static int blosc_compress_context(blosc2_context* context) {
     int dict_training = context->use_dict && (context->dict_cdict == NULL);
     int start_csizes = context->header_overhead + 4 * context->nblocks;
     if (!dict_training && ntbytes == (int)(start_csizes + nstreams * sizeof(int32_t))) {
-      if (context->codec_max_expansion > 0) {
-        /* Whole-chunk zero runs would become a codec-free special value (unreachable: refused upstream). */
+      if (context->compcode2 != 0) {
+        /* Whole-chunk zero runs would become a codec-free special value, bypassing the chain's outer codec; refuse. */
         return BLOSC2_ERROR_CODEC_EXPANSION;
       }
       // The streams are all zero runs (by construction).  Encode it...
@@ -3614,6 +3658,10 @@ int blosc2_vlcompress_ctx(blosc2_context* context, const void* const* srcs, cons
     return error;
   }
 
+  if (context->compcode2 != 0) {
+    /* Chained dispatch does not combine with variable-length blocks yet. */
+    return BLOSC2_ERROR_CODEC_PARAM;
+  }
   context->blosc2_flags2 = BLOSC2_VL_BLOCKS;
   context->header_blocksize = nblocks;
   context->nblocks = nblocks;
@@ -4873,7 +4921,7 @@ static void t_blosc_do_job(void *ctxt)
   uint8_t* tmp3;
 
   blocksize = context->blocksize;
-  ebsize = blocksize + context->typesize * ((int32_t)sizeof(int32_t) + context->codec_max_expansion);
+  ebsize = scratch_ebsize(context, blocksize);
   maxbytes = context->destsize;
   nblocks = context->nblocks;
   leftover = context->leftover;
@@ -5028,7 +5076,7 @@ static void t_blosc_do_job(void *ctxt)
 
 static int ensure_thread_context_capacity(struct thread_context* thread_context, blosc2_context* context) {
   int32_t blocksize = context->blocksize;
-  int32_t ebsize = blocksize + context->typesize * ((int32_t)sizeof(int32_t) + context->codec_max_expansion);
+  int32_t ebsize = scratch_ebsize(context, blocksize);
 
   /* The scratch must fit both a larger block and a codec with a larger
      per-stream expansion than whatever sized the current buffers (thread
@@ -5085,7 +5133,7 @@ static void t_blosc_do_job(void *ctxt) {
   uint8_t* tmp3;
 
   blocksize = context->blocksize;
-  ebsize = blocksize + context->typesize * ((int32_t)sizeof(int32_t) + context->codec_max_expansion);
+  ebsize = scratch_ebsize(context, blocksize);
   maxbytes = context->destsize;
   nblocks = context->nblocks;
   leftover = context->leftover;
@@ -6332,7 +6380,10 @@ blosc2_context* blosc2_create_cctx(blosc2_cparams cparams) {
   }
   context->compcode_meta = cparams.compcode_meta;
   context->compcode2 = cparams.compcode2;
-  context->codec_max_expansion = find_codec_max_expansion(context->compcode);
+  /* The inner codec's expansion is not consulted here: the refusal lives in
+     initialize_context_compression so that every write path reports it the
+     same way.  (Expansion-declaring codecs are honored only as compcode2.) */
+  context->codec2_max_expansion = find_codec_max_expansion(context->compcode2);
 
   context->blocksize = cparams.blocksize;
   /* Check for a BLOSC_BLOCKSIZE environment variable */
@@ -6648,8 +6699,8 @@ int blosc2_chunk_zeros(blosc2_cparams cparams, const int32_t nbytes, void* dest,
     BLOSC_TRACE_ERROR("Error while creating the compression context");
     return BLOSC2_ERROR_NULL_POINTER;
   }
-  if (context->codec_max_expansion > 0) {
-    /* Special values are materialized without the codec; refuse for expansion-declaring codecs. */
+  if (context->compcode2 != 0) {
+    /* Special values are materialized without the chain's outer codec; refuse. */
     blosc2_free_ctx(context);
     return BLOSC2_ERROR_CODEC_EXPANSION;
   }
@@ -6700,8 +6751,8 @@ int blosc2_chunk_uninit(blosc2_cparams cparams, const int32_t nbytes, void* dest
     BLOSC_TRACE_ERROR("Error while creating the compression context");
     return BLOSC2_ERROR_NULL_POINTER;
   }
-  if (context->codec_max_expansion > 0) {
-    /* Special values are materialized without the codec; refuse for expansion-declaring codecs. */
+  if (context->compcode2 != 0) {
+    /* Special values are materialized without the chain's outer codec; refuse. */
     blosc2_free_ctx(context);
     return BLOSC2_ERROR_CODEC_EXPANSION;
   }
@@ -6751,8 +6802,8 @@ int blosc2_chunk_nans(blosc2_cparams cparams, const int32_t nbytes, void* dest, 
     BLOSC_TRACE_ERROR("Error while creating the compression context");
     return BLOSC2_ERROR_NULL_POINTER;
   }
-  if (context->codec_max_expansion > 0) {
-    /* Special values are materialized without the codec; refuse for expansion-declaring codecs. */
+  if (context->compcode2 != 0) {
+    /* Special values are materialized without the chain's outer codec; refuse. */
     blosc2_free_ctx(context);
     return BLOSC2_ERROR_CODEC_EXPANSION;
   }
@@ -6804,8 +6855,8 @@ int blosc2_chunk_repeatval(blosc2_cparams cparams, const int32_t nbytes,
     BLOSC_TRACE_ERROR("Error while creating the compression context");
     return BLOSC2_ERROR_NULL_POINTER;
   }
-  if (context->codec_max_expansion > 0) {
-    /* Special values are materialized without the codec; refuse for expansion-declaring codecs. */
+  if (context->compcode2 != 0) {
+    /* Special values are materialized without the chain's outer codec; refuse. */
     blosc2_free_ctx(context);
     return BLOSC2_ERROR_CODEC_EXPANSION;
   }
