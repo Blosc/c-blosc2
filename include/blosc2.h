@@ -1205,7 +1205,11 @@ typedef struct {
   //!< the output of the inner one (@ref compcode) after the filter pipeline.  At the
   //!< schunk/frame serialization layer only encryption codec ids are accepted
   //!< (#BLOSC2_CODEC_IS_ENCRYPTION), and the identity persists in the reserved
-  //!< "b2crypto" metalayer.
+  //!< "b2crypto" metalayer.  The outer codec must implement the extended callbacks
+  //!< (@ref blosc2_codec_encoder2_cb and @ref blosc2_codec_decoder2_cb): the chained
+  //!< dispatch refuses the legacy fallback with @ref BLOSC2_ERROR_CODEC_PARAM, because
+  //!< the outer slot is encryption-only and encryption needs the stream coordinates
+  //!< (nchunk, nblock, nstream) those callbacks carry.
   uint8_t clevel;
   //!< The compression level (5).
   int use_dict;
@@ -2819,6 +2823,9 @@ typedef struct {
   //!< stream coordinates.  When non-NULL, it takes precedence over
   //!< @ref encoder.  Codecs may also define neither callback pair; their
   //!< callbacks are resolved lazily on first use (dynamically loaded plugins).
+  //!< Codecs used as the outer codec of a chain (see @ref blosc2_cparams.compcode2)
+  //!< must implement this pair: the chained dispatch never falls back to the legacy
+  //!< callbacks, so a legacy-only outer codec fails with @ref BLOSC2_ERROR_CODEC_PARAM.
   //!< This field was added after @ref max_expansion, so out-of-tree plugins
   //!< need to be recompiled against this header (and zero-initialize the
   //!< struct, e.g. with @ref BLOSC2_CODEC_DEFAULTS) to register cleanly.

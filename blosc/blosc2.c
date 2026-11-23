@@ -1309,7 +1309,9 @@ static int32_t scratch_ebsize(blosc2_context* context, int32_t blocksize) {
 
 
 /* Feed the complete inner bytes of one block through the outer codec (the second codec
-   of a chain).  Returns the outer cbytes, the codec's (negative) error, or
+   of a chain).  Returns the outer cbytes, the codec's (negative) error,
+   BLOSC2_ERROR_CODEC_PARAM when the outer codec lacks the extended encoder2 callback
+   (the chain dispatch never falls back to the legacy one), or
    BLOSC2_ERROR_CODEC_SUPPORT when the outer codec is not registered. */
 static int32_t blosc2_chain_encode(blosc2_context* context, const uint8_t* input, int32_t input_len,
                                    uint8_t* output, int32_t output_len, int32_t nblock) {
@@ -1322,29 +1324,28 @@ static int32_t blosc2_chain_encode(blosc2_context* context, const uint8_t* input
           return BLOSC2_ERROR_CODEC_SUPPORT;
         }
       }
+      if (g_codecs[i].encoder2 == NULL) {
+        /* The outer slot is reserved for encryption codecs, which need the stream
+           coordinates to derive their nonces; the legacy callback carries none. */
+        BLOSC_TRACE_ERROR("Outer codec %d does not implement the extended encoder2 callback",
+                          g_codecs[i].compcode);
+        return BLOSC2_ERROR_CODEC_PARAM;
+      }
       blosc2_cparams cparams;
       blosc2_ctx_get_cparams(context, &cparams);
-      int32_t cbytes;
-      if (g_codecs[i].encoder2 != NULL) {
-        blosc2_codec_params params;
-        params.input = input;
-        params.input_len = input_len;
-        params.output = output;
-        params.output_len = output_len;
-        params.meta = 0;  // the chain carries no per-call meta; outer params (e.g. keys) arrive with the decryption parameters
-        params.cparams = &cparams;
-        params.dparams = NULL;
-        params.chunk = context->src;
-        params.nchunk = context->schunk != NULL ? context->schunk->current_nchunk : -1;
-        params.nblock = nblock;
-        params.nstream = 0;  // the outer codec wraps the whole block, not a stream inside it
-        cbytes = g_codecs[i].encoder2(&params);
-      }
-      else {
-        cbytes = g_codecs[i].encoder(input, input_len, output, output_len,
-                                     0, &cparams, context->src);
-      }
-      return cbytes;
+      blosc2_codec_params params;
+      params.input = input;
+      params.input_len = input_len;
+      params.output = output;
+      params.output_len = output_len;
+      params.meta = 0;  // the chain carries no per-call meta; outer params (e.g. keys) arrive with the decryption parameters
+      params.cparams = &cparams;
+      params.dparams = NULL;
+      params.chunk = context->src;
+      params.nchunk = context->schunk != NULL ? context->schunk->current_nchunk : -1;
+      params.nblock = nblock;
+      params.nstream = 0;  // the outer codec wraps the whole block, not a stream inside it
+      return g_codecs[i].encoder2(&params);
     }
   }
   BLOSC_TRACE_ERROR("Outer codec %d not found during chained compression", context->compcode2);
@@ -1354,8 +1355,9 @@ static int32_t blosc2_chain_encode(blosc2_context* context, const uint8_t* input
 
 /* Decode one block's span (the outer codec's output) back into the block's inner
    bytes, mirroring blosc2_chain_encode.  Returns the inner byte count, the codec's
-   (negative) error, or BLOSC2_ERROR_CODEC_SUPPORT when the outer codec is not
-   registered. */
+   (negative) error, BLOSC2_ERROR_CODEC_PARAM when the outer codec lacks the extended
+   decoder2 callback (the chain dispatch never falls back to the legacy one), or
+   BLOSC2_ERROR_CODEC_SUPPORT when the outer codec is not registered. */
 static int32_t blosc2_chain_decode(blosc2_context* context, const uint8_t* input, int32_t input_len,
                                    uint8_t* output, int32_t output_len, int32_t nblock) {
   for (int i = 0; i < g_ncodecs; ++i) {
@@ -1367,29 +1369,28 @@ static int32_t blosc2_chain_decode(blosc2_context* context, const uint8_t* input
           return BLOSC2_ERROR_CODEC_SUPPORT;
         }
       }
+      if (g_codecs[i].decoder2 == NULL) {
+        /* The outer slot is reserved for encryption codecs, which authenticate every
+           block against its stream coordinates; the legacy callback carries none. */
+        BLOSC_TRACE_ERROR("Outer codec %d does not implement the extended decoder2 callback",
+                          g_codecs[i].compcode);
+        return BLOSC2_ERROR_CODEC_PARAM;
+      }
       blosc2_dparams dparams;
       blosc2_ctx_get_dparams(context, &dparams);
-      int32_t nbytes;
-      if (g_codecs[i].decoder2 != NULL) {
-        blosc2_codec_params params;
-        params.input = input;
-        params.input_len = input_len;
-        params.output = output;
-        params.output_len = output_len;
-        params.meta = 0;  // see blosc2_chain_encode
-        params.cparams = NULL;
-        params.dparams = &dparams;
-        params.chunk = context->src;
-        params.nchunk = context->schunk != NULL ? context->schunk->current_nchunk : -1;
-        params.nblock = nblock;
-        params.nstream = 0;  // the outer codec wraps the whole block, not a stream inside it
-        nbytes = g_codecs[i].decoder2(&params);
-      }
-      else {
-        nbytes = g_codecs[i].decoder(input, input_len, output, output_len,
-                                     0, &dparams, context->src);
-      }
-      return nbytes;
+      blosc2_codec_params params;
+      params.input = input;
+      params.input_len = input_len;
+      params.output = output;
+      params.output_len = output_len;
+      params.meta = 0;  // see blosc2_chain_encode
+      params.cparams = NULL;
+      params.dparams = &dparams;
+      params.chunk = context->src;
+      params.nchunk = context->schunk != NULL ? context->schunk->current_nchunk : -1;
+      params.nblock = nblock;
+      params.nstream = 0;  // the outer codec wraps the whole block, not a stream inside it
+      return g_codecs[i].decoder2(&params);
     }
   }
   BLOSC_TRACE_ERROR("Outer codec %d not found during chained decompression", context->compcode2);

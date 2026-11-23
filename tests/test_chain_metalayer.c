@@ -351,7 +351,9 @@ static char* test_decompress_with_chain_fails_closed(void) {
 
 /* Minimal checksum stand-in for the (still unregistered) core encryption codec:
    8 bytes per call (checksum only), so a chained write has something real to
-   dispatch.  Registered at 170, outside the reserved 128-159 block. */
+   dispatch.  Registered at 170, outside the reserved 128-159 block.  Implements
+   the extended callbacks: the chained dispatch requires them and never falls
+   back to the legacy ones. */
 #define METALAYER_CHAIN_CODEC 170
 
 static uint32_t metalayer_checksum(const uint8_t* p, int32_t len) {
@@ -363,40 +365,30 @@ static uint32_t metalayer_checksum(const uint8_t* p, int32_t len) {
   return h;
 }
 
-static int metalayer_chain_encoder(const uint8_t* input, int32_t input_len,
-                                   uint8_t* output, int32_t output_len,
-                                   uint8_t meta, blosc2_cparams* cparams, const void* chunk) {
-  BLOSC_UNUSED_PARAM(meta);
-  BLOSC_UNUSED_PARAM(cparams);
-  BLOSC_UNUSED_PARAM(chunk);
-  if (output_len < input_len + 8) {
+static int metalayer_chain_encoder2(blosc2_codec_params* params) {
+  if (params->output_len < params->input_len + 8) {
     return 0;
   }
-  uint32_t sum = metalayer_checksum(input, input_len);
-  memcpy(output, &sum, sizeof(sum));
-  memcpy(output + 4, input, (size_t)input_len);
-  return input_len + 8;
+  uint32_t sum = metalayer_checksum(params->input, params->input_len);
+  memcpy(params->output, &sum, sizeof(sum));
+  memcpy(params->output + 4, params->input, (size_t)params->input_len);
+  return params->input_len + 8;
 }
 
-static int metalayer_chain_decoder(const uint8_t* input, int32_t input_len,
-                                   uint8_t* output, int32_t output_len,
-                                   uint8_t meta, blosc2_dparams* dparams, const void* chunk) {
-  BLOSC_UNUSED_PARAM(meta);
-  BLOSC_UNUSED_PARAM(dparams);
-  BLOSC_UNUSED_PARAM(chunk);
-  if (input_len < 8) {
+static int metalayer_chain_decoder2(blosc2_codec_params* params) {
+  if (params->input_len < 8) {
     return BLOSC2_ERROR_DATA;
   }
   uint32_t sum;
-  memcpy(&sum, input, sizeof(sum));
-  if (sum != metalayer_checksum(input + 4, input_len - 8)) {
+  memcpy(&sum, params->input, sizeof(sum));
+  if (sum != metalayer_checksum(params->input + 4, params->input_len - 8)) {
     return BLOSC2_ERROR_DATA;
   }
-  int32_t inner_len = input_len - 8;
-  if (output_len < inner_len) {
+  int32_t inner_len = params->input_len - 8;
+  if (params->output_len < inner_len) {
     return BLOSC2_ERROR_WRITE_BUFFER;
   }
-  memcpy(output, input + 4, (size_t)inner_len);
+  memcpy(params->output, params->input + 4, (size_t)inner_len);
   return inner_len;
 }
 
@@ -434,8 +426,8 @@ static char* test_compress_with_chain_dispatches(void) {
   standin.compname = "metalayer_chain";
   standin.version = 1;
   standin.complib = METALAYER_CHAIN_CODEC;
-  standin.encoder = metalayer_chain_encoder;
-  standin.decoder = metalayer_chain_decoder;
+  standin.encoder2 = metalayer_chain_encoder2;
+  standin.decoder2 = metalayer_chain_decoder2;
   standin.max_expansion = 8;
   mu_assert("stand-in registration failed",
             blosc2_register_codec(&standin) == BLOSC2_ERROR_SUCCESS);

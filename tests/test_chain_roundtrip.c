@@ -29,6 +29,7 @@ int tests_run = 0;
 #define CHAIN_CODEC 170        /* nonce-checksum outer stand-in, max_expansion 8 */
 #define INNER_LOGGER_CODEC 171 /* passthrough inner codec logging stream coordinates */
 #define FLAKY_CODEC 172        /* like 170, but returns 0 while flaky_fail is set */
+#define LEGACY_CODEC 173       /* legacy-callback-only stand-in: refused as the outer codec */
 #define EXPANSION 8
 #define CHUNKSIZE (5 * 1000)
 #define BLOCKSIZE 4096
@@ -122,6 +123,32 @@ static int flaky_decoder2(blosc2_codec_params* params) {
     return 0;
   }
   return chain_decoder2(params);
+}
+
+/* --- legacy-callback-only variant (173): must be refused as the outer codec --- */
+
+static int legacy_encoder(const uint8_t* input, int32_t input_len, uint8_t* output, int32_t output_len,
+                          uint8_t meta, blosc2_cparams* cparams, const void* chunk) {
+  BLOSC_UNUSED_PARAM(meta);
+  BLOSC_UNUSED_PARAM(cparams);
+  BLOSC_UNUSED_PARAM(chunk);
+  if (output_len < input_len) {
+    return 0;
+  }
+  memcpy(output, input, (size_t)input_len);
+  return input_len;
+}
+
+static int legacy_decoder(const uint8_t* input, int32_t input_len, uint8_t* output, int32_t output_len,
+                          uint8_t meta, blosc2_dparams* dparams, const void* chunk) {
+  BLOSC_UNUSED_PARAM(meta);
+  BLOSC_UNUSED_PARAM(dparams);
+  BLOSC_UNUSED_PARAM(chunk);
+  if (input_len > output_len) {
+    return BLOSC2_ERROR_WRITE_BUFFER;
+  }
+  memcpy(output, input, (size_t)input_len);
+  return input_len;
 }
 
 /* --- passthrough inner codec logging the per-stream coordinates (171) ------ */
@@ -498,6 +525,43 @@ static char* test_write_refusals(void) {
 }
 
 
+/* --- the outer codec must implement the extended callbacks ------------------- */
+
+static char* test_outer_codec_requires_extended_callbacks(void) {
+  int32_t isize = CHUNKSIZE * (int32_t)sizeof(int32_t);
+  static int32_t src[CHUNKSIZE];
+  fill_xorshift(src, CHUNKSIZE, 0x6D2B79F5u);
+  uint8_t* chunk = malloc((size_t)isize + 4096);
+  mu_assert("allocation failed", chunk != NULL);
+
+  /* Compression: the chain dispatch never falls back to the legacy callbacks,
+     which cannot carry the stream coordinates an outer (encryption) codec
+     derives its nonce from. */
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.typesize = sizeof(int32_t);
+  cparams.compcode2 = LEGACY_CODEC;
+  blosc2_context* cctx = blosc2_create_cctx(cparams);
+  mu_assert("cctx creation failed", cctx != NULL);
+  int cbytes = blosc2_compress_ctx(cctx, src, isize, chunk, isize + 4096);
+  mu_assert("a legacy-only outer codec must refuse compression",
+            cbytes == BLOSC2_ERROR_CODEC_PARAM);
+  blosc2_free_ctx(cctx);
+
+  /* Decompression: a chained chunk whose outer id resolves to a legacy-only
+     codec refuses the same way. */
+  cbytes = chained_compress(src, isize, chunk, isize + 4096, BLOSC_LZ4, CHAIN_CODEC,
+                            BLOSC_NEVER_SPLIT, 1);
+  mu_assert("chained compression failed", cbytes > 0);
+  static int32_t dest[CHUNKSIZE];
+  int dbytes = chained_decompress(chunk, cbytes, dest, isize, LEGACY_CODEC, 1);
+  mu_assert("a legacy-only outer codec must refuse decompression",
+            dbytes == BLOSC2_ERROR_CODEC_PARAM);
+
+  free(chunk);
+  return EXIT_SUCCESS;
+}
+
+
 /* --- getitem flows through the chained decode -------------------------------- */
 
 static char* test_getitem(void) {
@@ -537,6 +601,7 @@ static char* all_tests(void) {
   mu_run_test(test_layout);
   mu_run_test(test_forged_negatives);
   mu_run_test(test_write_refusals);
+  mu_run_test(test_outer_codec_requires_extended_callbacks);
   mu_run_test(test_getitem);
   return EXIT_SUCCESS;
 }
@@ -583,6 +648,18 @@ int main(void) {
   flaky.max_expansion = EXPANSION;
   if (blosc2_register_codec(&flaky) != BLOSC2_ERROR_SUCCESS) {
     printf("cannot register the flaky stand-in\n");
+    return 1;
+  }
+
+  blosc2_codec legacy = BLOSC2_CODEC_DEFAULTS;
+  legacy.compcode = LEGACY_CODEC;
+  legacy.compname = "legacycodec";
+  legacy.version = 1;
+  legacy.complib = LEGACY_CODEC;
+  legacy.encoder = legacy_encoder;
+  legacy.decoder = legacy_decoder;
+  if (blosc2_register_codec(&legacy) != BLOSC2_ERROR_SUCCESS) {
+    printf("cannot register the legacy stand-in\n");
     return 1;
   }
 
