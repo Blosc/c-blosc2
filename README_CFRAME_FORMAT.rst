@@ -275,8 +275,12 @@ Open-time rules (fail closed): a frame with format version < 4 must not carry th
 chain-active bit; on a version-4 frame the bit and the metalayer must agree — bit set
 requires a well-formed ``b2crypto`` metalayer, and bit set to 0 forbids the metalayer.
 The outer codec never appears in the chunk headers, which keep naming the inner codec.
-Until chained dispatch is implemented, compressing or decompressing through a chained
-super-chunk fails closed with ``BLOSC2_ERROR_CODEC_PARAM``.
+Decoding resolves the outer codec from the persisted ``b2crypto`` metalayer; raw contexts
+take it from ``blosc2_dparams.compcode2`` instead.  The chunk's chained flag and the
+effective codec identity must agree: a chained chunk without a resolvable identity, or an
+identity supplied for a plain chunk, fails closed with ``BLOSC2_ERROR_CODEC_PARAM``.  The
+on-chunk encoding is described in the "Chained chunks" section of the
+`chunk format <https://github.com/Blosc/c-blosc2/blob/main/README_CHUNK_FORMAT.rst>`_ document.
 
 Dumping info in metalayers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

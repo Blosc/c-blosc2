@@ -8,8 +8,11 @@
   that keeps the bit, the frame version and the metalayer in agreement.
 
   No codec is registered at the encryption ids (the crypto milestone lands later),
-  so these tests exercise metadata and frame paths only; compression with a chain
-  is expected to fail closed (BLOSC2_ERROR_CODEC_PARAM) and is not attempted here.
+  so these tests exercise metadata and frame paths only.  Compression with the
+  reserved id attempts chained dispatch and fails at the codec lookup
+  (BLOSC2_ERROR_CODEC_SUPPORT); a registered nonce-checksum stand-in at 170
+  round-trips through raw contexts, where the read path resolves the outer codec
+  from dparams.compcode2.
 */
 
 #include <stdint.h>
@@ -299,9 +302,10 @@ static char* test_open_rejects_malformed_metalayer(void) {
 
 
 static char* test_decompress_with_chain_fails_closed(void) {
-  /* S3 read-side refusal: a chunk decoded through a chained schunk must fail closed
-     until G5 lands chained dispatch.  Build a plain chunk and attach it to a chained
-     schunk via append_chunk (no compression involved), then decode through both. */
+  /* Agreement rule: a PLAIN chunk attached to a chained schunk must fail closed
+     (the chunk has no chained bit, but the schunk claims an outer codec).  Build a
+     plain chunk and attach it to a chained schunk via append_chunk (no compression
+     involved), then decode through both. */
   uint8_t data[256];
   memset(data, 1, sizeof(data));
 
@@ -345,29 +349,113 @@ static char* test_decompress_with_chain_fails_closed(void) {
 }
 
 
-static char* test_compress_with_chain_fails_closed(void) {
-  /* Chained dispatch is G5's job; until it lands, compressing with compcode2 set
-     must fail closed at the blosc_c entry guard, never silently drop the chain. */
+/* Minimal checksum stand-in for the (still unregistered) core encryption codec:
+   8 bytes per call (checksum only), so a chained write has something real to
+   dispatch.  Registered at 170, outside the reserved 128-159 block. */
+#define METALAYER_CHAIN_CODEC 170
+
+static uint32_t metalayer_checksum(const uint8_t* p, int32_t len) {
+  uint32_t h = 2166136261u;
+  for (int32_t i = 0; i < len; i++) {
+    h ^= p[i];
+    h *= 16777619u;
+  }
+  return h;
+}
+
+static int metalayer_chain_encoder(const uint8_t* input, int32_t input_len,
+                                   uint8_t* output, int32_t output_len,
+                                   uint8_t meta, blosc2_cparams* cparams, const void* chunk) {
+  BLOSC_UNUSED_PARAM(meta);
+  BLOSC_UNUSED_PARAM(cparams);
+  BLOSC_UNUSED_PARAM(chunk);
+  if (output_len < input_len + 8) {
+    return 0;
+  }
+  uint32_t sum = metalayer_checksum(input, input_len);
+  memcpy(output, &sum, sizeof(sum));
+  memcpy(output + 4, input, (size_t)input_len);
+  return input_len + 8;
+}
+
+static int metalayer_chain_decoder(const uint8_t* input, int32_t input_len,
+                                   uint8_t* output, int32_t output_len,
+                                   uint8_t meta, blosc2_dparams* dparams, const void* chunk) {
+  BLOSC_UNUSED_PARAM(meta);
+  BLOSC_UNUSED_PARAM(dparams);
+  BLOSC_UNUSED_PARAM(chunk);
+  if (input_len < 8) {
+    return BLOSC2_ERROR_DATA;
+  }
+  uint32_t sum;
+  memcpy(&sum, input, sizeof(sum));
+  if (sum != metalayer_checksum(input + 4, input_len - 8)) {
+    return BLOSC2_ERROR_DATA;
+  }
+  int32_t inner_len = input_len - 8;
+  if (output_len < inner_len) {
+    return BLOSC2_ERROR_WRITE_BUFFER;
+  }
+  memcpy(output, input + 4, (size_t)inner_len);
+  return inner_len;
+}
+
+static char* test_compress_with_chain_dispatches(void) {
+  /* Chained dispatch now exists: compressing with the reserved id attempts it and
+     fails at the codec lookup (BLOSC2_ERROR_CODEC_SUPPORT), never silently dropping
+     the chain.  With a registered stand-in, the raw route round-trips. */
   uint8_t data[256];
-  memset(data, 0, sizeof(data));
+  memset(data, 1, sizeof(data));
 
   /* Schunk level: append is the user-visible path. */
   blosc2_schunk *s = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
   mu_assert("chained schunk creation failed", s != NULL);
   int64_t rc = blosc2_schunk_append_buffer(s, data, sizeof(data));
-  mu_assert("append with a chain must fail closed", rc == BLOSC2_ERROR_CODEC_PARAM);
+  mu_assert("append with an unregistered chain must fail at dispatch",
+            rc == BLOSC2_ERROR_CODEC_SUPPORT);
   mu_assert("a failed append must not write a chunk", s->nchunks == 0);
   blosc2_schunk_free(s);
 
-  /* Context level: pins the guard itself, independent of schunk plumbing. */
+  /* Context level: same failure through the raw compression route. */
   blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
   cparams.compcode2 = BLOSC2_CODEC_CHACHA20_POLY1305;
   blosc2_context *cctx = blosc2_create_cctx(cparams);
   mu_assert("cctx creation with compcode2 failed", cctx != NULL);
   uint8_t dest[512];
   int cbytes = blosc2_compress_ctx(cctx, data, sizeof(data), dest, sizeof(dest));
-  mu_assert("compress_ctx with a chain must fail closed", cbytes == BLOSC2_ERROR_CODEC_PARAM);
+  mu_assert("compress_ctx with an unregistered chain must fail at dispatch",
+            cbytes == BLOSC2_ERROR_CODEC_SUPPORT);
   blosc2_free_ctx(cctx);
+
+  /* With the stand-in registered, the same write succeeds and the read path
+     resolves the outer codec from dparams.compcode2. */
+  blosc2_codec standin = BLOSC2_CODEC_DEFAULTS;
+  standin.compcode = METALAYER_CHAIN_CODEC;
+  standin.compname = "metalayer_chain";
+  standin.version = 1;
+  standin.complib = METALAYER_CHAIN_CODEC;
+  standin.encoder = metalayer_chain_encoder;
+  standin.decoder = metalayer_chain_decoder;
+  standin.max_expansion = 8;
+  mu_assert("stand-in registration failed",
+            blosc2_register_codec(&standin) == BLOSC2_ERROR_SUCCESS);
+
+  cparams.compcode2 = METALAYER_CHAIN_CODEC;
+  cctx = blosc2_create_cctx(cparams);
+  mu_assert("cctx creation with the stand-in failed", cctx != NULL);
+  cbytes = blosc2_compress_ctx(cctx, data, sizeof(data), dest, sizeof(dest));
+  mu_assert("compress_ctx with a registered chain failed", cbytes > 0);
+  blosc2_free_ctx(cctx);
+
+  blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
+  dparams.compcode2 = METALAYER_CHAIN_CODEC;
+  blosc2_context *dctx = blosc2_create_dctx(dparams);
+  mu_assert("dctx creation failed", dctx != NULL);
+  uint8_t decoded[256];
+  rc = blosc2_decompress_ctx(dctx, dest, cbytes, decoded, sizeof(decoded));
+  mu_assert("chained round-trip failed", rc == (int)sizeof(data));
+  mu_assert("chained round-trip data mismatch", memcmp(decoded, data, sizeof(data)) == 0);
+  blosc2_free_ctx(dctx);
   return EXIT_SUCCESS;
 }
 
@@ -411,7 +499,7 @@ static char* all_tests(void) {
   mu_run_test(test_open_rejects_v4_frame_without_metalayer);
   mu_run_test(test_open_rejects_malformed_metalayer);
   mu_run_test(test_decompress_with_chain_fails_closed);
-  mu_run_test(test_compress_with_chain_fails_closed);
+  mu_run_test(test_compress_with_chain_dispatches);
   mu_run_test(test_register_rejects_reserved_block);
   return EXIT_SUCCESS;
 }

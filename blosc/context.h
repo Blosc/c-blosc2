@@ -55,6 +55,8 @@ struct blosc2_context_s {
   int32_t* blocknbytes;  /* Uncompressed sizes for blocks in VL-block chunks */
   int32_t* blockoffsets;  /* Uncompressed offsets for blocks in VL-block chunks */
   int32_t* blockcbytes;  /* Compressed byte spans for blocks in VL-block chunks */
+  int32_t* bspans;         /* Outer-codec byte spans per block for chained chunks
+                              (non-vl; derived from the sorted bstarts at setup) */
   const uint8_t** vlblock_sources;  /* Per-block sources when compressing VL-block chunks */
   uint8_t** vlblock_dests;  /* Per-block destinations when decompressing VL-block chunks */
   int32_t special_type;  /* Special type for chunk.  0 if not special. */

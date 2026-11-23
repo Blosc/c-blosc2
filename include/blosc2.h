@@ -1271,12 +1271,20 @@ typedef struct {
   //!< The postfilter parameters.
   int32_t typesize;
   //!< The type size (8).
+  uint8_t compcode2;
+  //!< The outer codec of a chain (0 = not provided).  Decoding a chunk that carries
+  //!< the chained flag (chunk format version 7, @ref BLOSC2_CHAINED) needs the
+  //!< identity of the outer codec, exactly as it will need the key material: the
+  //!< super-chunk's persisted claim wins when one is attached, and this field is
+  //!< the fallback for raw contexts.  A chained chunk without a resolvable
+  //!< compcode2 fails closed (BLOSC2_ERROR_CODEC_PARAM), and so does an identity
+  //!< supplied for a chunk that is not chained.
 } blosc2_dparams;
 
 /**
  * @brief Default struct for decompression params meant for user initialization.
  */
-static const blosc2_dparams BLOSC2_DPARAMS_DEFAULTS = {1, NULL, NULL, NULL, 8};
+static const blosc2_dparams BLOSC2_DPARAMS_DEFAULTS = {1, NULL, NULL, NULL, 8, 0};
 
 
 /**

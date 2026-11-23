@@ -1,0 +1,601 @@
+/*
+  Copyright (c) 2026  Blosc Development Team <blosc@blosc.org>
+  https://blosc.org
+  License: BSD 3-Clause (see LICENSE.txt)
+
+  Tests for the chained-codec dispatch (G5's read path): a chunk written with
+  compcode2 set (chunk format version 7 + the chained flag, every block region
+  holding the outer codec's output) decodes again when the caller supplies the
+  outer codec identity through dparams.compcode2 (raw contexts) or an attached
+  chained super-chunk supplies it.
+
+  No codec exists at the reserved encryption ids (128-159) yet -- the crypto
+  milestone lands later -- so every scenario runs through raw contexts with a
+  nonce-checksum stand-in at 170 (8 bytes per call, expansion declared).
+*/
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "blosc-private.h"
+#include "../blosc/context.h"
+#include "blosc2.h"
+#include "test_common.h"
+
+int tests_run = 0;
+
+#define CHAIN_CODEC 170        /* nonce-checksum outer stand-in, max_expansion 8 */
+#define INNER_LOGGER_CODEC 171 /* passthrough inner codec logging stream coordinates */
+#define FLAKY_CODEC 172        /* like 170, but returns 0 while flaky_fail is set */
+#define EXPANSION 8
+#define CHUNKSIZE (5 * 1000)
+#define BLOCKSIZE 4096
+#define LOGMAX 256
+
+
+/* --- nonce-checksum outer stand-in (170) -------------------------------- */
+
+static bool outer_log_enabled = true;
+static int outer_nlog = 0;
+static int32_t outer_nblock[LOGMAX];
+static int32_t outer_nstream[LOGMAX];
+static int32_t outer_inlen[LOGMAX];
+static int32_t outer_first[LOGMAX];
+
+static uint32_t fnv1a(const uint8_t* p, int32_t len) {
+  uint32_t h = 2166136261u;
+  for (int32_t i = 0; i < len; i++) {
+    h ^= p[i];
+    h *= 16777619u;
+  }
+  return h;
+}
+
+/* The nonce binds (nchunk, nblock): a block region replayed from another
+   position fails to decode even if its checksum is intact. */
+static uint32_t chain_nonce(int64_t nchunk, int32_t nblock) {
+  return ((uint32_t)(nchunk & 0xFFFF) << 16) | (uint32_t)(nblock & 0xFFFF);
+}
+
+static int chain_encoder2(blosc2_codec_params* params) {
+  if (outer_log_enabled && outer_nlog < LOGMAX) {
+    outer_nblock[outer_nlog] = params->nblock;
+    outer_nstream[outer_nlog] = params->nstream;
+    outer_inlen[outer_nlog] = params->input_len;
+    outer_first[outer_nlog] = params->input_len >= 4 ? (int32_t)sw32_(params->input) : 0;
+    outer_nlog++;
+  }
+  if (params->output_len < params->input_len + EXPANSION) {
+    return 0;
+  }
+  uint32_t nonce = chain_nonce(params->nchunk, params->nblock);
+  uint32_t sum = fnv1a(params->input, params->input_len);
+  memcpy(params->output, &nonce, sizeof(nonce));
+  memcpy(params->output + 4, &sum, sizeof(sum));
+  memcpy(params->output + EXPANSION, params->input, (size_t)params->input_len);
+  return params->input_len + EXPANSION;
+}
+
+static int chain_decoder2(blosc2_codec_params* params) {
+  if (outer_log_enabled && outer_nlog < LOGMAX) {
+    outer_nblock[outer_nlog] = params->nblock;
+    outer_nstream[outer_nlog] = params->nstream;
+    outer_inlen[outer_nlog] = params->input_len;
+    outer_first[outer_nlog] = params->input_len >= 4 ? (int32_t)sw32_(params->input + EXPANSION) : 0;
+    outer_nlog++;
+  }
+  if (params->input_len < EXPANSION) {
+    return BLOSC2_ERROR_DATA;
+  }
+  uint32_t nonce, sum;
+  memcpy(&nonce, params->input, sizeof(nonce));
+  memcpy(&sum, params->input + 4, sizeof(sum));
+  if (nonce != chain_nonce(params->nchunk, params->nblock)) {
+    return BLOSC2_ERROR_DATA;
+  }
+  if (sum != fnv1a(params->input + EXPANSION, params->input_len - EXPANSION)) {
+    return BLOSC2_ERROR_DATA;
+  }
+  int32_t inner_len = params->input_len - EXPANSION;
+  if (params->output_len < inner_len) {
+    return BLOSC2_ERROR_WRITE_BUFFER;
+  }
+  memcpy(params->output, params->input + EXPANSION, (size_t)inner_len);
+  return inner_len;
+}
+
+/* --- flaky variant (172): returns 0 on demand, for the no-raw-fallback pins */
+
+static bool flaky_fail = false;
+
+static int flaky_encoder2(blosc2_codec_params* params) {
+  if (flaky_fail) {
+    return 0;
+  }
+  return chain_encoder2(params);
+}
+
+static int flaky_decoder2(blosc2_codec_params* params) {
+  if (flaky_fail) {
+    return 0;
+  }
+  return chain_decoder2(params);
+}
+
+/* --- passthrough inner codec logging the per-stream coordinates (171) ------ */
+
+static bool inner_log_enabled = true;
+static int inner_nlog = 0;
+static int64_t inner_nchunk[LOGMAX];
+static int32_t inner_nblock[LOGMAX];
+static int32_t inner_nstream[LOGMAX];
+
+static void inner_log_coords(blosc2_codec_params* params) {
+  if (!inner_log_enabled || inner_nlog >= LOGMAX) {
+    return;
+  }
+  inner_nchunk[inner_nlog] = params->nchunk;
+  inner_nblock[inner_nlog] = params->nblock;
+  inner_nstream[inner_nlog] = params->nstream;
+  inner_nlog++;
+}
+
+static int inner_logger_encoder2(blosc2_codec_params* params) {
+  inner_log_coords(params);
+  if (params->output_len < params->input_len) {
+    return 0;
+  }
+  memcpy(params->output, params->input, (size_t)params->input_len);
+  return params->input_len;
+}
+
+static int inner_logger_decoder2(blosc2_codec_params* params) {
+  inner_log_coords(params);
+  if (params->input_len > params->output_len) {
+    return BLOSC2_ERROR_WRITE_BUFFER;
+  }
+  memcpy(params->output, params->input, (size_t)params->input_len);
+  return params->input_len;
+}
+
+
+/* --- helpers --------------------------------------------------------------- */
+
+static void fill_xorshift(int32_t* src, int32_t nitems, uint32_t seed) {
+  uint32_t x = seed;
+  for (int32_t i = 0; i < nitems; i++) {
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    src[i] = (int32_t)x;
+  }
+}
+
+static int32_t chained_compress(const int32_t* src, int32_t isize, uint8_t* chunk, int32_t chunk_cap,
+                                int inner_compcode, int compcode2, int splitmode, int nthreads) {
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.typesize = sizeof(int32_t);
+  cparams.compcode = (uint8_t)inner_compcode;
+  cparams.compcode2 = (uint8_t)compcode2;
+  cparams.blocksize = BLOCKSIZE;
+  cparams.splitmode = splitmode;
+  cparams.nthreads = (int16_t)nthreads;
+  blosc2_context* cctx = blosc2_create_cctx(cparams);
+  if (cctx == NULL) {
+    return BLOSC2_ERROR_NULL_POINTER;
+  }
+  int cbytes = blosc2_compress_ctx(cctx, src, isize, chunk, chunk_cap);
+  blosc2_free_ctx(cctx);
+  return cbytes;
+}
+
+static int chained_decompress(const uint8_t* chunk, int32_t cbytes, int32_t* dest, int32_t isize,
+                              int compcode2, int nthreads) {
+  blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
+  dparams.typesize = sizeof(int32_t);
+  dparams.compcode2 = (uint8_t)compcode2;
+  dparams.nthreads = (int16_t)nthreads;
+  blosc2_context* dctx = blosc2_create_dctx(dparams);
+  if (dctx == NULL) {
+    return BLOSC2_ERROR_NULL_POINTER;
+  }
+  int dbytes = blosc2_decompress_ctx(dctx, chunk, cbytes, dest, isize);
+  blosc2_free_ctx(dctx);
+  return dbytes;
+}
+
+
+/* --- (a)+(c): round-trips, split on and off, threaded ---------------------- */
+
+static char* test_roundtrip_split_modes(void) {
+  int32_t isize = CHUNKSIZE * (int32_t)sizeof(int32_t);
+  static int32_t src[CHUNKSIZE], dest[CHUNKSIZE];
+  fill_xorshift(src, CHUNKSIZE, 0x12345678u);
+  uint8_t* chunk = malloc((size_t)isize + 4096);
+  mu_assert("allocation failed", chunk != NULL);
+
+  int inners[] = {BLOSC_BLOSCLZ, BLOSC_LZ4};
+  int splits[] = {BLOSC_ALWAYS_SPLIT, BLOSC_NEVER_SPLIT};
+  for (int t = 0; t < 2; t++) {
+    for (int s = 0; s < 2; s++) {
+      outer_log_enabled = false;
+      int cbytes = chained_compress(src, isize, chunk, isize + 4096, inners[t], CHAIN_CODEC, splits[s], 1);
+      mu_assert("chained compression failed", cbytes > 0);
+      memset(dest, 0, (size_t)isize);
+      int dbytes = chained_decompress(chunk, cbytes, dest, isize, CHAIN_CODEC, 1);
+      mu_assert("chained decompression failed", dbytes == isize);
+      mu_assert("round-trip data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+    }
+  }
+
+  /* Threaded on both sides. */
+  outer_log_enabled = false;
+  int cbytes = chained_compress(src, isize, chunk, isize + 4096, BLOSC_LZ4, CHAIN_CODEC,
+                                BLOSC_ALWAYS_SPLIT, 4);
+  mu_assert("threaded chained compression failed", cbytes > 0);
+  memset(dest, 0, (size_t)isize);
+  int dbytes = chained_decompress(chunk, cbytes, dest, isize, CHAIN_CODEC, 4);
+  mu_assert("threaded chained decompression failed", dbytes == isize);
+  mu_assert("threaded round-trip data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+
+  free(chunk);
+  return EXIT_SUCCESS;
+}
+
+
+/* --- (a): coordinates seen by both layers ----------------------------------- */
+
+static char* test_coordinates(void) {
+  int32_t isize = CHUNKSIZE * (int32_t)sizeof(int32_t);
+  static int32_t src[CHUNKSIZE], dest[CHUNKSIZE];
+  fill_xorshift(src, CHUNKSIZE, 0x9E3779B9u);
+  uint8_t* chunk = malloc((size_t)isize + 4096);
+  mu_assert("allocation failed", chunk != NULL);
+
+  outer_log_enabled = true;
+  inner_log_enabled = true;
+  outer_nlog = 0;
+  inner_nlog = 0;
+
+  int cbytes = chained_compress(src, isize, chunk, isize + 4096, INNER_LOGGER_CODEC, CHAIN_CODEC,
+                                BLOSC_ALWAYS_SPLIT, 1);
+  mu_assert("chained compression failed", cbytes > 0);
+
+  /* The outer codec wraps the whole block: one call per block, always nstream 0.
+     No schunk is attached, so nchunk is -1 (checked inside the nonce below). */
+  mu_assert("the outer codec must see one call per block", outer_nlog == 5);
+  for (int i = 0; i < outer_nlog; i++) {
+    mu_assert("the outer codec must see nstream 0", outer_nstream[i] == 0);
+    mu_assert("the outer codec must see the block index", outer_nblock[i] == i);
+  }
+
+  /* The inner codec keeps its per-stream view inside the envelope: 4 full blocks
+     of 4 streams, then the leftover block as a single stream. */
+  mu_assert("the inner codec must see every stream", inner_nlog == 4 * 4 + 1);
+  int idx = 0;
+  for (int32_t nblock = 0; nblock < 5; nblock++) {
+    int32_t nstreams_expected = nblock < 4 ? 4 : 1;
+    for (int32_t nstream = 0; nstream < nstreams_expected; nstream++) {
+      mu_assert("inner encode coordinates mismatch",
+                inner_nchunk[idx] == -1 && inner_nblock[idx] == nblock &&
+                inner_nstream[idx] == nstream);
+      idx++;
+    }
+  }
+
+  outer_nlog = 0;
+  inner_nlog = 0;
+  memset(dest, 0, (size_t)isize);
+  int dbytes = chained_decompress(chunk, cbytes, dest, isize, CHAIN_CODEC, 1);
+  mu_assert("chained decompression failed", dbytes == isize);
+  mu_assert("round-trip data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+
+  free(chunk);
+  return EXIT_SUCCESS;
+}
+
+
+/* --- (b): byte-level layout of a chained chunk ------------------------------- */
+
+static char* test_layout(void) {
+  int32_t isize = CHUNKSIZE * (int32_t)sizeof(int32_t);
+  static int32_t src[CHUNKSIZE], dest[CHUNKSIZE];
+  memset(src, 0x5A, (size_t)isize);
+  uint8_t* chunk = malloc((size_t)isize + 4096);
+  mu_assert("allocation failed", chunk != NULL);
+
+  outer_log_enabled = true;
+  outer_nlog = 0;
+  int cbytes = chained_compress(src, isize, chunk, isize + 4096, BLOSC_BLOSCLZ, CHAIN_CODEC,
+                                BLOSC_ALWAYS_SPLIT, 1);
+  mu_assert("chained compression failed", cbytes > 0);
+
+  /* Version 7 with the chained bit set (and not the vl-blocks bit). */
+  mu_assert("a chained chunk must be version 7", chunk[0] == BLOSC2_VERSION_FORMAT_CHAINED);
+  mu_assert("the chained bit must be set", (chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_CHAINED) != 0);
+  mu_assert("a chained chunk is not a vl-blocks chunk",
+            (chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_VL_BLOCKS) == 0);
+
+  /* Each block region is exactly the outer's output: inner bytes + expansion.
+     The constant input makes every inner stream a run token (5 bytes each:
+     negative csize + token byte), so full blocks carry 20 inner bytes and the
+     leftover block a single stream of 5.  Run tokens inside the envelope are
+     legal -- the byte-level check is that the outer's input started with one. */
+  int32_t* bstarts = (int32_t*)(chunk + BLOSC_EXTENDED_HEADER_LENGTH);
+  mu_assert("expected 5 logged outer calls", outer_nlog == 5);
+  for (int32_t i = 0; i < 4; i++) {
+    mu_assert("a full block's inner streams must be run tokens", outer_inlen[i] == 20);
+    mu_assert("the outer input must start with a run token", outer_first[i] < 0);
+    mu_assert("bstarts delta must equal the wrapped block size",
+              bstarts[i + 1] - bstarts[i] == outer_inlen[i] + EXPANSION);
+  }
+  mu_assert("the leftover block must be a single run-token stream", outer_inlen[4] == 5);
+  mu_assert("last bstarts delta must equal the wrapped block size",
+            cbytes - bstarts[4] == outer_inlen[4] + EXPANSION);
+
+  memset(dest, 0, (size_t)isize);
+  int dbytes = chained_decompress(chunk, cbytes, dest, isize, CHAIN_CODEC, 1);
+  mu_assert("chained decompression failed", dbytes == isize);
+  mu_assert("constant data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+
+  free(chunk);
+  return EXIT_SUCCESS;
+}
+
+
+/* --- (d): forged and negative cases ------------------------------------------ */
+
+static char* test_forged_negatives(void) {
+  int32_t isize = CHUNKSIZE * (int32_t)sizeof(int32_t);
+  static int32_t src[CHUNKSIZE], dest[CHUNKSIZE];
+  fill_xorshift(src, CHUNKSIZE, 0xABCDEF01u);
+  uint8_t* chunk = malloc((size_t)isize + 4096);
+  mu_assert("allocation failed", chunk != NULL);
+
+  outer_log_enabled = false;
+  int cbytes = chained_compress(src, isize, chunk, isize + 4096, BLOSC_LZ4, CHAIN_CODEC,
+                                BLOSC_ALWAYS_SPLIT, 1);
+  mu_assert("chained compression failed", cbytes > 0);
+
+  /* A chained chunk through a dctx that supplies no outer codec identity must
+     fail closed (and so must the global-context route). */
+  int rc = chained_decompress(chunk, cbytes, dest, isize, 0, 1);
+  mu_assert("decoding a chained chunk without compcode2 must fail closed",
+            rc == BLOSC2_ERROR_CODEC_PARAM);
+  memset(dest, 0, (size_t)isize);
+  rc = blosc2_decompress(chunk, cbytes, dest, isize);
+  mu_assert("the global route must fail closed too", rc == BLOSC2_ERROR_CODEC_PARAM);
+
+  /* Precedence: the schunk's persisted claim wins over dparams.  The chained
+     schunk names the (unregistered) reserved id 128; had dparams' 170 been
+     used, the decode would have succeeded.  CODEC_SUPPORT proves 128 went to
+     dispatch. */
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.compcode2 = BLOSC2_CODEC_CHACHA20_POLY1305;
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+  storage.cparams = &cparams;
+  blosc2_schunk* chained_schunk = blosc2_schunk_new(&storage);
+  mu_assert("chained schunk creation failed", chained_schunk != NULL);
+  mu_assert("attaching the chained chunk failed",
+            blosc2_schunk_append_chunk(chained_schunk, chunk, true) == 1);
+  memset(dest, 0, (size_t)isize);
+  rc = blosc2_schunk_decompress_chunk(chained_schunk, 0, dest, isize);
+  mu_assert("the schunk's compcode2 must win over dparams", rc == BLOSC2_ERROR_CODEC_SUPPORT);
+  blosc2_schunk_free(chained_schunk);
+
+  /* An outer codec that cannot produce its output is a hard error: no raw
+     fallback, on either side. */
+  flaky_fail = true;
+  int cbytes_flaky = chained_compress(src, isize, chunk, isize + 4096, BLOSC_LZ4, FLAKY_CODEC,
+                                      BLOSC_ALWAYS_SPLIT, 1);
+  mu_assert("an outer returning 0 on write must refuse the block",
+            cbytes_flaky == BLOSC2_ERROR_CODEC_EXPANSION);
+  flaky_fail = false;
+  cbytes_flaky = chained_compress(src, isize, chunk, isize + 4096, BLOSC_LZ4, FLAKY_CODEC,
+                                  BLOSC_ALWAYS_SPLIT, 1);
+  mu_assert("compression with the flaky stand-in (flag off) failed", cbytes_flaky > 0);
+  flaky_fail = true;
+  memset(dest, 0, (size_t)isize);
+  rc = chained_decompress(chunk, cbytes_flaky, dest, isize, FLAKY_CODEC, 1);
+  mu_assert("an outer returning 0 on read must refuse the block",
+            rc == BLOSC2_ERROR_CODEC_EXPANSION);
+  flaky_fail = false;
+
+  /* A block region spliced from another position fails at the outer codec:
+     the nonce binds (nchunk, nblock).  Two blocks with different content. */
+  int32_t isize2 = 2 * BLOCKSIZE;
+  static int32_t src2[2 * BLOCKSIZE / (int32_t)sizeof(int32_t)];
+  memset(src2, 0x11, BLOCKSIZE);
+  memset((uint8_t*)src2 + BLOCKSIZE, 0x22, BLOCKSIZE);
+  cbytes = chained_compress(src2, isize2, chunk, isize2 + 4096, BLOSC_BLOSCLZ, CHAIN_CODEC,
+                            BLOSC_ALWAYS_SPLIT, 1);
+  mu_assert("two-block chained compression failed", cbytes > 0);
+  int32_t* bstarts = (int32_t*)(chunk + BLOSC_EXTENDED_HEADER_LENGTH);
+  int32_t len0 = bstarts[1] - bstarts[0];
+  int32_t len1 = cbytes - bstarts[1];
+  mu_assert("equal blocks must wrap to equal sizes", len0 == len1);
+  uint8_t* saved = malloc((size_t)len0);
+  mu_assert("allocation failed", saved != NULL);
+  memcpy(saved, chunk + bstarts[0], (size_t)len0);
+  memcpy(chunk + bstarts[0], chunk + bstarts[1], (size_t)len1);
+  memcpy(chunk + bstarts[1], saved, (size_t)len0);
+  free(saved);
+  memset(dest, 0, (size_t)isize2);
+  rc = chained_decompress(chunk, cbytes, (int32_t*)dest, isize2, CHAIN_CODEC, 1);
+  mu_assert("a spliced block region must fail at the outer codec", rc == BLOSC2_ERROR_DATA);
+
+  free(chunk);
+  return EXIT_SUCCESS;
+}
+
+
+/* --- (e)+(f): write-side refusals with a chain set --------------------------- */
+
+static char* test_write_refusals(void) {
+  int32_t isize = CHUNKSIZE * (int32_t)sizeof(int32_t);
+  static int32_t src[CHUNKSIZE];
+  fill_xorshift(src, CHUNKSIZE, 0x0BADF00Du);
+  uint8_t* chunk = malloc((size_t)isize + 4096);
+  mu_assert("allocation failed", chunk != NULL);
+  uint8_t special_dest[BLOSC_EXTENDED_HEADER_LENGTH + sizeof(int32_t)];
+  int32_t repeatval = 0x01020304;
+
+  /* Special-value chunks materialize data without the outer codec. */
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.typesize = sizeof(int32_t);
+  cparams.compcode2 = CHAIN_CODEC;
+  int rc = blosc2_chunk_zeros(cparams, isize, special_dest, sizeof(special_dest));
+  mu_assert("zeros must refuse a chain", rc == BLOSC2_ERROR_CODEC_EXPANSION);
+  rc = blosc2_chunk_uninit(cparams, isize, special_dest, sizeof(special_dest));
+  mu_assert("uninit must refuse a chain", rc == BLOSC2_ERROR_CODEC_EXPANSION);
+  rc = blosc2_chunk_nans(cparams, isize, special_dest, sizeof(special_dest));
+  mu_assert("nans must refuse a chain", rc == BLOSC2_ERROR_CODEC_EXPANSION);
+  rc = blosc2_chunk_repeatval(cparams, isize, special_dest, sizeof(special_dest), &repeatval);
+  mu_assert("repeatval must refuse a chain", rc == BLOSC2_ERROR_CODEC_EXPANSION);
+
+  /* The memcpy'ed fallbacks are plaintext too: clevel 0 forces that format. */
+  cparams.clevel = 0;
+  outer_log_enabled = false;
+  blosc2_context* cctx = blosc2_create_cctx(cparams);
+  mu_assert("cctx creation failed", cctx != NULL);
+  rc = blosc2_compress_ctx(cctx, src, isize, chunk, isize + 4096);
+  mu_assert("clevel 0 must refuse a chain", rc == BLOSC2_ERROR_CODEC_EXPANSION);
+  blosc2_free_ctx(cctx);
+
+  /* vl-blocks do not combine with a chain (yet). */
+  cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.typesize = sizeof(int32_t);
+  cparams.compcode2 = CHAIN_CODEC;
+  cctx = blosc2_create_cctx(cparams);
+  mu_assert("cctx creation failed", cctx != NULL);
+  const void* srcs[2] = {src, (const uint8_t*)src + BLOCKSIZE};
+  int32_t srcsizes[2] = {BLOCKSIZE, BLOCKSIZE};
+  rc = blosc2_vlcompress_ctx(cctx, srcs, srcsizes, 2, chunk, BLOCKSIZE * 2 + 4096);
+  mu_assert("vl-blocks must refuse a chain", rc == BLOSC2_ERROR_CODEC_PARAM);
+  blosc2_free_ctx(cctx);
+
+  /* Neither does the instrumented codec. */
+  cctx = blosc2_create_cctx(cparams);
+  mu_assert("cctx creation failed", cctx != NULL);
+  cctx->blosc2_flags |= BLOSC2_INSTR_CODEC;
+  rc = blosc2_compress_ctx(cctx, src, isize, chunk, isize + 4096);
+  mu_assert("instr_codec must refuse a chain", rc == BLOSC2_ERROR_CODEC_PARAM);
+  blosc2_free_ctx(cctx);
+
+  /* Neither do dictionaries (the trained dict would sit outside the envelope). */
+  cparams.compcode = BLOSC_LZ4;
+  cparams.use_dict = 1;
+  cctx = blosc2_create_cctx(cparams);
+  mu_assert("cctx creation failed", cctx != NULL);
+  rc = blosc2_compress_ctx(cctx, src, isize, chunk, isize + 4096);
+  mu_assert("use_dict must refuse a chain", rc == BLOSC2_ERROR_CODEC_PARAM);
+  blosc2_free_ctx(cctx);
+
+  free(chunk);
+  return EXIT_SUCCESS;
+}
+
+
+/* --- getitem flows through the chained decode -------------------------------- */
+
+static char* test_getitem(void) {
+  int32_t isize = CHUNKSIZE * (int32_t)sizeof(int32_t);
+  static int32_t src[CHUNKSIZE];
+  static int32_t slice[512];
+  fill_xorshift(src, CHUNKSIZE, 0x55AA33CCu);
+  uint8_t* chunk = malloc((size_t)isize + 4096);
+  mu_assert("allocation failed", chunk != NULL);
+
+  outer_log_enabled = false;
+  int cbytes = chained_compress(src, isize, chunk, isize + 4096, BLOSC_LZ4, CHAIN_CODEC,
+                                BLOSC_ALWAYS_SPLIT, 1);
+  mu_assert("chained compression failed", cbytes > 0);
+
+  int start = 100, nitems = 200;
+  blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
+  dparams.typesize = sizeof(int32_t);
+  dparams.compcode2 = CHAIN_CODEC;
+  blosc2_context* dctx = blosc2_create_dctx(dparams);
+  mu_assert("dctx creation failed", dctx != NULL);
+  int dbytes = blosc2_getitem_ctx(dctx, chunk, cbytes, start, nitems, slice,
+                                  nitems * (int32_t)sizeof(int32_t));
+  mu_assert("getitem through a chained chunk failed",
+            dbytes == nitems * (int32_t)sizeof(int32_t));
+  mu_assert("getitem data mismatch", memcmp(slice, src + start, (size_t)dbytes) == 0);
+  blosc2_free_ctx(dctx);
+
+  free(chunk);
+  return EXIT_SUCCESS;
+}
+
+
+static char* all_tests(void) {
+  mu_run_test(test_roundtrip_split_modes);
+  mu_run_test(test_coordinates);
+  mu_run_test(test_layout);
+  mu_run_test(test_forged_negatives);
+  mu_run_test(test_write_refusals);
+  mu_run_test(test_getitem);
+  return EXIT_SUCCESS;
+}
+
+
+int main(void) {
+  char* result;
+
+  blosc2_init();
+
+  blosc2_codec chain = BLOSC2_CODEC_DEFAULTS;
+  chain.compcode = CHAIN_CODEC;
+  chain.compname = "chaincodec";
+  chain.version = 1;
+  chain.complib = CHAIN_CODEC;
+  chain.encoder2 = chain_encoder2;
+  chain.decoder2 = chain_decoder2;
+  chain.max_expansion = EXPANSION;
+  if (blosc2_register_codec(&chain) != BLOSC2_ERROR_SUCCESS) {
+    printf("cannot register the chain stand-in\n");
+    return 1;
+  }
+
+  blosc2_codec logger = BLOSC2_CODEC_DEFAULTS;
+  logger.compcode = INNER_LOGGER_CODEC;
+  logger.compname = "innerlogger";
+  logger.version = 1;
+  logger.complib = INNER_LOGGER_CODEC;
+  logger.encoder2 = inner_logger_encoder2;
+  logger.decoder2 = inner_logger_decoder2;
+  logger.max_expansion = 0;
+  if (blosc2_register_codec(&logger) != BLOSC2_ERROR_SUCCESS) {
+    printf("cannot register the inner logger\n");
+    return 1;
+  }
+
+  blosc2_codec flaky = BLOSC2_CODEC_DEFAULTS;
+  flaky.compcode = FLAKY_CODEC;
+  flaky.compname = "flakychain";
+  flaky.version = 1;
+  flaky.complib = FLAKY_CODEC;
+  flaky.encoder2 = flaky_encoder2;
+  flaky.decoder2 = flaky_decoder2;
+  flaky.max_expansion = EXPANSION;
+  if (blosc2_register_codec(&flaky) != BLOSC2_ERROR_SUCCESS) {
+    printf("cannot register the flaky stand-in\n");
+    return 1;
+  }
+
+  result = all_tests();
+  blosc2_destroy();
+
+  if (result != EXIT_SUCCESS) {
+    printf(" (%s)\n", result);
+  }
+  else {
+    printf(" ALL TESTS PASSED");
+  }
+  printf("\tTests run: %d\n", tests_run);
+
+  return result != EXIT_SUCCESS;
+}
