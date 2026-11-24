@@ -845,9 +845,14 @@ int read_chunk_header(const uint8_t* src, int32_t srcsize, bool extended_header,
   else {
     flags_to_filters(header->flags, header->filters);
   }
-  if (header->version > BLOSC2_VERSION_FORMAT &&
-      (header->blosc2_flags2 & (uint8_t)~BLOSC2_VL_BLOCKS) != 0) {
-    /* Version from future with unsupported chunk features. */
+  if (header->version > BLOSC2_VERSION_FORMAT) {
+    /* Version 7 is the highest chunk format version; a higher version means
+       structural changes that this library cannot parse. */
+    return BLOSC2_ERROR_VERSION_SUPPORT;
+  }
+  if (header->version >= BLOSC2_VERSION_FORMAT_STABLE &&
+      (header->blosc2_flags2 & (uint8_t)~BLOSC2_FLAGS2_KNOWN) != 0) {
+    /* Unknown optional feature bits in blosc2_flags2. */
     return BLOSC2_ERROR_VERSION_SUPPORT;
   }
   if ((header->blosc2_flags2 & BLOSC2_VL_BLOCKS) != 0 &&
@@ -1096,7 +1101,7 @@ static int blosc2_initialize_header_from_context(blosc2_context* context, blosc_
   }
   memset(header, 0, sizeof(blosc_header));
 
-  header->version = (context->blosc2_flags2 & BLOSC2_CHAINED) ? BLOSC2_VERSION_FORMAT_CHAINED :
+  header->version = (context->blosc2_flags2 & (uint8_t)~BLOSC2_VL_BLOCKS) ? BLOSC2_VERSION_FORMAT_FLAGS :
                     (context->blosc2_flags2 & BLOSC2_VL_BLOCKS) ? BLOSC2_VERSION_FORMAT_VL_BLOCKS :
                     BLOSC2_VERSION_FORMAT_STABLE;
   header->versionlz = compcode_to_compversion(context->compcode);

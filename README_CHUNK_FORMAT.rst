@@ -48,6 +48,8 @@ for encoding blocks with a filter pipeline::
 :version:
     (``uint8``) Blosc format version.
 
+    :``1``:
+        Blosc pre-1.0 (obsolete).
     :``2``:
         Blosc1.
     :``3``:
@@ -55,11 +57,15 @@ for encoding blocks with a filter pipeline::
     :``4``:
         Blosc2 2.0.0-beta1.
     :``5``:
-        Blosc2 2.0.0 (stable) and after; written by chunks without newer features.
+        Blosc2 2.0.0 (stable) and after.
     :``6``:
         Variable-length blocks.
     :``7``:
-        Chained chunks (see `Chained chunks`_); such chunks may set `blosc2_flags2` bits other than bit 0.
+        Blosc2 with optional features; the features in use are given by the `blosc2_flags2` bits.
+
+    Blosc2 will write version 5 if no optional features are used, version 6 if only
+    variable-length blocks are used, and version 7 if any other optional feature is used
+    (like chained chunks).
 
 :versionlz:
     (``uint8``) Version of the *format* of the internal compressor used (normally always 1).
@@ -70,9 +76,7 @@ for encoding blocks with a filter pipeline::
     :bit 0 (``0x01``):
         Whether the byte-shuffle filter has been applied or not.
     :bit 1 (``0x02``):
-        Whether the internal buffer is a pure memcpy or not.  As the payload never
-        goes through the codec, this encoding must not be combined with a codec that
-        declares an expansion (see `Bypass encodings and expansion-declaring codecs <bypass-encodings_>`_).
+        Whether the internal buffer is a pure memcpy or not.
     :bit 2 (``0x04``):
         Whether the bit-shuffle filter has been applied or not.
     :bit 3 (``0x08``):
@@ -189,7 +193,8 @@ for encoding blocks with a filter pipeline::
             :``7``:
                 Reserved.
 
-        Special values are materialized by readers without invoking the codec, so they must not be combined with a codec that declares an expansion (see `Bypass encodings and expansion-declaring codecs <bypass-encodings_>`_).
+        Special values are materialized by readers without invoking the codec, so they must not be combined with an
+        outer codec (see `Chained chunks`_).
     :bit 7 (``0x80``):
         Indicate whether codec has been instrumented or not.
 
@@ -201,7 +206,8 @@ for encoding blocks with a filter pipeline::
     :bit 1 (``0x02``):
         Whether the chunk carries a codec chain (a second, outer codec processed every block); see `Chained chunks`_.
     :bits 2 to 7:
-        Reserved.
+        Reserved for future optional features.  Readers must reject chunks that carry bits they
+        do not implement (with ``BLOSC2_ERROR_VERSION_SUPPORT``).
 
 
 Blocks
@@ -254,8 +260,8 @@ preceding it::
     | csize | cdata |
     +=======+=======+
 
-There are a couple of special cases for `int32_t csize`.  If zero, that means that the stream is fully made of zeros, *and* there is not a `cdata` section. The actual size of the stream is inferred from `blocksize` and whether or not the block is split.
-If it is equal to the uncompressed size of the stream, the stream is a raw copy of the block: `cdata` holds exactly those bytes and readers copy them verbatim. Writers use this encoding when the codec could not compress the stream at all.
+There are a couple of special cases for `int32_t csize`.  If zero, that means that the stream is fully made of zeros, *and* there is not a `cdata` section; the actual size of the stream is inferred from `blocksize` and whether or not the block is split.
+If it is equal to the uncompressed size of the stream, the stream is a raw copy of the block: `cdata` holds exactly those bytes and readers copy them verbatim; writers use this encoding when the codec could not compress the stream at all.
 If negative, the stream is stored like this::
 
     +=======+=======+=======+
@@ -266,23 +272,10 @@ where **token** is a byte for providing different meanings to `int32_t csize`:
 
 :bit 0:
     Repeated byte (stream is a run-length of bytes). This byte, representing the repeated value in the stream, is encoded in the LSB of the `int32_t csize`. In this case there is not a `cdata` section. Note that repeated zeros cannot happen here (already handled by the `csize == 0` case above).
-:bits 1 and 2:
-    Unused; writers must emit 0.  (Chaining of two codecs is encoded at the chunk level, not per stream; see `Chained chunks`_.)
-:bits 3, 4 and 5:
-    Unused; writers must emit 0.
-:bits 6 and 7:
-    Reserved for future use.
+:bits 1 to 7:
+    Reserved (writers must emit 0 and readers must reject nonzero).
 
-A stream whose `csize` is *larger* than its uncompressed size is legal when the chunk's codec has declared an expansion (e.g. an encryption tag appended to the payload): `cdata` then holds `csize` bytes that are passed to the codec as-is.  Codecs that declare an expansion must never emit a stream whose `csize` equals its uncompressed size: it would be indistinguishable from the raw-copy encoding above, so writers refuse it.
-
-Codecs can also observe *where* the stream they are processing lives.  Through the extended codec callbacks (``blosc2_codec_encoder2_cb`` / ``blosc2_codec_decoder2_cb``) a codec receives the coordinates of its stream: ``nchunk`` (the index of the chunk inside its schunk, or -1 when the operation is not attached to a schunk), ``nblock`` (the index of the block inside the chunk) and ``nstream`` (the position of the stream inside the block, non-zero only when the block is split).  The coordinates are derived from the logical position of the stream and are never stored in the chunk, so this is not a format change.  Codecs may use them to derive per-stream values deterministically: e.g. an encryption codec can bind every stream to its position by deriving its nonce from (key, nchunk, nblock, nstream) instead of storing a nonce per stream, so a stream spliced from another position fails authentication.
-
-.. _bypass-encodings:
-
-.. note::
-    **Bypass encodings and expansion-declaring codecs**
-
-    The zero-length (`csize == 0`), token (negative `csize`) and raw-copy (`csize` == uncompressed size) stream encodings, the special values of `blosc2_flags` (bits 4-6) and the pure-memcpy flag (`flags` bit 1) all materialize data at the reader *without invoking the codec*.  That is fine for ordinary codecs, but a chunk whose codec declares an expansion (e.g. an encryption tag) must never use them: the data would bypass the codec entirely (for encryption, leaking unauthenticated plaintext).  Writers therefore refuse to produce such chunks, and readers refuse to decode them — an honest writer never emits the combination, so a chunk containing it is corrupt or forged.  Both fail with ``BLOSC2_ERROR_CODEC_EXPANSION``.
+In all cases a stream's `csize` never exceeds the uncompressed size of the stream.
 
 If bit 4 of the `flags` header field is set, each block is stored in a single data stream::
 
@@ -321,21 +314,20 @@ In this variant:
 
 **Chained chunks**
 
-When `blosc2_flags2` bit 1 is set, the chunk carries a *codec chain*: every block was first processed by the codec
-named in the chunk header (the *inner* codec), and the resulting bytes were then processed by a second, *outer*
-codec.  Writers set chunk format version 7 for such chunks; the chained bit is only meaningful on version-7 chunks,
-and readers older than version 7 reject them with ``BLOSC2_ERROR_VERSION_SUPPORT``.
+When `blosc2_flags2` bit 1 is set, the chunk carries a *codec chain*: every block is processed by two codecs in
+sequence, the codec named in the chunk header (the *inner* codec) first and a second, *outer* codec after it::
 
-Each block region then holds the outer codec's output for that block's complete inner bytes — exactly the bytes the
-block would contain without chaining, its full layout of compressed data streams (including any run-length or
-raw-copy streams) preserved inside.  Block lengths need no new bookkeeping: they are derived from `bstarts` and
-`cbytes` as usual, or from the per-block entries in variable-length-block chunks.  The two variants compose: a
-chained chunk using variable-length blocks carries version 7 with both `blosc2_flags2` bits 0 and 1 set.
+    +---------+---------+--------|-----|--------+
+    |  header | bstarts | block0 | ... | blockn |
+    +---------+---------+--------|-----|--------+
 
-The identity of the outer codec is not stored in the chunk.  It is a parameter of the decoding operation, supplied
-together with the rest of the outer codec's parameters (e.g. key material), either from the super-chunk or directly
-by the caller.  Readers cannot decode a chained chunk without it, and a chunk whose chained bit disagrees with the
-operation's chain state is rejected.
+Each block region then holds the outer codec's output for that block's complete inner bytes, with the full stream
+layout preserved inside the envelope.
+
+- Chaining must not be combined with variable-length blocks; writers refuse the combination.
+- A chained chunk must not use the special values of `blosc2_flags` (bits 4-6) or the pure-memcpy flag
+  (`flags` bit 1); readers reject such chunks with ``BLOSC2_ERROR_CODEC_EXPANSION``.
+- The identity of the outer codec is not stored in the chunk.
 
 Trailer
 -------

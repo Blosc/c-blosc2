@@ -134,7 +134,7 @@ enum {
      4 -> Blosc 2.x beta.1 series
      5 -> Blosc 2.x stable series
      6 -> Blosc2 variable-length blocks
-     7 -> Blosc2 chained chunks (a second, outer codec processed every block)
+     7 -> Blosc2 optional features (dispatch on blosc2_flags2 bits)
      */
   BLOSC1_VERSION_FORMAT_PRE1 = 1,
   BLOSC1_VERSION_FORMAT = 2,
@@ -142,9 +142,9 @@ enum {
   BLOSC2_VERSION_FORMAT_BETA1 = 4,
   BLOSC2_VERSION_FORMAT_STABLE = 5,
   BLOSC2_VERSION_FORMAT_VL_BLOCKS = 6,
-  BLOSC2_VERSION_FORMAT_CHAINED = 7,
+  BLOSC2_VERSION_FORMAT_FLAGS = 7,
   /* Highest chunk format version supported by this library. */
-  BLOSC2_VERSION_FORMAT = BLOSC2_VERSION_FORMAT_CHAINED,
+  BLOSC2_VERSION_FORMAT = BLOSC2_VERSION_FORMAT_FLAGS,
 };
 
 
@@ -296,6 +296,7 @@ enum {
 enum {
   BLOSC2_VL_BLOCKS = 0x1,        //!< chunk uses variable-length blocks
   BLOSC2_CHAINED = 0x2,          //!< chunk carries a codec chain (a second, outer codec processed every block)
+  BLOSC2_FLAGS2_KNOWN = BLOSC2_VL_BLOCKS | BLOSC2_CHAINED,  //!< all defined secondary-flags bits
 };
 
 /**
@@ -1277,7 +1278,7 @@ typedef struct {
   //!< The type size (8).
   uint8_t compcode2;
   //!< The outer codec of a chain (0 = not provided).  Decoding a chunk that carries
-  //!< the chained flag (chunk format version 7, @ref BLOSC2_CHAINED) needs the
+  //!< the chained flag (@ref BLOSC2_CHAINED in `blosc2_flags2`) needs the
   //!< identity of the outer codec, exactly as it will need the key material: the
   //!< super-chunk's persisted claim wins when one is attached, and this field is
   //!< the fallback for raw contexts.  A chained chunk without a resolvable

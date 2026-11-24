@@ -340,7 +340,7 @@ static char* test_layout(void) {
   mu_assert("chained compression failed", cbytes > 0);
 
   /* Version 7 with the chained bit set (and not the vl-blocks bit). */
-  mu_assert("a chained chunk must be version 7", chunk[0] == BLOSC2_VERSION_FORMAT_CHAINED);
+  mu_assert("a chained chunk must be version 7", chunk[0] == BLOSC2_VERSION_FORMAT_FLAGS);
   mu_assert("the chained bit must be set", (chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_CHAINED) != 0);
   mu_assert("a chained chunk is not a vl-blocks chunk",
             (chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_VL_BLOCKS) == 0);
@@ -595,6 +595,56 @@ static char* test_getitem(void) {
 }
 
 
+/* --- (h): reader validation of the version byte and blosc2_flags2 bits -------- */
+
+static char* test_version_flags_validation(void) {
+  int32_t isize = CHUNKSIZE * (int32_t)sizeof(int32_t);
+  static int32_t src[CHUNKSIZE], dest[CHUNKSIZE];
+  fill_xorshift(src, CHUNKSIZE, 0x12345678u);
+  uint8_t* chunk = malloc((size_t)isize + 4096);
+  mu_assert("allocation failed", chunk != NULL);
+
+  int cbytes = blosc2_compress(9, BLOSC_SHUFFLE, (int32_t)sizeof(int32_t), src, isize,
+                               chunk, isize + 4096);
+  mu_assert("compression failed", cbytes > 0);
+  mu_assert("a plain chunk must be version 5", chunk[0] == BLOSC2_VERSION_FORMAT_STABLE);
+  mu_assert("a plain chunk must not set blosc2_flags2 bits",
+            chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] == 0);
+
+  memset(dest, 0, (size_t)isize);
+  int rc = blosc2_decompress(chunk, cbytes, dest, isize);
+  mu_assert("decoding a plain chunk must succeed", rc == isize);
+
+  /* Flags are authoritative: known bits (here, none) are accepted on any
+     version up to 7. */
+  chunk[0] = BLOSC2_VERSION_FORMAT_FLAGS;
+  memset(dest, 0, (size_t)isize);
+  rc = blosc2_decompress(chunk, cbytes, dest, isize);
+  mu_assert("a plain chunk stamped version 7 must still decode", rc == isize);
+  mu_assert("round-trip data mismatch", memcmp(src, dest, (size_t)isize) == 0);
+
+  /* An unknown optional-feature bit must be rejected on any version >= 5. */
+  const uint8_t versions[] = {BLOSC2_VERSION_FORMAT_STABLE, BLOSC2_VERSION_FORMAT_VL_BLOCKS,
+                              BLOSC2_VERSION_FORMAT_FLAGS};
+  for (int i = 0; i < 3; i++) {
+    chunk[0] = versions[i];
+    chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] = 0x04;  /* first reserved bit */
+    rc = blosc2_decompress(chunk, cbytes, dest, isize);
+    mu_assert("an unknown blosc2_flags2 bit must be rejected",
+              rc == BLOSC2_ERROR_VERSION_SUPPORT);
+  }
+
+  /* Version 7 is terminal: a higher version means structural changes. */
+  chunk[0] = BLOSC2_VERSION_FORMAT_FLAGS + 1;
+  chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] = 0;
+  rc = blosc2_decompress(chunk, cbytes, dest, isize);
+  mu_assert("a version higher than 7 must be rejected", rc == BLOSC2_ERROR_VERSION_SUPPORT);
+
+  free(chunk);
+  return EXIT_SUCCESS;
+}
+
+
 static char* all_tests(void) {
   mu_run_test(test_roundtrip_split_modes);
   mu_run_test(test_coordinates);
@@ -603,6 +653,7 @@ static char* all_tests(void) {
   mu_run_test(test_write_refusals);
   mu_run_test(test_outer_codec_requires_extended_callbacks);
   mu_run_test(test_getitem);
+  mu_run_test(test_version_flags_validation);
   return EXIT_SUCCESS;
 }
 

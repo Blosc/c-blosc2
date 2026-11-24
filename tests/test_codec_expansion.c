@@ -613,7 +613,7 @@ CUTEST_TEST_TEST(expansion) {
   blosc2_free_ctx(dctx);
 
   /* Forged: claim the chunk is chained. */
-  special_chunk[0] = BLOSC2_VERSION_FORMAT_CHAINED;
+  special_chunk[0] = BLOSC2_VERSION_FORMAT_FLAGS;
   special_chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] |= BLOSC2_CHAINED;
   dctx = blosc2_create_dctx(data->dparams);
   CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
@@ -654,7 +654,7 @@ CUTEST_TEST_TEST(expansion) {
   blosc2_free_ctx(dctx);
 
   /* Forged: claim the chunk is chained. */
-  cbuffer[0] = BLOSC2_VERSION_FORMAT_CHAINED;
+  cbuffer[0] = BLOSC2_VERSION_FORMAT_FLAGS;
   cbuffer[BLOSC2_CHUNK_BLOSC2_FLAGS2] |= BLOSC2_CHAINED;
   dctx = blosc2_create_dctx(data->dparams);
   CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);

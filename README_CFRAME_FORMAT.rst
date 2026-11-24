@@ -115,9 +115,7 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
         :``4``:
             Chained frames: the chain-active bit in ``other_flags2`` (bit 1) is
             meaningful and the chain identity is carried in the reserved ``b2crypto``
-            metalayer (see below).  Readers older than this version reject such frames
-            with ``BLOSC2_ERROR_VERSION_SUPPORT``.  Unchained frames keep using the
-            version that describes them, so existing data is unaffected.
+            metalayer (see below).
     :``4`` and ``5``:
         Enumerated for chunk offsets.
 
@@ -203,11 +201,10 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
         Use dictionary compression (1) or not (0). Only meaningful for codecs that support
         dictionaries (e.g. ZSTD).
     :``1``:
-        Chain active (``FRAME_USE_CRYPTO``): the frame's chunks carry a codec chain, an
-        inner compressor plus an outer, encryption codec.  The chain identity (the outer
-        codec id) is stored in the reserved ``b2crypto`` metalayer; see "Chained frames
-        and the reserved crypto metalayer" below.  Must be 0 on frames with format
-        version < 4.
+        Chain active (``FRAME_USE_CRYPTO``): the frame's chunks carry a codec chain.
+        The chain identity (the outer codec id) is stored in the reserved ``b2crypto``
+        metalayer; see "Chained frames and the reserved crypto metalayer" below.
+        Must be 0 on frames with format version < 4.
     :``2`` to ``7``: Reserved.
 
 :uncompressed_size:
@@ -245,19 +242,8 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
 Chained frames and the reserved crypto metalayer
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Format version 4 marks a *chained* frame: its chunks carry a codec chain, an inner
-compressor (the codec named by ``codec_flags``/``udcodec``) followed by an outer,
-encryption (AEAD) codec.  The fixed header records only the *presence* of the chain
-(the chain-active bit in ``other_flags2``); the chain identity itself is stored in a
-reserved, library-authored metalayer named ``b2crypto``, so that it is protected by
-the same machinery as the rest of the metalayer index.
-
-The public meta API (``blosc2_meta_add``/``blosc2_meta_update`` and
-``blosc2_vlmeta_add``/``blosc2_vlmeta_update``/``blosc2_vlmeta_delete``) refuses this
-name, so the chain identity cannot be forged or altered through the user API; copies
-of a super-chunk re-author it on the destination rather than copying it.
-
-The content of the ``b2crypto`` metalayer is a small, versioned, positional record:
+The chain identity of a chained frame is stored in a reserved metalayer named
+``b2crypto``.  Its content is a small, versioned, positional record:
 
 :byte 0:
     Content version (currently 1, ``BLOSC2_CRYPTO_METALAYER_VERSION``).
@@ -265,21 +251,12 @@ The content of the ``b2crypto`` metalayer is a small, versioned, positional reco
     The outer codec id: an encryption codec id from the reserved global block 128-159
     (``BLOSC2_CODEC_CHACHA20_POLY1305`` = 128 is the first,
     ``BLOSC2_CODEC_ENCRYPTION_LAST`` = 159 the last), validated with
-    ``BLOSC2_CODEC_IS_ENCRYPTION``.  Only the core library allocates ids inside this
-    block.
+    ``BLOSC2_CODEC_IS_ENCRYPTION``.
 
-The key id and salt will extend this record when the encryption support lands; until
-then the layout may still change without a content-version bump.
-
-Open-time rules (fail closed): a frame with format version < 4 must not carry the
-chain-active bit; on a version-4 frame the bit and the metalayer must agree — bit set
-requires a well-formed ``b2crypto`` metalayer, and bit set to 0 forbids the metalayer.
-The outer codec never appears in the chunk headers, which keep naming the inner codec.
-Decoding resolves the outer codec from the persisted ``b2crypto`` metalayer; raw contexts
-take it from ``blosc2_dparams.compcode2`` instead.  The chunk's chained flag and the
-effective codec identity must agree: a chained chunk without a resolvable identity, or an
-identity supplied for a plain chunk, fails closed with ``BLOSC2_ERROR_CODEC_PARAM``.  The
-on-chunk encoding is described in the "Chained chunks" section of the
+On a version-4 frame the chain-active bit and the metalayer must agree: the bit set
+requires a well-formed ``b2crypto`` metalayer, and the bit clear forbids it; frames
+breaking either rule are rejected with ``BLOSC2_ERROR_INVALID_HEADER``.  The on-chunk
+encoding is described in the "Chained chunks" section of the
 `chunk format <https://github.com/Blosc/c-blosc2/blob/main/README_CHUNK_FORMAT.rst>`_ document.
 
 Dumping info in metalayers
