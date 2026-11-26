@@ -215,6 +215,60 @@ static char* test_frame_roundtrip(void) {
 }
 
 
+static char* test_file_roundtrip(void) {
+  /* The chain identity must survive a round trip through an on-disk contiguous
+     frame: the metalayer is read back through the file I/O path. */
+  char *urlpath = "test_chain_metalayer.b2frame";
+  remove(urlpath);
+
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.compcode2 = BLOSC2_CODEC_CHACHA20_POLY1305;
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+  storage.contiguous = true;
+  storage.urlpath = urlpath;
+  storage.cparams = &cparams;
+  blosc2_schunk *chained = blosc2_schunk_new(&storage);
+  mu_assert("chained schunk creation (file) failed", chained != NULL);
+  blosc2_schunk_free(chained);
+
+  blosc2_schunk *opened = blosc2_schunk_open(urlpath);
+  mu_assert("open (contiguous file) failed", opened != NULL);
+  mu_assert("chain dropped on open (contiguous file)",
+            opened->compcode2 == BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("b2crypto missing after open (contiguous file)",
+            blosc2_meta_exists(opened, BLOSC2_CRYPTO_METALAYER) >= 0);
+  blosc2_schunk_free(opened);
+  remove(urlpath);
+  return EXIT_SUCCESS;
+}
+
+
+static char* test_sframe_roundtrip(void) {
+  /* Same through a sparse (directory) frame: the metalayer lives in the index file. */
+  char *urlpath = "test_chain_metalayer_dir.b2frame";
+  blosc2_remove_dir(urlpath);
+
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.compcode2 = BLOSC2_CODEC_CHACHA20_POLY1305;
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+  storage.contiguous = false;
+  storage.urlpath = urlpath;
+  storage.cparams = &cparams;
+  blosc2_schunk *chained = blosc2_schunk_new(&storage);
+  mu_assert("chained schunk creation (sframe) failed", chained != NULL);
+  blosc2_schunk_free(chained);
+
+  blosc2_schunk *opened = blosc2_schunk_open(urlpath);
+  mu_assert("open (sframe) failed", opened != NULL);
+  mu_assert("chain dropped on open (sframe)", opened->compcode2 == BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("b2crypto missing after open (sframe)",
+            blosc2_meta_exists(opened, BLOSC2_CRYPTO_METALAYER) >= 0);
+  blosc2_schunk_free(opened);
+  blosc2_remove_dir(urlpath);
+  return EXIT_SUCCESS;
+}
+
+
 static char* test_open_rejects_pre_v4_frame_with_crypto_bit(void) {
   blosc2_storage st = BLOSC2_STORAGE_DEFAULTS;
   blosc2_schunk *plain = blosc2_schunk_new(&st);
@@ -528,6 +582,8 @@ static char* all_tests(void) {
   mu_run_test(test_meta_api_refuses_reserved_name);
   mu_run_test(test_copy_reauthors_metalayer);
   mu_run_test(test_frame_roundtrip);
+  mu_run_test(test_file_roundtrip);
+  mu_run_test(test_sframe_roundtrip);
   mu_run_test(test_open_rejects_pre_v4_frame_with_crypto_bit);
   mu_run_test(test_open_rejects_v4_frame_without_chain_bit);
   mu_run_test(test_open_rejects_v4_frame_without_metalayer);

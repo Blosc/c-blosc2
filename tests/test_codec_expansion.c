@@ -536,6 +536,24 @@ CUTEST_TEST_TEST(expansion) {
   CUTEST_ASSERT("Constant run data mismatch", memcmp(src, dest, (size_t)isize) == 0);
   blosc2_free_ctx(dctx);
 
+  /* Token bits 1-7 are reserved: a run token with a reserved bit set must be
+     rejected, even though the run-length bit is set.  The token byte follows
+     the negative csize at the start of the first block (bstarts[0], LE). */
+  int32_t bstart0 = (int32_t)((uint32_t)cbuffer[BLOSC_EXTENDED_HEADER_LENGTH] |
+                              ((uint32_t)cbuffer[BLOSC_EXTENDED_HEADER_LENGTH + 1] << 8) |
+                              ((uint32_t)cbuffer[BLOSC_EXTENDED_HEADER_LENGTH + 2] << 16) |
+                              ((uint32_t)cbuffer[BLOSC_EXTENDED_HEADER_LENGTH + 3] << 24));
+  uint8_t *token = cbuffer + bstart0 + 4;
+  CUTEST_ASSERT("the first stream must be a run token", *token == 0x1);
+  *token |= 0x2;
+  dctx = blosc2_create_dctx(data->dparams);
+  CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
+  dbytes = blosc2_decompress_ctx(dctx, cbuffer, cbytes, dest, isize);
+  CUTEST_ASSERT("A run token with a reserved bit set must be rejected",
+                dbytes == BLOSC2_ERROR_RUN_LENGTH);
+  blosc2_free_ctx(dctx);
+  *token = 0x1;
+
   cbuffer[2] = (uint8_t)((cbuffer[2] & 0x1F) | (BLOSC_UDCODEC_FORMAT << 5));
   cbuffer[22] = EXPANSION_CODEC16;
   dctx = blosc2_create_dctx(data->dparams);

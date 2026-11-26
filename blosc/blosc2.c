@@ -2322,7 +2322,8 @@ static int blosc_d(
       src += 1;
       // ctbytes += 1;
 
-      if (token & 0x1) {
+      // Only the run-length token (bit 0) is defined; reserved bits must be 0
+      if (token == 0x1) {
         // A run of bytes that are different than 0
         if (cbytes < -255) {
           // Runs can only encode a byte
