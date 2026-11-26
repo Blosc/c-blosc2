@@ -104,17 +104,18 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
     (``uint8``) General flags.
 
     :``0`` to ``3``:
-        Format version.
+        Format version: the minimum reader generation that may open the frame.
 
         :``1``:
             2.0.0-beta2 and after
         :``2``:
             2.0.0-rc1 and after
         :``3``:
-            Variable-length blocks
+            The reader must understand variable-length blocks and
+            variable-length chunks.
         :``4``:
-            Blosc2 with optional features; the features in use are given by the
-            ``other_flags2`` bits.
+            The reader must validate ``other_flags2`` (rejecting bits it does
+            not implement) and must understand the codec chain.
 
         Blosc2 will write version 2 if no optional features are used, version 3 if
         variable-length blocks or variable-length chunks are used, and version 4 if

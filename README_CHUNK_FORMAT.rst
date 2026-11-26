@@ -46,7 +46,8 @@ for encoding blocks with a filter pipeline::
                               +- user-defined codec           +-blosc2_flags2
 
 :version:
-    (``uint8``) Blosc format version.
+    (``uint8``) Blosc format version: the minimum reader generation that may
+    decode the chunk.
 
     :``1``:
         Blosc pre-1.0 (obsolete).
@@ -59,9 +60,10 @@ for encoding blocks with a filter pipeline::
     :``5``:
         Blosc2 2.0.0 (stable) and after.
     :``6``:
-        Variable-length blocks.
+        The reader must understand variable-length blocks.
     :``7``:
-        Blosc2 with optional features; the features in use are given by the `blosc2_flags2` bits.
+        The reader must validate `blosc2_flags2` (rejecting bits it does not
+        implement) and must understand the codec chain.
 
     Blosc2 will write version 5 if no optional features are used, version 6 if only
     variable-length blocks are used, and version 7 if any other optional feature is used

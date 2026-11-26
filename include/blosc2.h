@@ -133,8 +133,8 @@ enum {
      3 -> Blosc 2-alpha.x series
      4 -> Blosc 2.x beta.1 series
      5 -> Blosc 2.x stable series
-     6 -> Blosc2 variable-length blocks
-     7 -> Blosc2 optional features (dispatch on blosc2_flags2 bits)
+     6 -> Reader must understand variable-length blocks
+     7 -> Reader must validate blosc2_flags2 and understand the codec chain
      */
   BLOSC1_VERSION_FORMAT_PRE1 = 1,
   BLOSC1_VERSION_FORMAT = 2,
@@ -153,8 +153,8 @@ enum {
   /* Blosc frame format version
      1 -> First version (introduced in beta.2)
      2 -> Second version (introduced in rc.1)
-     3 -> Variable-length blocks
-     4 -> Blosc2 optional features (dispatch on other_flags2 bits)
+     3 -> Reader must understand variable-length blocks and chunks
+     4 -> Reader must validate other_flags2 and understand the codec chain
      */
   BLOSC2_VERSION_FRAME_FORMAT_BETA2 = 1,  // for 2.0.0-beta2 and after
   BLOSC2_VERSION_FRAME_FORMAT_RC1 = 2,    // for 2.0.0-rc1 and after
