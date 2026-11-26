@@ -183,7 +183,7 @@ static char* test_frame_roundtrip(void) {
   uint8_t *buf = NULL;
   int64_t len = to_frame_buffer(plain, &buf);
   mu_assert("to_buffer (plain) failed", len > 0);
-  mu_assert("plain frame must be pre-v4", (buf[FRAME_FLAGS] & 0x0fu) < BLOSC2_VERSION_FRAME_FORMAT_ENCRYPTED);
+  mu_assert("plain frame must be pre-v4", (buf[FRAME_FLAGS] & 0x0fu) < BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
   mu_assert("plain frame must not set the chain bit", !(buf[FRAME_OTHER_FLAGS2] & FRAME_USE_CRYPTO));
   blosc2_schunk *opened = blosc2_schunk_from_buffer(buf, len, true);
   mu_assert("open (plain) failed", opened != NULL);
@@ -201,7 +201,7 @@ static char* test_frame_roundtrip(void) {
   len = to_frame_buffer(chained, &buf);
   mu_assert("to_buffer (chained) failed", len > 0);
   mu_assert("chained frame must be v4",
-            (buf[FRAME_FLAGS] & 0x0fu) == BLOSC2_VERSION_FRAME_FORMAT_ENCRYPTED);
+            (buf[FRAME_FLAGS] & 0x0fu) == BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
   mu_assert("chained frame must set the chain bit", (buf[FRAME_OTHER_FLAGS2] & FRAME_USE_CRYPTO) != 0);
   mu_assert("chained frame must carry b2crypto", find_crypto_content(buf, len) >= 0);
   opened = blosc2_schunk_from_buffer(buf, len, true);
@@ -222,7 +222,7 @@ static char* test_open_rejects_pre_v4_frame_with_crypto_bit(void) {
   uint8_t *buf = NULL;
   int64_t len = to_frame_buffer(plain, &buf);
   mu_assert("to_buffer failed", len > 0);
-  mu_assert("plain frame must be pre-v4", (buf[FRAME_FLAGS] & 0x0fu) < BLOSC2_VERSION_FRAME_FORMAT_ENCRYPTED);
+  mu_assert("plain frame must be pre-v4", (buf[FRAME_FLAGS] & 0x0fu) < BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
 
   buf[FRAME_OTHER_FLAGS2] |= FRAME_USE_CRYPTO;
   blosc2_schunk *opened = blosc2_schunk_from_buffer(buf, len, true);
@@ -260,15 +260,57 @@ static char* test_open_rejects_v4_frame_without_metalayer(void) {
   uint8_t *buf = NULL;
   int64_t len = to_frame_buffer(plain, &buf);
   mu_assert("to_buffer failed", len > 0);
-  mu_assert("plain frame must be pre-v4", (buf[FRAME_FLAGS] & 0x0fu) < BLOSC2_VERSION_FRAME_FORMAT_ENCRYPTED);
+  mu_assert("plain frame must be pre-v4", (buf[FRAME_FLAGS] & 0x0fu) < BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
 
-  buf[FRAME_FLAGS] = (uint8_t)((buf[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_ENCRYPTED);
+  buf[FRAME_FLAGS] = (uint8_t)((buf[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
   buf[FRAME_OTHER_FLAGS2] |= FRAME_USE_CRYPTO;
   blosc2_schunk *opened = blosc2_schunk_from_buffer(buf, len, true);
   mu_assert("v4 frame with the chain bit but no b2crypto must not open", opened == NULL);
 
   free(buf);
   blosc2_schunk_free(plain);
+  return EXIT_SUCCESS;
+}
+
+
+static char* test_open_rejects_unknown_other_flags2_bits(void) {
+  /* other_flags2 is the dispatch byte for optional features: bits the library does
+     not implement must be rejected, on any frame version that defines the byte. */
+  blosc2_storage st = BLOSC2_STORAGE_DEFAULTS;
+  blosc2_schunk *plain = blosc2_schunk_new(&st);
+  mu_assert("plain schunk creation failed", plain != NULL);
+  uint8_t *buf = NULL;
+  int64_t len = to_frame_buffer(plain, &buf);
+  mu_assert("to_buffer failed", len > 0);
+  mu_assert("plain frame must be v2", (buf[FRAME_FLAGS] & 0x0fu) == BLOSC2_VERSION_FRAME_FORMAT_RC1);
+
+  /* A v2 frame with an unknown bit must not open. */
+  buf[FRAME_OTHER_FLAGS2] |= 0x4;
+  blosc2_schunk *opened = blosc2_schunk_from_buffer(buf, len, true);
+  mu_assert("v2 frame with unknown other_flags2 bits must not open", opened == NULL);
+
+  /* Same for a v3 frame. */
+  buf[FRAME_FLAGS] = (uint8_t)((buf[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_VL_BLOCKS);
+  opened = blosc2_schunk_from_buffer(buf, len, true);
+  mu_assert("v3 frame with unknown other_flags2 bits must not open", opened == NULL);
+
+  free(buf);
+  blosc2_schunk_free(plain);
+
+  /* Same for a v4 (chained) frame. */
+  blosc2_schunk *chained = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("chained schunk creation failed", chained != NULL);
+  len = to_frame_buffer(chained, &buf);
+  mu_assert("to_buffer failed", len > 0);
+  mu_assert("chained frame must be v4",
+            (buf[FRAME_FLAGS] & 0x0fu) == BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
+
+  buf[FRAME_OTHER_FLAGS2] |= 0x4;
+  opened = blosc2_schunk_from_buffer(buf, len, true);
+  mu_assert("v4 frame with unknown other_flags2 bits must not open", opened == NULL);
+
+  free(buf);
+  blosc2_schunk_free(chained);
   return EXIT_SUCCESS;
 }
 
@@ -489,6 +531,7 @@ static char* all_tests(void) {
   mu_run_test(test_open_rejects_pre_v4_frame_with_crypto_bit);
   mu_run_test(test_open_rejects_v4_frame_without_chain_bit);
   mu_run_test(test_open_rejects_v4_frame_without_metalayer);
+  mu_run_test(test_open_rejects_unknown_other_flags2_bits);
   mu_run_test(test_open_rejects_malformed_metalayer);
   mu_run_test(test_decompress_with_chain_fails_closed);
   mu_run_test(test_compress_with_chain_dispatches);

@@ -113,9 +113,12 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
         :``3``:
             Variable-length blocks
         :``4``:
-            Chained frames: the chain-active bit in ``other_flags2`` (bit 1) is
-            meaningful and the chain identity is carried in the reserved ``b2crypto``
-            metalayer (see below).
+            Blosc2 with optional features; the features in use are given by the
+            ``other_flags2`` bits.
+
+        Blosc2 will write version 2 if no optional features are used, version 3 if
+        variable-length blocks or variable-length chunks are used, and version 4 if
+        any other optional feature is used (like chained frames).
     :``4`` and ``5``:
         Enumerated for chunk offsets.
 
@@ -205,7 +208,9 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
         The chain identity (the outer codec id) is stored in the reserved ``b2crypto``
         metalayer; see "Chained frames and the reserved crypto metalayer" below.
         Must be 0 on frames with format version < 4.
-    :``2`` to ``7``: Reserved.
+    :``2`` to ``7``:
+        Reserved for future optional features.  Readers must reject frames that carry
+        bits they do not implement (with ``BLOSC2_ERROR_VERSION_SUPPORT``).
 
 :uncompressed_size:
     (``int64``) Size of uncompressed data in frame (excluding metadata).

@@ -46,7 +46,8 @@
 #define FRAME_CODEC_META (FRAME_FILTER_PIPELINE + 1 + 7) // 78
 #define FRAME_OTHER_FLAGS2 (FRAME_FILTER_PIPELINE + 1 + 14)  // 85
 #define FRAME_USE_DICT (1U << 0)   //!< bit 0 of other_flags2: use dictionary compression
-#define FRAME_USE_CRYPTO (1U << 1) //!< bit 1 of other_flags2: frame uses the crypto (encryption) codec
+#define FRAME_USE_CRYPTO (1U << 1) //!< bit 1 of other_flags2: chain active (the frame's chunks carry a codec chain)
+#define FRAME_OTHER_FLAGS2_KNOWN (FRAME_USE_DICT | FRAME_USE_CRYPTO)  //!< all defined other_flags2 bits
 #define FRAME_HEADER_MINLEN (FRAME_FILTER_PIPELINE + 1 + 16)  // 87 <- minimum length
 #define FRAME_METALAYERS (FRAME_HEADER_MINLEN)  // 87
 #define FRAME_IDX_SIZE (FRAME_METALAYERS + 1 + 1)  // 89

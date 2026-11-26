@@ -634,7 +634,7 @@ void *new_header_frame(blosc2_schunk *schunk, blosc2_frame_s *frame) {
   }
   // General flags
   if (schunk->compcode2 != 0) {
-    *h2p = BLOSC2_VERSION_FRAME_FORMAT_ENCRYPTED;  // version
+    *h2p = BLOSC2_VERSION_FRAME_FORMAT_FLAGS;  // version
   }
   else if (schunk->chunksize == 0 || (schunk->flags2 & BLOSC2_VL_BLOCKS)) {
     *h2p = BLOSC2_VERSION_FRAME_FORMAT_VL_BLOCKS;  // version
@@ -954,6 +954,13 @@ int get_header_info(blosc2_frame_s *frame, int32_t *header_len, int64_t *frame_l
   frame->format_version = frame_version;
   if (frame_version > BLOSC2_VERSION_FRAME_FORMAT) {
     BLOSC_TRACE_ERROR("Unsupported cframe version: %u", frame_version);
+    return BLOSC2_ERROR_VERSION_SUPPORT;
+  }
+  if (frame_version >= BLOSC2_VERSION_FRAME_FORMAT_RC1 &&
+      (framep[FRAME_OTHER_FLAGS2] & (uint8_t)~FRAME_OTHER_FLAGS2_KNOWN) != 0) {
+    /* Unknown optional feature bits in other_flags2.  The byte is defined (and
+       zeroed by writers) since version 2; version 1 frames predate it. */
+    BLOSC_TRACE_ERROR("Unknown other_flags2 bits in cframe: 0x%x", framep[FRAME_OTHER_FLAGS2]);
     return BLOSC2_ERROR_VERSION_SUPPORT;
   }
   if (frame->sframe) {
@@ -2026,9 +2033,9 @@ int64_t frame_from_schunk(blosc2_schunk *schunk, blosc2_frame_s *frame) {
     h2[FRAME_FLAGS] &= (uint8_t)~FRAME_VARIABLE_CHUNKS;
   }
   if (schunk->compcode2 != 0) {
-    // Encrypted frames take the version-4 nibble; the VL_BLOCKS / VARIABLE_CHUNKS bits
+    // Chained frames take the version-4 nibble; the VL_BLOCKS / VARIABLE_CHUNKS bits
     // around it were already set correctly by new_header_frame().
-    h2[FRAME_FLAGS] = (uint8_t)((h2[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_ENCRYPTED);
+    h2[FRAME_FLAGS] = (uint8_t)((h2[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
   }
   else if (schunk->chunksize == 0 || (schunk->flags2 & BLOSC2_VL_BLOCKS)) {
     h2[FRAME_FLAGS] = (uint8_t)((h2[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_VL_BLOCKS);
@@ -2960,7 +2967,7 @@ static int validate_offsets_chunk(blosc2_frame_s* frame, int32_t header_len, int
  * Pre-v4 frames without the bit cost nothing here; their metalayers are not scanned. */
 static int frame_apply_chain_state(blosc2_frame_s* frame, blosc2_schunk* schunk,
                                    const blosc2_io *io) {
-  if (frame->format_version < BLOSC2_VERSION_FRAME_FORMAT_ENCRYPTED) {
+  if (frame->format_version < BLOSC2_VERSION_FRAME_FORMAT_FLAGS) {
     if (frame->use_crypto) {
       BLOSC_TRACE_ERROR("Chain-active bit set on a pre-v4 frame.");
       return BLOSC2_ERROR_INVALID_HEADER;
