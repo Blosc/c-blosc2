@@ -155,6 +155,7 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
 
 :codec_flags:
     (``uint8``) Compressor enumeration (defaults for all the chunks in storage).
+    In chained frames this is the *inner* codec.
 
     :``0`` to ``3``:
         Enumerated for codecs (up to 16).
@@ -176,11 +177,6 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
         :``7 to 15``:
             Reserved
     :``4`` to ``7``: Compression level (up to 16)
-
-    In chained frames (format version 4), the codec named here and in ``udcodec`` is
-    the *inner* codec.  The outer (encryption) codec is never stored in the fixed
-    header nor in the chunk headers; its identity lives in the reserved ``b2crypto``
-    metalayer (see below).
 
 :other_flags:
     (``uint8``) Split mode.
@@ -208,7 +204,6 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
         Chain active (``FRAME_USE_CRYPTO``): the frame's chunks carry a codec chain.
         The chain identity (the outer codec id) is stored in the reserved ``b2crypto``
         metalayer; see "Chained frames and the reserved crypto metalayer" below.
-        Must be 0 on frames with format version < 4.
     :``2`` to ``7``:
         Reserved for future optional features.  Readers must reject frames that carry
         bits they do not implement (with ``BLOSC2_ERROR_VERSION_SUPPORT``).
@@ -249,15 +244,14 @@ Chained frames and the reserved crypto metalayer
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The chain identity of a chained frame is stored in a reserved metalayer named
-``b2crypto``.  Its content is a small, versioned, positional record:
+``b2crypto``.  Its content is:
 
 :byte 0:
-    Content version (currently 1, ``BLOSC2_CRYPTO_METALAYER_VERSION``).
+    Content version; must be 1 (``BLOSC2_CRYPTO_METALAYER_VERSION``).
 :byte 1:
-    The outer codec id: an encryption codec id from the reserved global block 128-159
+    The outer codec id: an encryption codec id from the reserved block 128-159
     (``BLOSC2_CODEC_CHACHA20_POLY1305`` = 128 is the first,
-    ``BLOSC2_CODEC_ENCRYPTION_LAST`` = 159 the last), validated with
-    ``BLOSC2_CODEC_IS_ENCRYPTION``.
+    ``BLOSC2_CODEC_ENCRYPTION_LAST`` = 159 the last).
 
 On a version-4 frame the chain-active bit and the metalayer must agree: the bit set
 requires a well-formed ``b2crypto`` metalayer, and the bit clear forbids it; frames
