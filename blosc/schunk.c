@@ -121,9 +121,8 @@ int update_schunk_properties(struct blosc2_schunk* schunk) {
   schunk->compcode_meta = cparams->compcode_meta;
   schunk->compcode2 = cparams->compcode2;
   if (schunk->compcode2 != 0) {
-    // The second codec slot is reserved for the encryption codecs: one codec id per cipher
-    // suite, persisted in the reserved crypto metalayer.  Author it here so that every
-    // serialization path (frames, schunk_to_buffer, copies) carries it.
+    // The second codec slot is reserved for the encryption codecs, persisted in the
+    // reserved crypto metalayer.  Author it here so every serialization path carries it.
     if (!BLOSC2_CODEC_IS_ENCRYPTION(schunk->compcode2)) {
       BLOSC_TRACE_ERROR("compcode2 (%d) is reserved for the encryption codec ids (%d-%d).",
                         schunk->compcode2, BLOSC2_CODEC_CHACHA20_POLY1305,
@@ -1487,12 +1486,8 @@ int64_t blosc2_schunk_delete_chunk(blosc2_schunk *schunk, int64_t nchunk) {
 
 
 /* Size the destination buffer for compressing a chunk of `nbytes` with the
-   super-chunk's context.  Besides the regular bound, account for the
-   worst-case per-block expansion declared by the chain's outer codec,
-   mirroring the accounting in scratch_ebsize (a length prefix per stream,
-   plus the header and the bstarts).  Chained chunks always take the precise
-   path: they cannot fall back to a memcpy'ed chunk, so a tight bound would
-   fail the append. */
+   super-chunk's context, accounting for the worst-case per-block expansion of
+   the chain's outer codec (chained chunks cannot fall back to a memcpy'ed chunk). */
 static int32_t chunk_compress_destsize(blosc2_schunk *schunk, int32_t nbytes) {
   if (schunk->cctx->compcode2 == 0) {
     return nbytes + BLOSC2_MAX_OVERHEAD;
@@ -1501,10 +1496,8 @@ static int32_t chunk_compress_destsize(blosc2_schunk *schunk, int32_t nbytes) {
 
   int32_t blocksize = schunk->cctx->blocksize;
   if (blocksize <= 0 && schunk->cctx->tuner_id == BLOSC_STUNE) {
-    /* Resolve the automatic blocksize exactly as
-       initialize_context_compression will, so the stream count below
-       matches the real compression.  This pins the same value stune would
-       compute during the compression itself. */
+    /* Resolve the automatic blocksize as the compression itself will,
+       so the stream count below matches. */
     int32_t saved_sourcesize = schunk->cctx->sourcesize;
     schunk->cctx->sourcesize = nbytes;
     if (blosc_stune_next_blocksize(schunk->cctx) == BLOSC2_ERROR_SUCCESS) {
@@ -1513,8 +1506,7 @@ static int32_t chunk_compress_destsize(blosc2_schunk *schunk, int32_t nbytes) {
     schunk->cctx->sourcesize = saved_sourcesize;
   }
   if (blocksize <= 0) {
-    /* The layout is not predictable (e.g. a user tuner): keep the legacy
-       sizing and let the compression fail closed if the chunk does not fit. */
+    /* The layout is not predictable (e.g. a user tuner): keep the legacy sizing. */
     return nbytes + BLOSC2_MAX_OVERHEAD;
   }
 

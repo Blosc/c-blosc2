@@ -56,7 +56,7 @@ struct blosc2_context_s {
   int32_t* blockoffsets;  /* Uncompressed offsets for blocks in VL-block chunks */
   int32_t* blockcbytes;  /* Compressed byte spans for blocks in VL-block chunks */
   int32_t* bspans;         /* Outer-codec byte spans per block for chained chunks
-                              (non-vl; derived from the sorted bstarts at setup) */
+                              (derived from the sorted bstarts at setup) */
   const uint8_t** vlblock_sources;  /* Per-block sources when compressing VL-block chunks */
   uint8_t** vlblock_dests;  /* Per-block destinations when decompressing VL-block chunks */
   int32_t special_type;  /* Special type for chunk.  0 if not special. */
@@ -114,9 +114,7 @@ struct blosc2_context_s {
   blosc2_pthread_cond_t jobs_done;      /* main sleeps here until job completes */
   int compcode2;  /* Second codec in a chain (0 = no chain); runs after compcode. */
   int32_t codec2_max_expansion;  /* Worst-case bytes the outer codec of a chain may add
-                                  * to a block (0 = no chain).  Set from the registered
-                                  * blosc2_codec at context setup.  The codec in the
-                                  * primary slot must never expand. */
+                                  * to a block (0 = no chain) */
   // Add new fields here to avoid breaking the ABI.
 };
 

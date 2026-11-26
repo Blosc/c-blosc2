@@ -57,11 +57,8 @@
 // Reserved metalayer holding the chain identity (and, at the crypto milestone, the key id
 // and salt).  It is authored by the library and the public meta API refuses this name.
 #define BLOSC2_CRYPTO_METALAYER "b2crypto"
-// Its content is versioned independently of the frame format:
-//   byte 0: content version (BLOSC2_CRYPTO_METALAYER_VERSION)
-//   byte 1: outer codec id (an encryption codec id; the id selects the cipher suite)
-// The key id and salt join at the crypto milestone.  Until this branch merges, the layout can
-// still change freely (nothing persisted), so no content-version bump is needed for them.
+// Content: byte 0 = content version, byte 1 = outer codec id.  Until this branch merges, the
+// layout can still change freely (nothing persisted), so no content-version bump is needed.
 #define BLOSC2_CRYPTO_METALAYER_VERSION 1
 #define BLOSC2_CRYPTO_METALAYER_MINLEN 2
 

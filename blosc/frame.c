@@ -2962,9 +2962,7 @@ static int validate_offsets_chunk(blosc2_frame_s* frame, int32_t header_len, int
 
 
 /* Validate the chain-active bit against the frame version and the reserved crypto
- * metalayer, and populate schunk->compcode2 when a chain is present.  Runs at open,
- * before the schunk's contexts are built, so that appends keep the chain.
- * Pre-v4 frames without the bit cost nothing here; their metalayers are not scanned. */
+ * metalayer, and populate schunk->compcode2 when a chain is present. */
 static int frame_apply_chain_state(blosc2_frame_s* frame, blosc2_schunk* schunk,
                                    const blosc2_io *io) {
   if (frame->format_version < BLOSC2_VERSION_FRAME_FORMAT_FLAGS) {

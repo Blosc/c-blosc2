@@ -846,8 +846,7 @@ int read_chunk_header(const uint8_t* src, int32_t srcsize, bool extended_header,
     flags_to_filters(header->flags, header->filters);
   }
   if (header->version > BLOSC2_VERSION_FORMAT) {
-    /* Version 7 is the highest chunk format version; a higher version means
-       structural changes that this library cannot parse. */
+    /* Version 7 is the highest chunk format version this library can parse. */
     return BLOSC2_ERROR_VERSION_SUPPORT;
   }
   if (header->version >= BLOSC2_VERSION_FORMAT_STABLE &&
@@ -875,10 +874,7 @@ static inline void blosc2_calculate_blocks(blosc2_context* context) {
                      (context->nblocks + 1) : context->nblocks;
 }
 
-/* Helper for chained bspan reconstruction: sort (bstart, logical_index) pairs by
-   bstart.  The struct form keeps the comparator free of context, so setups running
-   concurrently on different chunks (sparse workers, user threads with their own
-   dctxs) cannot interfere through shared state. */
+/* Sort (bstart, index) pairs by bstart, for chained bspan reconstruction */
 typedef struct { int32_t bstart; int32_t idx; } chain_bstart_entry_t;
 static int cmp_chain_bstart(const void *a, const void *b) {
   int32_t ba = ((const chain_bstart_entry_t *)a)->bstart;
@@ -955,15 +951,9 @@ static int blosc2_initialize_context_from_header(blosc2_context* context, blosc_
   if ((header->blosc2_flags2 & BLOSC2_CHAINED) != 0 &&
       (header->blosc2_flags2 & BLOSC2_VL_BLOCKS) == 0 && !is_lazy &&
       context->nblocks > 0 && context->src != NULL) {
-    /* Calculate context->bspans: the outer-codec byte span of every block, indexed
-       by block number, which the chunk does not store.  Threaded writers emit blocks
-       in completion order, so each span comes from the sorted bstarts: a block's
-       end is the next region's start, and the last region ends at cbytes.  The walk
-       rejects any tiling that does not cover the block area exactly.  Done at
-       header-parse time (rather than in initialize_context_decompression) because
-       every decode path that reaches blosc_d goes through this function, including
-       the minimal getitem and block-decode setups; special/memcpy'ed pairings were
-       refused above, and lazy chunks carry their spans in the trailer. */
+    /* Derive context->bspans (per-block outer-codec spans, not stored in the chunk)
+       from the sorted bstarts: a block ends where the next region starts, the last
+       one at cbytes.  The walk rejects tilings that do not cover the block area exactly. */
     free(context->bspans);
     context->bspans = NULL;
     const int32_t* bstarts_p = (const int32_t*)(context->src + context->header_overhead);
@@ -1302,10 +1292,8 @@ static bool get_run(const uint8_t* ip, const uint8_t* ip_bound) {
 }
 
 
-/* Shuffle & compress a single block */
 /* Worst-case size of the per-thread scratch for one block: the block's inner
-   content (block data plus a length prefix per stream) plus the outer codec's
-   declared expansion when a chain is active.  The inner codec must never expand. */
+   content plus the outer codec's declared expansion when a chain is active. */
 static int32_t scratch_ebsize(blosc2_context* context, int32_t blocksize) {
   int32_t typesize = context != NULL ? context->typesize : 0;
   int32_t chain_expansion = context != NULL ? context->codec2_max_expansion : 0;
@@ -1313,11 +1301,8 @@ static int32_t scratch_ebsize(blosc2_context* context, int32_t blocksize) {
 }
 
 
-/* Feed the complete inner bytes of one block through the outer codec (the second codec
-   of a chain).  Returns the outer cbytes, the codec's (negative) error,
-   BLOSC2_ERROR_CODEC_PARAM when the outer codec lacks the extended encoder2 callback
-   (the chain dispatch never falls back to the legacy one), or
-   BLOSC2_ERROR_CODEC_SUPPORT when the outer codec is not registered. */
+/* Feed the complete inner bytes of one block through the outer codec of a chain.
+   Returns the outer cbytes or a negative error; never falls back to the legacy callback. */
 static int32_t blosc2_chain_encode(blosc2_context* context, const uint8_t* input, int32_t input_len,
                                    uint8_t* output, int32_t output_len, int32_t nblock) {
   for (int i = 0; i < g_ncodecs; ++i) {
@@ -1343,7 +1328,7 @@ static int32_t blosc2_chain_encode(blosc2_context* context, const uint8_t* input
       params.input_len = input_len;
       params.output = output;
       params.output_len = output_len;
-      params.meta = 0;  // the chain carries no per-call meta; outer params (e.g. keys) arrive with the decryption parameters
+      params.meta = 0;  // the chain carries no per-call meta
       params.cparams = &cparams;
       params.dparams = NULL;
       params.chunk = context->src;
@@ -1359,10 +1344,7 @@ static int32_t blosc2_chain_encode(blosc2_context* context, const uint8_t* input
 
 
 /* Decode one block's span (the outer codec's output) back into the block's inner
-   bytes, mirroring blosc2_chain_encode.  Returns the inner byte count, the codec's
-   (negative) error, BLOSC2_ERROR_CODEC_PARAM when the outer codec lacks the extended
-   decoder2 callback (the chain dispatch never falls back to the legacy one), or
-   BLOSC2_ERROR_CODEC_SUPPORT when the outer codec is not registered. */
+   bytes, mirroring blosc2_chain_encode. */
 static int32_t blosc2_chain_decode(blosc2_context* context, const uint8_t* input, int32_t input_len,
                                    uint8_t* output, int32_t output_len, int32_t nblock) {
   for (int i = 0; i < g_ncodecs; ++i) {
@@ -1403,6 +1385,7 @@ static int32_t blosc2_chain_decode(blosc2_context* context, const uint8_t* input
 }
 
 
+/* Shuffle & compress a single block */
 static int blosc_c(struct thread_context* thread_context, int32_t bsize,
                    int32_t leftoverblock, int32_t nblock, int32_t ntbytes, int32_t destsize,
                    const uint8_t* src, const int32_t offset, uint8_t* dest,
@@ -1978,10 +1961,8 @@ static int blosc_d(
     return bsize;
   }
 
-  /* Agreement rule for chained chunks: the chunk's chained bit and the effective
-     outer-codec identity must match (fail closed both ways).  The super-chunk's
-     persisted claim wins when attached; otherwise the caller-supplied
-     dparams.compcode2 applies. */
+  /* The chunk's chained bit and the effective outer-codec identity must agree
+     (fail closed both ways); an attached super-chunk's claim wins over dparams. */
   int32_t compcode2_eff = (context->schunk != NULL && context->schunk->compcode2 != 0) ?
                           context->schunk->compcode2 : context->compcode2;
   bool chained_chunk = (context->blosc2_flags2 & BLOSC2_CHAINED) != 0;
@@ -2208,9 +2189,8 @@ static int blosc_d(
   }
 
   if (chained_chunk) {
-    /* Rebind src/srcsize to the block's inner bytes: the block span (the outer
-       codec's output) is decoded into tmp2, and the stream loop below runs over
-       those inner bytes unchanged. */
+    /* Decode the block span (the outer codec's output) into tmp2 and rebind
+       src/srcsize to the inner bytes for the stream loop below. */
     int32_t bspan;
     if (vlblocks || is_lazy) {
       bspan = srcsize;
@@ -5091,10 +5071,8 @@ static void t_blosc_do_job(void *ctxt)
   srcsize = context->srcsize;
   dest = context->dest;
 
-  /* Resize the temporaries if needed: a larger block or a codec with a
-     larger per-stream expansion than whatever sized the current buffers
-     (thread contexts move between jobs and codecs through the shared pool,
-     so blocksize alone is not a sufficient key). */
+  /* Resize the temporaries if needed: thread contexts move between jobs and
+     codecs through the shared pool, so blocksize alone is not a sufficient key. */
   if ((size_t)4 * ebsize > thcontext->tmp_nbytes) {
     my_free(thcontext->tmp);
     thcontext->tmp_nbytes = (size_t)4 * ebsize;
@@ -5239,10 +5217,8 @@ static int ensure_thread_context_capacity(struct thread_context* thread_context,
   int32_t blocksize = context->blocksize;
   int32_t ebsize = scratch_ebsize(context, blocksize);
 
-  /* The scratch must fit both a larger block and a codec with a larger
-     per-stream expansion than whatever sized the current buffers (thread
-     contexts move between jobs and codecs through the shared pool, so
-     blocksize alone is not a sufficient key). */
+  /* The scratch must fit the current job: thread contexts move between jobs and
+     codecs through the shared pool, so blocksize alone is not a sufficient key. */
   if ((size_t)4 * ebsize <= thread_context->tmp_nbytes) {
     return 0;
   }
@@ -6541,9 +6517,8 @@ blosc2_context* blosc2_create_cctx(blosc2_cparams cparams) {
   }
   context->compcode_meta = cparams.compcode_meta;
   context->compcode2 = cparams.compcode2;
-  /* The inner codec's expansion is not consulted here: the refusal lives in
-     initialize_context_compression so that every write path reports it the
-     same way.  (Expansion-declaring codecs are honored only as compcode2.) */
+  /* Expansion-declaring codecs are refused as inner codec at context creation
+     (see initialize_context_compression), so only compcode2 is consulted here. */
   context->codec2_max_expansion = find_codec_max_expansion(context->compcode2);
 
   context->blocksize = cparams.blocksize;
@@ -7105,10 +7080,7 @@ int blosc2_register_filter(blosc2_filter *filter) {
 
 /* Register codecs */
 
-/* Sanity bound for the per-block expansion that a codec may declare.  Generous
-   enough for any real wrapper codec (e.g. a 16-byte AEAD tag per block), low
-   enough to catch garbage values coming from plugins that were not recompiled
-   (and hence not zero-initialized) after the max_expansion field was added. */
+/* Sanity bound for the per-block expansion that a codec may declare. */
 #define BLOSC2_MAX_CODEC_EXPANSION (16 * 1024)
 
 int register_codec_private(blosc2_codec *codec) {
@@ -7122,10 +7094,8 @@ int register_codec_private(blosc2_codec *codec) {
       return BLOSC2_ERROR_FAILURE;
     }
     if (BLOSC2_CODEC_IS_ENCRYPTION(codec->compcode)) {
-      // The 128-159 block is reserved for the core encryption codecs; only the core
-      // library allocates ids inside it (see the comment at BLOSC2_CODEC_ENCRYPTION_LAST).
-      // Nothing may register there through the generic paths; when the crypto milestone
-      // lands, it adds its own dedicated registration path.
+      // The 128-159 block is reserved for the core encryption codecs; nothing may
+      // register there through the generic paths.
       BLOSC_TRACE_ERROR("The codec id %d is reserved for the core encryption codecs (%d-%d)",
                         codec->compcode, BLOSC2_CODEC_CHACHA20_POLY1305,
                         BLOSC2_CODEC_ENCRYPTION_LAST);

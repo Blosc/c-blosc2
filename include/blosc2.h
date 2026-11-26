@@ -337,10 +337,8 @@ enum {
   BLOSC_ZSTD = 5,
 #endif // BLOSC_H
   BLOSC2_CODEC_CHACHA20_POLY1305 = 128,
-  //!< Encryption codec: ChaCha20-Poly1305 AEAD (RFC 8439), registered by the core library and
-  //!< chained as the outer codec.  First id of the reserved block for encryption codecs; the
-  //!< block (up to #BLOSC2_CODEC_ENCRYPTION_LAST) is checked with #BLOSC2_CODEC_IS_ENCRYPTION.
-  //!< Its identity persists in the reserved "b2crypto" metalayer, not in the frame's codec slot.
+  //!< Encryption codec: ChaCha20-Poly1305 AEAD (RFC 8439), chained as the outer codec.
+  //!< First id of the reserved block for encryption codecs (see #BLOSC2_CODEC_IS_ENCRYPTION).
   BLOSC_LAST_CODEC = 6,
   //!< Determine the last codec defined by Blosc.
   BLOSC_LAST_REGISTERED_CODEC = BLOSC2_GLOBAL_REGISTERED_CODECS_START + BLOSC2_GLOBAL_REGISTERED_CODECS - 1,
@@ -348,11 +346,9 @@ enum {
 };
 
 // Encryption (AEAD) codecs occupy the reserved global-registered id block
-// BLOSC2_CODEC_CHACHA20_POLY1305 .. BLOSC2_CODEC_ENCRYPTION_LAST (128 - 159): the ids of the
-// global range with the high bit set.  Each cipher suite is its own codec id, following the
-// one-id-per-algorithm convention of the regular codecs; only the core library allocates ids
-// inside the block, taking the next free one from 128 upward.  Third-party encryption codecs
-// register in the public range (>= BLOSC2_USER_REGISTERED_CODECS_START).
+// BLOSC2_CODEC_CHACHA20_POLY1305 .. BLOSC2_CODEC_ENCRYPTION_LAST (128 - 159), one id per
+// cipher suite; only the core library allocates ids inside it.  Third-party encryption
+// codecs register in the public range (>= BLOSC2_USER_REGISTERED_CODECS_START).
 #define BLOSC2_CODEC_ENCRYPTION_LAST 159
 #define BLOSC2_CODEC_IS_ENCRYPTION(compcode) \
   ((compcode) >= BLOSC2_CODEC_CHACHA20_POLY1305 && (compcode) <= BLOSC2_CODEC_ENCRYPTION_LAST)
@@ -511,11 +507,7 @@ enum {
   BLOSC2_ERROR_MAX_BUFSIZE_EXCEEDED = -35,  //!< Max buffer size exceeded
   BLOSC2_ERROR_TUNER = -36,           //!< Tuner failure
   BLOSC2_ERROR_LOCK = -37,            //!< Frame lock failure
-  BLOSC2_ERROR_CODEC_EXPANSION = -38, //!< Codec expansion contract violated: a codec
-                                      //!< that declares an expansion (e.g. encryption) was
-                                      //!< asked to produce or process a chunk using an
-                                      //!< encoding that bypasses the codec (run-length or
-                                      //!< raw-copy streams, special values, memcpy'ed chunks)
+  BLOSC2_ERROR_CODEC_EXPANSION = -38, //!< An encoding bypassed a codec that declares an expansion
 };
 
 
@@ -1203,15 +1195,10 @@ typedef struct {
   uint8_t compcode_meta;
   //!< The metadata for the compressor codec.
   uint8_t compcode2;
-  //!< The second codec in a chain (0 = no chain).  When set, the outer codec runs on
-  //!< the output of the inner one (@ref compcode) after the filter pipeline.  At the
-  //!< schunk/frame serialization layer only encryption codec ids are accepted
-  //!< (#BLOSC2_CODEC_IS_ENCRYPTION), and the identity persists in the reserved
-  //!< "b2crypto" metalayer.  The outer codec must implement the extended callbacks
-  //!< (@ref blosc2_codec_encoder2_cb and @ref blosc2_codec_decoder2_cb): the chained
-  //!< dispatch refuses the legacy fallback with @ref BLOSC2_ERROR_CODEC_PARAM, because
-  //!< the outer slot is encryption-only and encryption needs the stream coordinates
-  //!< (nchunk, nblock, nstream) those callbacks carry.
+  //!< The second codec in a chain (0 = no chain).  When set, the outer codec runs on the
+  //!< output of the inner one (@ref compcode).  Only encryption codec ids are accepted
+  //!< (#BLOSC2_CODEC_IS_ENCRYPTION), and the outer codec must implement the extended
+  //!< callbacks (@ref blosc2_codec_encoder2_cb and @ref blosc2_codec_decoder2_cb).
   uint8_t clevel;
   //!< The compression level (5).
   int use_dict;
@@ -1278,13 +1265,11 @@ typedef struct {
   int32_t typesize;
   //!< The type size (8).
   uint8_t compcode2;
-  //!< The outer codec of a chain (0 = not provided).  Decoding a chunk that carries
-  //!< the chained flag (@ref BLOSC2_CHAINED in `blosc2_flags2`) needs the
-  //!< identity of the outer codec, exactly as it will need the key material: the
-  //!< super-chunk's persisted claim wins when one is attached, and this field is
-  //!< the fallback for raw contexts.  A chained chunk without a resolvable
-  //!< compcode2 fails closed (BLOSC2_ERROR_CODEC_PARAM), and so does an identity
-  //!< supplied for a chunk that is not chained.
+  //!< The outer codec of a chain (0 = not provided).  Needed to decode chunks that carry
+  //!< the chained flag (@ref BLOSC2_CHAINED in `blosc2_flags2`) when no super-chunk supplies
+  //!< it (an attached super-chunk's claim wins).  A chained chunk without a resolvable
+  //!< compcode2 fails with BLOSC2_ERROR_CODEC_PARAM, and so does an identity supplied for
+  //!< a chunk that is not chained.
 } blosc2_dparams;
 
 /**
@@ -2751,13 +2736,8 @@ typedef int (* blosc2_codec_decoder_cb) (const uint8_t *input, int32_t input_len
  * @brief The parameters passed to the extended codec callbacks
  * (@ref blosc2_codec_encoder2_cb and @ref blosc2_codec_decoder2_cb).
  *
- * Carries everything the legacy callbacks receive, plus the coordinates of
- * the stream being processed: (@ref nchunk, @ref nblock, @ref nstream).
- * Codecs that need a per-message nonce or position binding (e.g. encryption)
- * can derive it deterministically from these.  Coordinates are always
- * chunk-relative: partial reads, masked-out blocks and leftover blocks do not
- * renumber them.  Note that this is not the same as the `codec_params` field
- * of @ref blosc2_cparams, which is an opaque user-defined bag.
+ * Carries everything the legacy callbacks receive, plus the chunk-relative
+ * coordinates of the stream being processed (@ref nchunk, @ref nblock, @ref nstream).
  */
 typedef struct {
   const uint8_t *input;
@@ -2775,13 +2755,12 @@ typedef struct {
   blosc2_dparams *dparams;
   //!< The decompression params (decode only; NULL on encode).
   const void *chunk;
-  //!< The context source buffer: the raw input data during compression, but
-  //!< the compressed chunk during decompression.  Same field, two meanings.
+  //!< The context source buffer: the raw input data during compression,
+  //!< the compressed chunk during decompression.
   int64_t nchunk;
   //!< The index of the chunk inside its schunk, or -1 when the operation is
-  //!< not attached to a schunk.  Codecs that cannot operate without
-  //!< coordinates (e.g. deriving a nonce for encryption) should refuse when
-  //!< this is -1, e.g. with BLOSC2_ERROR_CODEC_PARAM.
+  //!< not attached to a schunk (codecs that need coordinates should refuse
+  //!< with BLOSC2_ERROR_CODEC_PARAM).
   int32_t nblock;
   //!< The index of the block inside the chunk.
   int32_t nstream;
@@ -2806,31 +2785,14 @@ typedef struct {
   //!< The codec decoder that is used during decompression.
   int32_t max_expansion;
   //!< Maximum number of bytes the encoder may add to the uncompressed size of a
-  //!< block (0, the default, means the codec never expands its input).  Codecs
-  //!< whose output can be larger than their input (e.g. encryption) must set this
-  //!< so that Blosc reserves enough output room for them.
-  //!<
-  //!< The declaration is honored only for the outer codec of a chain (the second
-  //!< codec, set via @ref blosc2_cparams.compcode2), which wraps a whole block, so
-  //!< its declared amount is reserved once per block.  The codec in the primary
-  //!< slot must be a compressor and must never expand its input: creating a
-  //!< compression context with an expansion-declaring codec in the primary slot,
-  //!< or decoding a chunk that names one there, fails with @ref
-  //!< BLOSC2_ERROR_CODEC_PARAM.  A chained chunk must carry every byte through
-  //!< the outer codec, so chunks that pair the chained flag with an encoding that
-  //!< materializes data without it (special values, a memcpy'ed payload) are
-  //!< refused with @ref BLOSC2_ERROR_CODEC_EXPANSION.
+  //!< block (0, the default, means the codec never expands its input).  Honored only
+  //!< for the outer codec of a chain (@ref blosc2_cparams.compcode2); the codec in
+  //!< the primary slot must never expand its input.
   blosc2_codec_encoder2_cb encoder2;
-  //!< The extended encoder, receiving @ref blosc2_codec_params with the
-  //!< stream coordinates.  When non-NULL, it takes precedence over
-  //!< @ref encoder.  Codecs may also define neither callback pair; their
-  //!< callbacks are resolved lazily on first use (dynamically loaded plugins).
-  //!< Codecs used as the outer codec of a chain (see @ref blosc2_cparams.compcode2)
-  //!< must implement this pair: the chained dispatch never falls back to the legacy
-  //!< callbacks, so a legacy-only outer codec fails with @ref BLOSC2_ERROR_CODEC_PARAM.
-  //!< This field was added after @ref max_expansion, so out-of-tree plugins
-  //!< need to be recompiled against this header (and zero-initialize the
-  //!< struct, e.g. with @ref BLOSC2_CODEC_DEFAULTS) to register cleanly.
+  //!< The extended encoder, receiving @ref blosc2_codec_params with the stream
+  //!< coordinates; when non-NULL, it takes precedence over @ref encoder.  Required
+  //!< for the outer codec of a chain (the chained dispatch never falls back to the
+  //!< legacy callbacks).
   blosc2_codec_decoder2_cb decoder2;
   //!< The extended decoder; see @ref encoder2.
   // int (*free)(void* codec_params);
@@ -2840,12 +2802,8 @@ typedef struct {
 /**
  * @brief Default struct for codec registration, meant for user initialization.
  *
- * Zero-initializes every field: codecs that set no callbacks at registration
- * (e.g. dynamically loaded plugins resolving them lazily on first use)
- * register cleanly, and fields added in later releases get zero (NULL)
- * semantics by default.  The struct has grown across releases, so always
- * initialize through this (or otherwise zero the whole struct) and set the
- * fields you need afterwards.
+ * Zero-initializes every field, so fields added in later releases get zero (NULL)
+ * semantics by default.
  */
 static const blosc2_codec BLOSC2_CODEC_DEFAULTS = {0, NULL, 0, 0, NULL, NULL, 0, NULL, NULL};
 
