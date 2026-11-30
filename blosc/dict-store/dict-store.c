@@ -446,6 +446,182 @@ static int s_b2d_fill_pairs(dict_store *ds) {
     return s_b2d_fill_pairs_recursive(ds, (const char*)ds->urlpath);
 }
 
+typedef struct {
+    dict_store* ds;
+    bool embed_found;
+} b2z_load_ctx;
+
+static int s_b2z_rdonly_entry(zip_archive* za, void* ctx, zip_entry* entry) {
+    (void)za;
+    b2z_load_ctx* c = ctx;
+    dict_store* ds = c->ds;
+
+    if (!c->embed_found && strcmp((const char*)entry->filename, (const char*)b2e_name) == 0) {
+        c->embed_found = true;
+        blosc2_embed_store* estore = NULL;
+        int rc = blosc2_embed_store_open_offset(&estore, ds->urlpath, BLOSC2_STORE_OPEN_MODE_RDONLY, entry->offset);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("The EmbedStore was detected, but it couldn't be opened by blosc2_embed_store_open_offset");
+            free(entry->filename);
+            return rc;
+        }
+        ds->estore = estore;
+        free(entry->filename);
+        return BLOSC2_ERROR_SUCCESS;
+    }
+
+    int rc = string_remove_extension_inplace(entry->filename);
+    if (rc != 0) {
+        BLOSC_TRACE_ERROR("Could not allocate memory to remove extension");
+        free(entry->filename);
+        return rc;
+    }
+
+    b2_ds_value val = {0};
+    val.f_zip.offset = entry->offset;
+    val.f_zip.length = entry->length;
+    bool needs_free = false;
+    rc = hash_map_put(&ds->map, entry->filename, &val, &needs_free);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not put element in hash_map");
+        free(entry->filename);
+        return rc;
+    }
+    if (needs_free) {
+        free(entry->filename);
+    }
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+static int s_b2z_rdwr_entry(zip_archive* za, void* ctx, zip_entry* entry) {
+    b2z_load_ctx* c = ctx;
+    dict_store* ds = c->ds;
+
+    char* full_path = NULL;
+    int rc = fs_path_join((const char*)ds->tmpdir, (const char*)entry->filename, &full_path);
+    if (rc != 0) {
+        BLOSC_TRACE_ERROR("Could not build path for %s", (const char*)entry->filename);
+        free(entry->filename);
+        return rc;
+    }
+
+    if (strcmp((const char*)entry->filename, (const char*)b2e_name) == 0) {
+        rc = fs_create_dir_recursive((const char*)full_path);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not create directory recursively");
+            free(full_path);
+            free(entry->filename);
+            return rc;
+        }
+        if (!ziputils_reader_extract_to_file(za, (const uint8_t*)full_path, entry->index)) {
+            BLOSC_TRACE_ERROR("Could not extract the EmbedStore from the archive");
+            free(full_path);
+            free(entry->filename);
+            return BLOSC2_ERROR_FAILURE;
+        }
+        blosc2_embed_store* estore = NULL;
+        rc = blosc2_embed_store_open(&estore, (const uint8_t*)full_path, BLOSC2_STORE_OPEN_MODE_RDWR);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not open the EmbedStore at %s", (const char*)full_path);
+            free(full_path);
+            free(entry->filename);
+            return rc;
+        }
+        ds->estore = estore;
+        free(full_path);
+        free(entry->filename);
+        return BLOSC2_ERROR_SUCCESS;
+    }
+
+    uint8_t* key = NULL;
+    rc = string_remove_extension(entry->filename, &key);
+    if (rc != 0) {
+        BLOSC_TRACE_ERROR("Could not remove extension");
+        free(full_path);
+        free(entry->filename);
+        return rc;
+    }
+
+    rc = fs_create_dir_recursive((const char*)full_path);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not create directory recurisvely");
+        free(key);
+        free(full_path);
+        free(entry->filename);
+        return rc;
+    }
+    if (!ziputils_reader_extract_to_file(za, (const uint8_t*)full_path, entry->index)) {
+        BLOSC_TRACE_ERROR("Could not extract file in archive to file in filesystem");
+        free(key);
+        free(full_path);
+        free(entry->filename);
+        return BLOSC2_ERROR_FAILURE;
+    }
+    free(full_path);
+
+    b2_ds_value val = {0};
+    val.f_dir.localpath = entry->filename;
+    val.f_dir.localpath_length = entry->filename_length;
+    bool needs_free = false;
+    rc = hash_map_put(&ds->map, key, &val, &needs_free);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Coudl not set element in hash_map");
+        free(key);
+        free(entry->filename);
+        return rc;
+    }
+    if (needs_free) {
+        free(key);
+    }
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+static int s_b2z_heap_entry(zip_archive* za, void* ctx, zip_entry* entry) {
+    (void)za;
+    b2z_load_ctx* c = ctx;
+    dict_store* ds = c->ds;
+
+    if (!c->embed_found && strcmp((const char*)entry->filename, (const char*)b2e_name) == 0) {
+        c->embed_found = true;
+        free(entry->filename);
+        blosc2_schunk* es_schunk = blosc2_schunk_from_buffer(&ds->urlpath[entry->offset], (int64_t)entry->length, true);
+        if (es_schunk == NULL) {
+            BLOSC_TRACE_ERROR("Could not open the EmbedStore frame");
+            return BLOSC2_ERROR_FAILURE;
+        }
+        blosc2_embed_store* estore = NULL;
+        int rc = blosc2_embed_store_from_schunk(&estore, es_schunk, false);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not create the EmbedStore from its frame");
+            blosc2_schunk_free(es_schunk);
+            return rc;
+        }
+        estore->mode = BLOSC2_STORE_OPEN_MODE_RDONLY;
+        ds->estore = estore;
+        return BLOSC2_ERROR_SUCCESS;
+    }
+
+    int rc = string_remove_extension_inplace(entry->filename);
+    if (rc != 0) {
+        BLOSC_TRACE_ERROR("Could not remove extension to %s", (const char*)entry->filename);
+        free(entry->filename);
+        return rc;
+    }
+
+    b2_ds_value val = {0};
+    val.f_zip.offset = entry->offset;
+    val.f_zip.length = entry->length;
+    bool needs_free = false;
+    rc = hash_map_put(&ds->map, entry->filename, &val, &needs_free);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not put item in hash_map");
+        free(entry->filename);
+        return rc;
+    }
+    if (needs_free) free(entry->filename);
+    return BLOSC2_ERROR_SUCCESS;
+}
+
 // (note) If the nomenclature of the function is confuse, here there is an explanation
 // s means static; open refers to the blosc2_dict_store function that it supports; read refers to the open mode and
 // b2z refers to the storage type
@@ -454,12 +630,7 @@ static int s_open_rdonly_b2z(dict_store **ds, const uint8_t* urlpath) {
     assert(urlpath != NULL);
     // urlpath must be a valid storage point to a b2z file
 
-    zip_archive *za = NULL;
-    zip_archive_iter *iter = NULL;
-    dict_store *pds = NULL;
-    int error_code = BLOSC2_ERROR_SUCCESS;
-
-    za = ziputils_archive_new();
+    zip_archive *za = ziputils_archive_new();
     if (za == NULL) {
         BLOSC_TRACE_ERROR("Could not allocate memory for zip_archive struct");
         return BLOSC2_ERROR_MEMORY_ALLOC;
@@ -470,78 +641,20 @@ static int s_open_rdonly_b2z(dict_store **ds, const uint8_t* urlpath) {
         return BLOSC2_ERROR_FILE_OPEN;
     }
 
-    iter = ziputils_reader_init_iter(za);
-    if (iter == NULL) {
-        BLOSC_TRACE_ERROR("Could not allocate space for the zip_archive_iter structure");
-        ziputils_archive_free(za);
-        return BLOSC2_ERROR_MEMORY_ALLOC;
-    }
-
-    error_code = s_dict_store_alloc_urlpath(&pds, urlpath, BLOSC2_DS_B2Z, BLOSC2_STORE_OPEN_MODE_RDONLY, NULL);
-    if (error_code != 0) {
-        BLOSC_TRACE_ERROR("Could not allocate blosc2_dict_store");
-        return error_code;
-    }
-
-    bool embed_found = false;
-    while (ziputils_reader_iter_next(iter)) {
-        uint8_t *filename = NULL;
-        size_t filename_size = 0;
-        b2_ds_value val = {0};
-
-        // NOTE: Filename in malloc-ed
-        error_code = ziputils_reader_iter_get_filename(iter, &filename, &filename_size);
-        if (error_code != 0) {
-            BLOSC_TRACE_ERROR("Could not obtain filename from b2z");
-            break;
+    dict_store *pds = NULL;
+    int error_code = s_dict_store_alloc_urlpath(&pds, urlpath, BLOSC2_DS_B2Z, BLOSC2_STORE_OPEN_MODE_RDONLY, NULL);
+    if (error_code == 0) {
+        b2z_load_ctx ctx = { .ds = pds, .embed_found = false };
+        error_code = ziputils_reader_foreach(za, &ctx, s_b2z_rdonly_entry);
+        if (error_code == 0) {
+            *ds = pds;
+        } else {
+            blosc2_dict_store_free(pds);
         }
-
-        val.f_zip.offset = (int64_t)ziputils_reader_iter_get_offset(iter);
-        val.f_zip.length = ziputils_reader_iter_get_length(iter);
-
-        // Detect the EmbedStore
-        if (!embed_found && strcmp((const char*)filename, (const char*)b2e_name) == 0) {
-            embed_found = true;
-            // Now, open EmbedStore
-            blosc2_embed_store* estore = NULL;
-            error_code = blosc2_embed_store_open_offset(&estore, urlpath, BLOSC2_STORE_OPEN_MODE_RDONLY, val.f_zip.offset);
-            if (error_code < 0) {
-                BLOSC_TRACE_ERROR("The EmbedStore was detected, but it couldn't be opened by blosc2_embed_store_open_offset");
-                free(filename);
-                break;
-            }
-            pds->estore = estore;
-            free(filename);
-            continue;
-        }
-
-        // Filename comes with extension, we need an extensionless version
-        error_code = string_remove_extension_inplace(filename);
-        if (error_code != 0) {
-            BLOSC_TRACE_ERROR("Could not allocate memory to remove extension");
-            free(filename);
-            break;
-        }
-
-        bool needs_free = false;
-        error_code = hash_map_put(&pds->map, filename, &val, &needs_free);
-        if (error_code < 0) {
-            BLOSC_TRACE_ERROR("Could not put element in hash_map");
-            free(filename);
-            break;
-        }
-        if (needs_free) {
-            free(filename);
-        }
-    }
-
-    if (error_code != 0) {
-        blosc2_dict_store_free(pds);
     } else {
-        *ds = pds;
+        BLOSC_TRACE_ERROR("Could not allocate blosc2_dict_store");
     }
 
-    ziputils_reader_iter_free(iter);
     ziputils_reader_end(za);
     ziputils_archive_free(za);
     return error_code;
@@ -632,13 +745,9 @@ static int s_open_rdwr_b2z(dict_store **ds, const uint8_t* urlpath) {
     dict_store *pds = NULL;
     bool remove_tmpdir = true;
     uint8_t* tmpdir = NULL;
-    size_t tmpdir_length = 0;
     zip_archive *za = NULL;
-    zip_archive_iter *iter = NULL;
-    char* full_path = NULL;
 
-    int error_code = BLOSC2_ERROR_SUCCESS;
-    error_code = s_dict_store_alloc_urlpath(&pds, urlpath, BLOSC2_DS_B2Z, BLOSC2_STORE_OPEN_MODE_RDWR, s_b2_ds_value_free_dir);
+    int error_code = s_dict_store_alloc_urlpath(&pds, urlpath, BLOSC2_DS_B2Z, BLOSC2_STORE_OPEN_MODE_RDWR, s_b2_ds_value_free_dir);
     if (error_code != 0) {
         BLOSC_TRACE_ERROR("Could not allocate blosc2_dict_store");
         return error_code;
@@ -650,11 +759,13 @@ static int s_open_rdwr_b2z(dict_store **ds, const uint8_t* urlpath) {
         blosc2_dict_store_free(pds);
         return error_code;
     }
-    tmpdir_length = strlen((const char*)tmpdir);
+    pds->tmpdir = tmpdir;
+    pds->tmpdir_length = strlen((const char*)tmpdir);
 
     za = ziputils_archive_new();
     if (za == NULL) {
         BLOSC_TRACE_ERROR("Could not allocate new zip_archive");
+        fs_remove_dir_recursive((const char*)tmpdir);
         blosc2_dict_store_free(pds);
         return BLOSC2_ERROR_MEMORY_ALLOC;
     }
@@ -663,109 +774,23 @@ static int s_open_rdwr_b2z(dict_store **ds, const uint8_t* urlpath) {
         error_code = BLOSC2_ERROR_FILE_OPEN;
         goto cleanup;
     }
-    iter = ziputils_reader_init_iter(za);
-    if (iter == NULL) {
-        BLOSC_TRACE_ERROR("Could not allocate space for zip_archive_iter");
-        error_code = BLOSC2_ERROR_MEMORY_ALLOC;
-        goto cleanup;
+
+    b2z_load_ctx ctx = { .ds = pds, .embed_found = false };
+    error_code = ziputils_reader_foreach(za, &ctx, s_b2z_rdwr_entry);
+    if (error_code == 0) {
+        free_pds = false;
+        remove_tmpdir = false;
+        *ds = pds;
     }
 
-    while (ziputils_reader_iter_next(iter)) {
-        b2_ds_value val = {0};
-        uint8_t* key = NULL;
-
-        error_code = ziputils_reader_iter_get_filename(iter, &val.f_dir.localpath, &val.f_dir.localpath_length);
-        if (error_code != 0) {
-            BLOSC_TRACE_ERROR("Could not obtain filename from archive");
-            if (val.f_dir.localpath != NULL) free((void*)val.f_dir.localpath);
-            goto cleanup;
-        }
-        error_code = fs_path_join((const char*)tmpdir, (const char*)val.f_dir.localpath, &full_path);
-        if (error_code != 0) {
-            BLOSC_TRACE_ERROR("Could not build path for %s", (const char*)val.f_dir.localpath);
-            free((void*)val.f_dir.localpath);
-            goto cleanup;
-        }
-
-        // The inner EmbedStore is not a regular entry: extract it and open it so
-        // it is not exposed as a bogus key (as s_open_rdonly_b2z already does).
-        if (strcmp((const char*)val.f_dir.localpath, (const char*)b2e_name) == 0) {
-            error_code = fs_create_dir_recursive((const char*)full_path);
-            if (error_code < 0) {
-                BLOSC_TRACE_ERROR("Could not create directory recursively");
-                free((void*)val.f_dir.localpath);
-                goto cleanup;
-            }
-            size_t estore_index = ziputils_reader_iter_get_file_index(iter);
-            if (!ziputils_reader_extract_to_file(za, (const uint8_t*)full_path, estore_index)) {
-                BLOSC_TRACE_ERROR("Could not extract the EmbedStore from the archive");
-                free((void*)val.f_dir.localpath);
-                goto cleanup;
-            }
-            blosc2_embed_store* estore = NULL;
-            error_code = blosc2_embed_store_open(&estore, (const uint8_t*)full_path, BLOSC2_STORE_OPEN_MODE_RDWR);
-            if (error_code < 0) {
-                BLOSC_TRACE_ERROR("Could not open the EmbedStore at %s", (const char*)full_path);
-                free((void*)val.f_dir.localpath);
-                goto cleanup;
-            }
-            pds->estore = estore;
-            free((void*)val.f_dir.localpath);
-            free(full_path);
-            full_path = NULL;
-            continue;
-        }
-
-        error_code = string_remove_extension(val.f_dir.localpath, (uint8_t**)&key);
-        if (error_code != 0) {
-            BLOSC_TRACE_ERROR("Could not remove extension");
-            free((void*)val.f_dir.localpath);
-            error_code = BLOSC2_ERROR_MEMORY_ALLOC;
-            goto cleanup;
-        }
-
-        size_t file_index = ziputils_reader_iter_get_file_index(iter);
-        error_code = fs_create_dir_recursive((const char*)full_path);
-        if (error_code < 0) {
-            BLOSC_TRACE_ERROR("Could not create directory recurisvely");
-            free(val.f_dir.localpath);
-            goto cleanup;
-        }
-        if (!ziputils_reader_extract_to_file(za, (const uint8_t*)full_path, file_index)) {
-            BLOSC_TRACE_ERROR("Could not extract file in archive to file in filesystem");
-            free((void*)key);
-            free((void*)val.f_dir.localpath);
-            goto cleanup;
-        }
-
-        bool needs_free = false;
-        error_code = hash_map_put(&pds->map, key, &val, &needs_free);
-        if (needs_free) {
-            free((void*)key);
-        }
-        if (error_code < 0) {
-            BLOSC_TRACE_ERROR("Coudl not set element in hash_map");
-            goto cleanup;
-        }
-        free(full_path);
-        full_path = NULL;
-    }
-    pds->tmpdir = tmpdir;
-    pds->tmpdir_length = tmpdir_length;
-
-    free_pds = false;
-    remove_tmpdir = false;
-    *ds = pds;
 cleanup:
+    if (remove_tmpdir) {
+        fs_remove_dir_recursive((const char*)tmpdir);
+    }
     if (free_pds) {
         *ds = NULL;
         blosc2_dict_store_free(pds);
     }
-    if (full_path != NULL) free(full_path);
-    if (remove_tmpdir) {
-        fs_remove_dir_recursive((const char*)tmpdir);
-    }
-    if (iter != NULL) ziputils_reader_iter_free(iter);
     ziputils_reader_end(za);
     ziputils_archive_free(za);
     return error_code;
@@ -1686,13 +1711,6 @@ int blosc2_dict_store_from_buffer(blosc2_dict_store** dstore, void* buffer, size
         ziputils_archive_free(za);
         return BLOSC2_ERROR_FAILURE;
     }
-    // Iterate though zip_archive
-    zip_archive_iter *iter = ziputils_reader_init_iter(za);
-    if (iter == NULL) {
-        BLOSC_TRACE_ERROR("Could not allocate space for zip_archive_iter");
-        ziputils_archive_free(za);
-        return BLOSC2_ERROR_MEMORY_ALLOC;
-    }
 
     dict_store *ds = NULL;
     int error_code = s_dict_store_alloc(&ds, NULL);
@@ -1703,67 +1721,16 @@ int blosc2_dict_store_from_buffer(blosc2_dict_store** dstore, void* buffer, size
     }
     ds->storage_type = BLOSC2_DS_MEMORY_CONTIGUOUS;
     ds->mode = BLOSC2_STORE_OPEN_MODE_RDONLY;
+    ds->urlpath = buffer;
 
-    while (ziputils_reader_iter_next(iter)) {
-        uint8_t* filename = NULL; // Filename is malloc-ed
-        size_t filename_length = 0;
-        b2_ds_value val = {0};
-
-        error_code = ziputils_reader_iter_get_filename(iter, &filename, &filename_length);
-        if (error_code != 0) {
-            BLOSC_TRACE_ERROR("Could not allocate space for zip filename");
-            goto cleanup;
-        }
-
-        // The inner EmbedStore is stored as its own entry: rebuild it instead of
-        // treating it as a regular key.
-        if (strcmp((const char*)filename, (const char*)b2e_name) == 0) {
-            int64_t offset = (int64_t)ziputils_reader_iter_get_offset(iter);
-            size_t length = ziputils_reader_iter_get_length(iter);
-            free(filename);
-            blosc2_schunk* es_schunk = blosc2_schunk_from_buffer(&((uint8_t*)buffer)[offset], (int64_t)length, true);
-            if (es_schunk == NULL) {
-                BLOSC_TRACE_ERROR("Could not open the EmbedStore frame");
-                error_code = BLOSC2_ERROR_FAILURE;
-                goto cleanup;
-            }
-            blosc2_embed_store* estore = NULL;
-            error_code = blosc2_embed_store_from_schunk(&estore, es_schunk, false);
-            if (error_code < 0) {
-                BLOSC_TRACE_ERROR("Could not create the EmbedStore from its frame");
-                blosc2_schunk_free(es_schunk);
-                goto cleanup;
-            }
-            estore->mode = BLOSC2_STORE_OPEN_MODE_RDONLY;
-            ds->estore = estore;
-            continue;
-        }
-
-        error_code = string_remove_extension_inplace(filename);
-        if (error_code != 0) {
-            BLOSC_TRACE_ERROR("Could not remove extension to %s", (const char*)filename);
-            free(filename);
-            goto cleanup;
-        }
-
-        val.f_zip.offset = (int64_t)ziputils_reader_iter_get_offset(iter);
-        val.f_zip.length = ziputils_reader_iter_get_length(iter);
-
-        bool needs_free = false;
-        error_code = hash_map_put(&ds->map, filename, &val, &needs_free);
-        if (needs_free) free(filename);
-        if (error_code < 0) {
-            BLOSC_TRACE_ERROR("Could not put item in hash_map");
-            goto cleanup;
-        }
+    b2z_load_ctx ctx = { .ds = ds, .embed_found = false };
+    error_code = ziputils_reader_foreach(za, &ctx, s_b2z_heap_entry);
+    if (error_code == 0) {
+        free_dict_store = false;
+        *dstore = ds;
     }
 
-    ds->urlpath = buffer;
-    free_dict_store = false;
-    *dstore = ds;
-
 cleanup:
-    ziputils_reader_iter_free(iter);
     ziputils_reader_end(za);
     ziputils_archive_free(za);
     if (free_dict_store) blosc2_dict_store_free(ds);

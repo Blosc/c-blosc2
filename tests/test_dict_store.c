@@ -1731,9 +1731,9 @@ static char* test_dict_store_embed_threshold_key(void) {
     storage.cparams = &cparams;
     storage.dparams = &dparams;
     storage.io = &io;
-    blosc2_schunk* small = blosc2_schunk_new(&storage);
+    blosc2_schunk* schunk_small = blosc2_schunk_new(&storage);
     uint8_t small_data[16] = {0};
-    blosc2_schunk_append_buffer(small, small_data, sizeof(small_data));
+    blosc2_schunk_append_buffer(schunk_small, small_data, sizeof(small_data));
 
     mu_assert("ERROR: Could not create an in-memory dict_store with an EmbedStore",
         blosc2_dict_store_new(&ds, NULL, NULL, threshold) == 0);
@@ -1752,7 +1752,7 @@ static char* test_dict_store_embed_threshold_key(void) {
 
     /* Same key, value < threshold: it moves to the EmbedStore */
     mu_assert("ERROR: Could not overwrite with a small value under the same key",
-        blosc2_dict_store_set(ds, key, &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = small}) == 0);
+        blosc2_dict_store_set(ds, key, &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunk_small}) == 0);
     mu_assert("ERROR: The length changed when moving the key across the threshold",
         blosc2_dict_store_get_length(ds) == 1);
     item = (blosc2_store_value){0};
@@ -1770,7 +1770,7 @@ static char* test_dict_store_embed_threshold_key(void) {
         blosc2_dict_store_get(ds, key, &item) == 0);
     mu_assert("ERROR: get() returned a wrong schunk after moving back", item.schunk == b2_schunks[1]);
 
-    blosc2_schunk_free(small);
+    blosc2_schunk_free(schunk_small);
     return EXIT_SUCCESS;
 }
 

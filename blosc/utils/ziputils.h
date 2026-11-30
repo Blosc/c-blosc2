@@ -75,4 +75,15 @@ uint64_t ziputils_reader_iter_get_offset( zip_archive_iter *iter );
 size_t ziputils_reader_iter_get_length( zip_archive_iter *iter );
 size_t ziputils_reader_iter_get_file_index( zip_archive_iter *iter );
 
+typedef struct {
+    uint8_t* filename;
+    size_t filename_length;
+    int64_t offset;
+    size_t length;
+    size_t index;
+}zip_entry;
+
+typedef int (*ziputils_foreach_cb)(zip_archive* archive, void* ctx, zip_entry* entry);
+int ziputils_reader_foreach(zip_archive* archive, void* ctx, ziputils_foreach_cb callback);
+
 #endif // BLOSC_ZIPUTILS_H

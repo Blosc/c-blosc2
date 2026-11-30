@@ -235,15 +235,18 @@ void ziputils_reader_end( zip_archive* za ) {
     mz_zip_reader_end(&za->archive);
 }
 
-/* Iterator functions */
-zip_archive_iter* ziputils_reader_init_iter( zip_archive *za ) {
-    zip_archive_iter *iter = NULL;
-    iter = calloc(1, sizeof(zip_archive_iter));
-    // (note): za must be in reader mode
+static void s_init_iter(zip_archive_iter* iter, zip_archive* za) {
     iter->archive = &za->archive;
     iter->index = 0;
     iter->consumed_entries = 0;
     iter->total_entries = mz_zip_reader_get_num_files( &za->archive );
+}
+
+/* Iterator functions */
+zip_archive_iter* ziputils_reader_init_iter( zip_archive *za ) {
+    zip_archive_iter *iter = NULL;
+    iter = malloc(sizeof(zip_archive_iter));
+    s_init_iter(iter, za);
     return iter;
 }
 
@@ -331,4 +334,34 @@ size_t ziputils_reader_iter_get_length ( zip_archive_iter *iter ) {
 
 size_t ziputils_reader_iter_get_file_index( zip_archive_iter *iter ) {
     return iter->index;
+}
+
+int ziputils_reader_foreach(zip_archive* archive, void* ctx, ziputils_foreach_cb callback) {
+    assert(archive != NULL);
+    assert(ctx != NULL);
+    assert(callback != NULL);
+
+    zip_archive_iter iter;
+    zip_archive_iter* piter = &iter;
+    s_init_iter(piter, archive);
+
+    int rc = BLOSC2_ERROR_SUCCESS;
+    while (ziputils_reader_iter_next(piter)) {
+        zip_entry entry;
+        entry.offset = (int64_t)ziputils_reader_iter_get_offset(piter);
+        entry.length = ziputils_reader_iter_get_length(piter);
+        entry.index = ziputils_reader_iter_get_file_index(piter);
+        rc = ziputils_reader_iter_get_filename(piter, &entry.filename, &entry.filename_length);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not get filename from zip archive");
+            break;
+        }
+        rc = callback(archive, ctx, &entry);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not run callback");
+            break;
+        }
+    }
+
+    return rc;
 }
