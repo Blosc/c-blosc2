@@ -1,4 +1,162 @@
-# Opt-in typed prefilter-min experiment
+# Opt-in typed prefilter transport experiments
+
+## Uncompressed-map extension
+
+The same opt-in hook also admits nonempty, native float64, one/two-input 1-D
+elementwise maps to contiguous uncompressed output. The callback evaluates the
+prepared typed kernel directly into its disjoint range of the final destination;
+it returns the disposable-output sentinel to skip output filtering and codec
+compression. There is no mapped-block copy into the destination. Compression
+worker setup, per-chunk rendezvous, block decoding, placeholder headers and
+codec-owned workspace still exist.
+
+```sh
+conda run --no-capture-output -n blosc2 python \
+  bench/exec-prefilter-min/compare_map.py \
+  --package /path/to/benchmark-work/package-off \
+  --results /path/to/external/map-results.json --rounds 5
+```
+
+This interleaves fresh processes for real `LazyExpr.compute(jit=..., _getitem=True)`
+calls on `x + 1`, with identical output allocation on both transports, LZ4/5,
+shuffle with/without BYTEDELTA, one/four workers and interpreter/JIT policies.
+Every result is checked in full outside the timer; decoding and backend counters
+prove the selected route. Cold totals include expression construction and first
+compute, but not package imports or input creation/compression. Reported GB/s
+counts logical input bytes only, not input-plus-output traffic. Raw runs stay
+outside the repository.
+
+The Python frontend deliberately routes small and single-worker compressed maps
+elsewhere. For those controls, the runner explicitly uses the existing
+`compute(_require_native=True)` boundary and records `require_native: true`;
+they measure transport overhead, not automatic production dispatch. Large,
+four-worker cases retain ordinary dispatch. Counters reject mislabeled fallbacks.
+For 8,191-item controls, the executor limits the actual worker count to one even
+when four are configured; both configured and requested counts are recorded.
+Native contracts cover identity and arithmetic maps, one/four workers,
+non-block-aligned chunks, poisoned padding, output bounds and callback failures
+alongside the existing reduction checks. This private map extension can partially
+write a caller-owned output on failure; it has no production transaction,
+scratch-budget or OOM-recovery contract. Two-input admission is map-only, with
+equal logical shapes and independently chunked/blocked inputs; broadcasting,
+general layouts and frame-backed inputs remain excluded. Production defaults
+are unchanged.
+
+Initial local ARM64 evidence (five paired fresh processes per case, eleven
+warmed calls each) puts the large four-worker map within 4% of the reader with
+both filter pipelines and JIT policies. This is sufficient to continue the
+experiment, not a dispatch qualification. The large single-worker shuffle/JIT
+control is about 8% slower; x86-64 remains unmeasured.
+
+### Mismatched `x + y`
+
+```sh
+conda run --no-capture-output -n blosc2 python \
+  bench/exec-prefilter-min/compare_map.py \
+  --package /path/to/benchmark-work/package-off \
+  --results /path/to/external/pair-results.json --rounds 5 \
+  --sizes 16000019 --worker-counts 4 --layouts aligned chunk offset blocks \
+  --drivers dynamic static
+```
+
+The first input keeps chunks/blocks `262144/4096`. The second uses:
+
+| Layout | Chunk items | Block items |
+| --- | ---: | ---: |
+| `aligned` | 262144 | 4096 |
+| `chunk` | 131072 | 4096 |
+| `offset` | 131089 | 4096 |
+| `blocks` | 131089 | 2048 |
+
+The second input's compressed chunk pointers are fetched once per invocation
+on the caller thread and borrowed for the workers' lifetime (no whole-input
+decompression). Each worker owns one second-input decoded-block cache and a
+gather buffer bounded by the first input's block size. A span wholly within
+one decoded block uses that block directly; crossing spans gather only their
+logical lanes, skipping physical padding. Cache keys include chunk and block.
+`--secondary-cache off` disables reuse as a diagnostic control. Reports count
+actual full-block decoder calls/bytes, cache hits and gathered bytes.
+
+`--drivers dynamic static` also compares the original compression-level driver
+with the existing level-0 driver. Level 0 assigns contiguous block ranges to
+each worker, allowing its single-block cache to carry across neighboring tiles.
+Neither mode performs output codec compression or copies mapped output. The
+static mode must reserve a full chunk plus header for its unused placeholder,
+rather than a tiny compressed placeholder: for the standard layout, the driver
+and placeholder allocation grows from about 2 MiB to 4 MiB. This is an allocation
+tradeoff, not an additional full-chunk write. No compressor/scheduler core change
+is involved. Both modes remain experimental, and cache-off CTests cover each.
+
+Both aligned and mismatched two-input comparisons explicitly select the native
+compute boundary, so the reader and prototype use the same preparation and
+output allocation. Forced-native controls also explicitly enable its parallel
+execution option (`parallel_reductions=True`, despite the historical name);
+otherwise that private boundary defaults to one worker. Large-map controls
+assert the actual requested worker count, not just `blosc2.nthreads`.
+This is not a claim about automatic production dispatch:
+its current Python admission requires matching input layouts. Logical input
+GB/s counts **both** arrays (256 MB), excluding the additional 128 MB output.
+Native tests compare all output bits and numerical FP flags against the reader,
+including logical sNaNs, poisoned padding, unequal blocks/chunks, failure and
+caller FP/current-chunk restoration, with cache reuse both enabled and disabled.
+
+Local ARM64 result: block-aligned chunk mismatches remain close to the reader.
+With offset chunk boundaries, the level-0/static driver improves cache locality
+but does not restore parity. For LZ4/5 + shuffle/BYTEDELTA, JIT and four actual
+workers, the offset case measures reader/dynamic/static warm times of
+`7.67 / 10.06 / 8.54 ms`; the smaller-block case is `7.73 / 9.37 / 8.46 ms`.
+These are medians of five paired fresh processes with eleven warmed calls each.
+Offset-case full-block decodes drop from about 11,762 to 8,177 with static
+scheduling, but about 127 MB still passes through the small gather buffers
+(versus about 4 MB for the full-chunk reader). No cross-platform qualification is
+implied.
+
+### Split kernel-call control
+
+```sh
+conda run --no-capture-output -n blosc2 python \
+  bench/exec-prefilter-min/compare_map.py \
+  --package /path/to/benchmark-work/package-off \
+  --results /path/to/external/split-results.json --rounds 5 \
+  --sizes 16000019 --worker-counts 4 --layouts aligned chunk offset blocks \
+  --drivers static --modes gather split
+```
+
+`--modes split` (or `lazyexpr.py --secondary-mode split`) retains the same primary
+tiles, worker schedule and secondary decoded-block cache. Instead of gathering
+crossing spans, it calls the same prepared kernel once per intersection of the
+primary tile and the secondary input's logical block/chunk boundaries. Each call
+writes directly into its portion of the final output. Split mode neither
+allocates the secondary gather buffer nor copies its contents.
+
+Both gather and split map variants collect FP status inside each kernel call,
+after decoding; neither uses an extra outer numerical scope. Per-call FP flags
+are unioned across subspans, including non-final sNaN-bearing spans. The existing
+reduction scope is unchanged. Native CTests cover both modes with either driver
+and with caching on/off, checking bitwise output, FP status, raised masks, caller
+state, missing payloads and callback failure.
+
+Reports keep `tiles` as the primary callback count and `map_calls`/backend calls
+as the actual kernel-call count. Split mode has zero `gather_bytes` and
+`gathered_bytes`; the runner checks its exact call count from the union of both
+inputs' block/chunk boundaries. More calls trade against the avoided copies;
+removing gathering alone does not establish a performance win.
+
+Local ARM64 matched-scope comparison (five paired fresh processes per case,
+eleven warmed calls each) shows a useful improvement. With LZ4/5 +
+shuffle/BYTEDELTA, four workers and JIT, offset-layout gather/split warm times
+are `8.52 / 7.96 ms`, versus `7.65 ms` for the split-paired reader. Smaller
+secondary blocks give `8.44 / 8.14 ms`, versus `7.80 ms`. Paired reader-relative
+overheads fall from about 11%/9% to about 4%/4%. Cold totals also improve:
+`17.61 -> 16.62 ms` and `17.37 -> 17.08 ms`, respectively.
+
+The offset case increases kernel calls `3907 -> 7902`, and the smaller-block
+case `3907 -> 11808`. Decoder calls/bytes are unchanged in each comparison;
+gather traffic drops from about 127/128 MB to zero, and 128 KiB of gather
+allocation disappears. Aligned controls are essentially unchanged. Shuffle-only
+offset cases still have about 7% JIT / 9% interpreter paired overhead versus
+the reader. Split mode is promising, not a universal or cross-platform winner;
+it remains opt-in and gather remains the experiment's default.
 
 This native-only benchmark compares the existing typed compressed reader with a
 disposable compression prefilter that evaluates the **same prepared typed map
@@ -90,7 +248,7 @@ With `--transport reader`, it leaves normal dispatch untouched and records the
 actual route; filter admission and the pairwise-sum preference can select a
 production prefilter rather than the typed reader. Filter order and metadata
 are included in the JSON output. The experimental typed-prefilter selector
-remains restricted to `min`.
+supports `min` and the narrowly admitted uncompressed maps above, not `sum`.
 
 Build a separate artifact-off Python wheel with
 `CMAKE_ARGS="-DCMAKE_C_FLAGS=-DB2ND_BENCH_PREFILTER_MIN"`, using the same native

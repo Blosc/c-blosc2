@@ -12,3 +12,17 @@ target_link_libraries(exec_prefilter_min PRIVATE Blosc2::blosc2_static miniexpr:
 target_compile_options(exec_prefilter_min PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 enable_testing()
 add_test(NAME prefilter_min_contract COMMAND exec_prefilter_min)
+add_test(NAME prefilter_uncached_contract COMMAND exec_prefilter_min)
+set_tests_properties(prefilter_uncached_contract PROPERTIES ENVIRONMENT "BLOSC2_BENCH_SECONDARY_CACHE=0")
+add_test(NAME prefilter_static_contract COMMAND exec_prefilter_min)
+set_tests_properties(prefilter_static_contract PROPERTIES ENVIRONMENT "BLOSC2_BENCH_PREFILTER_DRIVER=static")
+add_test(NAME prefilter_static_uncached_contract COMMAND exec_prefilter_min)
+set_tests_properties(prefilter_static_uncached_contract PROPERTIES
+    ENVIRONMENT "BLOSC2_BENCH_PREFILTER_DRIVER=static;BLOSC2_BENCH_SECONDARY_CACHE=0")
+foreach(base_test IN ITEMS prefilter_min_contract prefilter_uncached_contract
+                          prefilter_static_contract prefilter_static_uncached_contract)
+    get_property(test_env TEST ${base_test} PROPERTY ENVIRONMENT)
+    list(APPEND test_env "BLOSC2_BENCH_SECONDARY_MODE=split")
+    add_test(NAME ${base_test}_split COMMAND exec_prefilter_min)
+    set_tests_properties(${base_test}_split PROPERTIES ENVIRONMENT "${test_env}")
+endforeach()
