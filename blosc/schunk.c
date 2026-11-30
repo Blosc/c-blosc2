@@ -41,6 +41,9 @@
   #include <stdalign.h>
 #endif
 
+/* Forward declarations of static helpers defined further below. */
+static int meta_add_unlocked(blosc2_schunk *schunk, const char *name, uint8_t *content, int32_t content_len);
+
 static int schunk_get_chunk_flags2(blosc2_schunk *schunk, int64_t nchunk, uint8_t *chunk_flags2);
 
 
@@ -79,6 +82,7 @@ int blosc2_schunk_get_cparams(blosc2_schunk *schunk, blosc2_cparams **cparams) {
   }
   (*cparams)->compcode = schunk->compcode;
   (*cparams)->compcode_meta = schunk->compcode_meta;
+  (*cparams)->compcode2 = schunk->compcode2;
   (*cparams)->clevel = schunk->clevel;
   (*cparams)->typesize = schunk->typesize;
   (*cparams)->blocksize = schunk->blocksize;
@@ -118,6 +122,26 @@ int update_schunk_properties(struct blosc2_schunk* schunk) {
   }
   schunk->compcode = cparams->compcode;
   schunk->compcode_meta = cparams->compcode_meta;
+  schunk->compcode2 = cparams->compcode2;
+  if (schunk->compcode2 != 0) {
+    // The second codec slot is reserved for the encryption codecs, persisted in the
+    // reserved crypto metalayer.  Author it here so every serialization path carries it.
+    if (!BLOSC2_CODEC_IS_ENCRYPTION(schunk->compcode2)) {
+      BLOSC_TRACE_ERROR("compcode2 (%d) is reserved for the encryption codec ids (%d-%d).",
+                        schunk->compcode2, BLOSC2_CODEC_CHACHA20_POLY1305,
+                        BLOSC2_CODEC_ENCRYPTION_LAST);
+      return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    if (blosc2_meta_exists(schunk, BLOSC2_CRYPTO_METALAYER) < 0) {
+      uint8_t content[BLOSC2_CRYPTO_METALAYER_MINLEN] = {
+        BLOSC2_CRYPTO_METALAYER_VERSION, schunk->compcode2};
+      if (meta_add_unlocked(schunk, BLOSC2_CRYPTO_METALAYER, content,
+                            BLOSC2_CRYPTO_METALAYER_MINLEN) < 0) {
+        BLOSC_TRACE_ERROR("Cannot author the reserved crypto metalayer.");
+        return BLOSC2_ERROR_FAILURE;
+      }
+    }
+  }
   schunk->clevel = cparams->clevel;
   schunk->splitmode = cparams->splitmode;
   schunk->use_dict = (uint8_t)cparams->use_dict;
@@ -274,6 +298,7 @@ static blosc2_schunk* schunk_copy_skeleton(blosc2_schunk *schunk, const blosc2_s
     cparams.clevel = schunk->cctx->clevel;
     cparams.compcode = schunk->cctx->compcode;
     cparams.compcode_meta = schunk->cctx->compcode_meta;
+    cparams.compcode2 = schunk->cctx->compcode2;
     cparams.splitmode = schunk->cctx->splitmode;
     cparams.use_dict = schunk->cctx->use_dict;
     cparams.blocksize = schunk->cctx->blocksize;
@@ -294,6 +319,7 @@ static blosc2_schunk* schunk_copy_skeleton(blosc2_schunk *schunk, const blosc2_s
   if (cparams.typesize != schunk->typesize ||
       cparams.clevel != schunk->cctx->clevel ||
       cparams.compcode != schunk->cctx->compcode ||
+      cparams.compcode2 != schunk->cctx->compcode2 ||
       cparams.use_dict != schunk->cctx->use_dict ||
       cparams.blocksize != schunk->cctx->blocksize ||
       // In case of prefilters or postfilters, force their execution.
@@ -321,6 +347,10 @@ static blosc2_schunk* schunk_copy_skeleton(blosc2_schunk *schunk, const blosc2_s
   // Copy metalayers
   for (int nmeta = 0; nmeta < schunk->nmetalayers; ++nmeta) {
     blosc2_metalayer *meta = schunk->metalayers[nmeta];
+    if (strcmp(meta->name, BLOSC2_CRYPTO_METALAYER) == 0) {
+      // Re-authored by update_schunk_properties() on the new schunk.
+      continue;
+    }
     if (blosc2_meta_add(new_schunk, meta->name, meta->content, meta->content_len) < 0) {
       BLOSC_TRACE_ERROR("Can not add %s `metalayer`.", meta->name);
       blosc2_schunk_free(new_schunk);
@@ -1663,6 +1693,43 @@ typedef enum {
 } chunk_write_op;
 
 
+/* Size the destination buffer for compressing a chunk of `nbytes` with the
+   super-chunk's context, accounting for the worst-case per-block expansion of
+   the outer codec (wrapped chunks cannot fall back to a memcpy'ed chunk). */
+static int32_t chunk_compress_destsize(blosc2_schunk *schunk, int32_t nbytes) {
+  if (schunk->cctx->compcode2 == 0) {
+    return nbytes + BLOSC2_MAX_OVERHEAD;
+  }
+  int32_t wrap_expansion = schunk->cctx->codec2_max_expansion;
+
+  int32_t blocksize = schunk->cctx->blocksize;
+  if (blocksize <= 0 && schunk->cctx->tuner_id == BLOSC_STUNE) {
+    /* Resolve the automatic blocksize as the compression itself will,
+       so the stream count below matches. */
+    int32_t saved_sourcesize = schunk->cctx->sourcesize;
+    schunk->cctx->sourcesize = nbytes;
+    if (blosc_stune_next_blocksize(schunk->cctx) == BLOSC2_ERROR_SUCCESS) {
+      blocksize = schunk->cctx->blocksize;
+    }
+    schunk->cctx->sourcesize = saved_sourcesize;
+  }
+  if (blocksize <= 0) {
+    /* The layout is not predictable (e.g. a user tuner): keep the legacy sizing. */
+    return nbytes + BLOSC2_MAX_OVERHEAD;
+  }
+
+  int64_t nblocks = ((int64_t)nbytes + blocksize - 1) / blocksize;
+  int64_t nstreams = nblocks * schunk->cctx->typesize;
+  int64_t destsize = (int64_t)nbytes + BLOSC_EXTENDED_HEADER_LENGTH +
+                     4 * nblocks + nstreams * 4 +
+                     nblocks * wrap_expansion;
+  if (destsize > INT32_MAX) {
+    destsize = INT32_MAX;
+  }
+  return (int32_t)destsize;
+}
+
+
 /* Compress @p src (@p nbytes) with the super-chunk's context and append, insert or update the
    chunk at @p nchunk (ignored for appends).  Always compresses into a reusable thread-local
    scratch buffer (see blosc2_tmp_malloc()) so repeated chunks avoid allocating and faulting
@@ -1679,7 +1746,7 @@ static int64_t schunk_compress_store(blosc2_schunk *schunk, int64_t nchunk, cons
   // `nchunk` is left to the store below, which checks it under the frame lock (inserts and
   // appends after refreshing a handle that another one made stale).
   bool in_frame = schunk->frame != NULL;
-  int32_t dest_nbytes = nbytes + BLOSC2_MAX_OVERHEAD;
+  int32_t dest_nbytes = chunk_compress_destsize(schunk, nbytes);
   size_t capacity;
   uint8_t *chunk = blosc2_tmp_malloc((size_t)dest_nbytes, &capacity);
   BLOSC_ERROR_NULL(chunk, BLOSC2_ERROR_MEMORY_ALLOC);
@@ -2839,15 +2906,11 @@ int metalayer_flush(blosc2_schunk* schunk) {
 }
 
 
-/* Add content into a new metalayer.
+/* Add content into a new metalayer, bypassing the reserved-name guard.
  *
  * If successful, return the index of the new metalayer.  Else, return a negative value.
  */
-int blosc2_meta_add(blosc2_schunk *schunk, const char *name, uint8_t *content, int32_t content_len) {
-  if (schunk == NULL || name == NULL) {
-    BLOSC_TRACE_ERROR("Invalid parameters.");
-    return BLOSC2_ERROR_INVALID_PARAM;
-  }
+static int meta_add_unlocked(blosc2_schunk *schunk, const char *name, uint8_t *content, int32_t content_len) {
   int nmetalayer = blosc2_meta_exists(schunk, name);
   if (nmetalayer >= 0) {
     BLOSC_TRACE_ERROR("Metalayer \"%s\" already exists.", name);
@@ -2900,6 +2963,19 @@ int blosc2_meta_add(blosc2_schunk *schunk, const char *name, uint8_t *content, i
 }
 
 
+int blosc2_meta_add(blosc2_schunk *schunk, const char *name, uint8_t *content, int32_t content_len) {
+  if (schunk == NULL || name == NULL) {
+    BLOSC_TRACE_ERROR("Invalid parameters.");
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
+    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for wrapped-codec metadata.", name);
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  return meta_add_unlocked(schunk, name, content, content_len);
+}
+
+
 /* Update the content of an existing metalayer.
  *
  * If successful, return the index of the new metalayer.  Else, return a negative value.
@@ -2907,6 +2983,10 @@ int blosc2_meta_add(blosc2_schunk *schunk, const char *name, uint8_t *content, i
 int blosc2_meta_update(blosc2_schunk *schunk, const char *name, uint8_t *content, int32_t content_len) {
   if (schunk == NULL || name == NULL) {
     BLOSC_TRACE_ERROR("Invalid parameters.");
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
+    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for wrapped-codec metadata.", name);
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   int nmetalayer = blosc2_meta_exists(schunk, name);
@@ -3033,6 +3113,10 @@ int blosc2_vlmeta_add(blosc2_schunk *schunk, const char *name, uint8_t *content,
                       blosc2_cparams *cparams) {
   if (schunk == NULL || name == NULL) {
     BLOSC_TRACE_ERROR("Invalid parameters.");
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
+    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for wrapped-codec metadata.", name);
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   int nvlmetalayer = blosc2_vlmeta_exists(schunk, name);
@@ -3186,6 +3270,10 @@ int blosc2_vlmeta_update(blosc2_schunk *schunk, const char *name, uint8_t *conte
     BLOSC_TRACE_ERROR("Invalid parameters.");
     return BLOSC2_ERROR_INVALID_PARAM;
   }
+  if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
+    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for wrapped-codec metadata.", name);
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
   int nvlmetalayer = blosc2_vlmeta_exists(schunk, name);
   if (nvlmetalayer < 0) {
     BLOSC_TRACE_ERROR("User vlmetalayer \"%s\" not found.", name);
@@ -3250,6 +3338,14 @@ int blosc2_vlmeta_update(blosc2_schunk *schunk, const char *name, uint8_t *conte
 }
 
 int blosc2_vlmeta_delete(blosc2_schunk *schunk, const char *name) {
+  if (schunk == NULL || name == NULL) {
+    BLOSC_TRACE_ERROR("Invalid parameters.");
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
+    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for wrapped-codec metadata.", name);
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
   int nvlmetalayer = blosc2_vlmeta_exists(schunk, name);
   if (nvlmetalayer < 0) {
     BLOSC_TRACE_ERROR("User vlmetalayer \"%s\" not found.", name);

@@ -133,6 +133,8 @@ enum {
      3 -> Blosc 2-alpha.x series
      4 -> Blosc 2.x beta.1 series
      5 -> Blosc 2.x stable series
+     6 -> Reader must understand variable-length blocks
+     7 -> Reader must validate blosc2_flags2 and understand wrapped chunks
      */
   BLOSC1_VERSION_FORMAT_PRE1 = 1,
   BLOSC1_VERSION_FORMAT = 2,
@@ -140,23 +142,26 @@ enum {
   BLOSC2_VERSION_FORMAT_BETA1 = 4,
   BLOSC2_VERSION_FORMAT_STABLE = 5,
   BLOSC2_VERSION_FORMAT_VL_BLOCKS = 6,
+  BLOSC2_VERSION_FORMAT_FLAGS = 7,
   /* Highest chunk format version supported by this library. */
-  BLOSC2_VERSION_FORMAT = BLOSC2_VERSION_FORMAT_VL_BLOCKS,
+  BLOSC2_VERSION_FORMAT = BLOSC2_VERSION_FORMAT_FLAGS,
 };
 
 
 /* The FRAME_FORMAT_VERSION symbols below should be just 4-bit long */
 enum {
-  /* Blosc format version
-   *  1 -> First version (introduced in beta.2)
-   *  2 -> Second version (introduced in rc.1)
-  *
-   */
+  /* Blosc frame format version
+     1 -> First version (introduced in beta.2)
+     2 -> Second version (introduced in rc.1)
+     3 -> Reader must understand variable-length blocks and chunks
+     4 -> Reader must validate other_flags2 and understand wrapped frames
+     */
   BLOSC2_VERSION_FRAME_FORMAT_BETA2 = 1,  // for 2.0.0-beta2 and after
   BLOSC2_VERSION_FRAME_FORMAT_RC1 = 2,    // for 2.0.0-rc1 and after
   BLOSC2_VERSION_FRAME_FORMAT_VL_BLOCKS = 3,
+  BLOSC2_VERSION_FRAME_FORMAT_FLAGS = 4,
   /* Highest cframe format version supported by this library. */
-  BLOSC2_VERSION_FRAME_FORMAT = BLOSC2_VERSION_FRAME_FORMAT_VL_BLOCKS,
+  BLOSC2_VERSION_FRAME_FORMAT = BLOSC2_VERSION_FRAME_FORMAT_FLAGS,
 };
 
 
@@ -291,6 +296,8 @@ enum {
  */
 enum {
   BLOSC2_VL_BLOCKS = 0x1,        //!< chunk uses variable-length blocks
+  BLOSC2_WRAPPED = 0x2,          //!< chunk is wrapped (a second, outer codec processed every block)
+  BLOSC2_FLAGS2_KNOWN = BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED,  //!< all defined secondary-flags bits
 };
 
 /**
@@ -329,11 +336,22 @@ enum {
   BLOSC_ZLIB = 4,
   BLOSC_ZSTD = 5,
 #endif // BLOSC_H
+  BLOSC2_CODEC_CHACHA20_POLY1305 = 128,
+  //!< Encryption codec: ChaCha20-Poly1305 AEAD (RFC 8439), used as the outer codec of a wrapped chunk.
+  //!< First id of the reserved block for encryption codecs (see #BLOSC2_CODEC_IS_ENCRYPTION).
   BLOSC_LAST_CODEC = 6,
   //!< Determine the last codec defined by Blosc.
   BLOSC_LAST_REGISTERED_CODEC = BLOSC2_GLOBAL_REGISTERED_CODECS_START + BLOSC2_GLOBAL_REGISTERED_CODECS - 1,
   //!< Determine the last registered codec. It is used to check if a codec is registered or not.
 };
+
+// Encryption (AEAD) codecs occupy the reserved global-registered id block
+// BLOSC2_CODEC_CHACHA20_POLY1305 .. BLOSC2_CODEC_ENCRYPTION_LAST (128 - 159), one id per
+// cipher suite; only the core library allocates ids inside it.  Third-party encryption
+// codecs register in the public range (>= BLOSC2_USER_REGISTERED_CODECS_START).
+#define BLOSC2_CODEC_ENCRYPTION_LAST 159
+#define BLOSC2_CODEC_IS_ENCRYPTION(compcode) \
+  ((compcode) >= BLOSC2_CODEC_CHACHA20_POLY1305 && (compcode) <= BLOSC2_CODEC_ENCRYPTION_LAST)
 
 
 // Names for the different compressors shipped with Blosc
@@ -489,6 +507,7 @@ enum {
   BLOSC2_ERROR_MAX_BUFSIZE_EXCEEDED = -35,  //!< Max buffer size exceeded
   BLOSC2_ERROR_TUNER = -36,           //!< Tuner failure
   BLOSC2_ERROR_LOCK = -37,            //!< Frame lock failure
+  BLOSC2_ERROR_CODEC_EXPANSION = -38, //!< An encoding bypassed a codec that declares an expansion
 };
 
 
@@ -1266,6 +1285,11 @@ typedef struct {
   //!< The compressor codec.
   uint8_t compcode_meta;
   //!< The metadata for the compressor codec.
+  uint8_t compcode2;
+  //!< The wrapper (outer) codec (0 = no wrapping).  When set, it runs on the
+  //!< output of the inner codec (@ref compcode).  Only encryption codec ids are accepted
+  //!< (#BLOSC2_CODEC_IS_ENCRYPTION), and the outer codec must implement the extended
+  //!< callbacks (@ref blosc2_codec_encoder2_cb and @ref blosc2_codec_decoder2_cb).
   uint8_t clevel;
   //!< The compression level (5).
   int use_dict;
@@ -1305,7 +1329,7 @@ typedef struct {
  * @brief Default struct for compression params meant for user initialization.
  */
 static const blosc2_cparams BLOSC2_CPARAMS_DEFAULTS = {
-        BLOSC_BLOSCLZ, 0, 5, 0, 8, 1, 0,
+        BLOSC_BLOSCLZ, 0, 0, 5, 0, 8, 1, 0,
         BLOSC_FORWARD_COMPAT_SPLIT, NULL,
         {0, 0, 0, 0, 0, BLOSC_SHUFFLE},
         {0, 0, 0, 0, 0, 0},
@@ -1331,12 +1355,18 @@ typedef struct {
   //!< The postfilter parameters.
   int32_t typesize;
   //!< The type size (8).
+  uint8_t compcode2;
+  //!< The outer codec of a wrapped chunk (0 = not provided).  Needed to decode chunks that carry
+  //!< the wrapped flag (@ref BLOSC2_WRAPPED in `blosc2_flags2`) when no super-chunk supplies
+  //!< it (an attached super-chunk's claim wins).  A wrapped chunk without a resolvable
+  //!< compcode2 fails with BLOSC2_ERROR_CODEC_PARAM, and so does an identity supplied for
+  //!< a chunk that is not wrapped.
 } blosc2_dparams;
 
 /**
  * @brief Default struct for decompression params meant for user initialization.
  */
-static const blosc2_dparams BLOSC2_DPARAMS_DEFAULTS = {1, NULL, NULL, NULL, 8};
+static const blosc2_dparams BLOSC2_DPARAMS_DEFAULTS = {1, NULL, NULL, NULL, 8, 0};
 
 
 /**
@@ -1977,6 +2007,8 @@ typedef struct blosc2_schunk {
   //!< The default compressor. Each chunk can override this.
   uint8_t compcode_meta;
   //!< The default compressor metadata. Each chunk can override this.
+  uint8_t compcode2;
+  //!< The default wrapper (outer) codec (0 = no wrapping). Each chunk can override this.
   uint8_t clevel;
   //!< The compression level and other compress params.
   uint8_t splitmode;
@@ -3065,6 +3097,44 @@ typedef int (* blosc2_codec_encoder_cb) (const uint8_t *input, int32_t input_len
 typedef int (* blosc2_codec_decoder_cb) (const uint8_t *input, int32_t input_len, uint8_t *output, int32_t output_len,
             uint8_t meta, blosc2_dparams *dparams, const void* chunk);
 
+/**
+ * @brief The parameters passed to the extended codec callbacks
+ * (@ref blosc2_codec_encoder2_cb and @ref blosc2_codec_decoder2_cb).
+ *
+ * Carries everything the legacy callbacks receive, plus the chunk-relative
+ * coordinates of the stream being processed (@ref nchunk, @ref nblock, @ref nstream).
+ */
+typedef struct {
+  const uint8_t *input;
+  //!< The stream input data.
+  int32_t input_len;
+  //!< The input length (in bytes).
+  uint8_t *output;
+  //!< The output buffer.
+  int32_t output_len;
+  //!< The output length (in bytes).
+  uint8_t meta;
+  //!< The codec metadata (@ref blosc2_cparams.compcode_meta).
+  blosc2_cparams *cparams;
+  //!< The compression params (encode only; NULL on decode).
+  blosc2_dparams *dparams;
+  //!< The decompression params (decode only; NULL on encode).
+  const void *chunk;
+  //!< The context source buffer: the raw input data during compression,
+  //!< the compressed chunk during decompression.
+  int64_t nchunk;
+  //!< The index of the chunk inside its schunk, or -1 when the operation is
+  //!< not attached to a schunk (codecs that need coordinates should refuse
+  //!< with BLOSC2_ERROR_CODEC_PARAM).
+  int32_t nblock;
+  //!< The index of the block inside the chunk.
+  int32_t nstream;
+  //!< The index of the stream inside the block (0 unless split mode is on).
+} blosc2_codec_params;
+
+typedef int (* blosc2_codec_encoder2_cb) (blosc2_codec_params *params);
+typedef int (* blosc2_codec_decoder2_cb) (blosc2_codec_params *params);
+
 typedef struct {
   uint8_t compcode;
   //!< The codec identifier.
@@ -3078,9 +3148,29 @@ typedef struct {
   //!< The codec encoder that is used during compression.
   blosc2_codec_decoder_cb decoder;
   //!< The codec decoder that is used during decompression.
+  int32_t max_expansion;
+  //!< Maximum number of bytes the encoder may add to the uncompressed size of a
+  //!< block (0, the default, means the codec never expands its input).  Honored only
+  //!< for the outer codec of a wrapped chunk (@ref blosc2_cparams.compcode2); the codec in
+  //!< the primary slot must never expand its input.
+  blosc2_codec_encoder2_cb encoder2;
+  //!< The extended encoder, receiving @ref blosc2_codec_params with the stream
+  //!< coordinates; when non-NULL, it takes precedence over @ref encoder.  Required
+  //!< for the outer codec of a wrapped chunk (the wrapped dispatch never falls back to the
+  //!< legacy callbacks).
+  blosc2_codec_decoder2_cb decoder2;
+  //!< The extended decoder; see @ref encoder2.
   // int (*free)(void* codec_params);
   // //!< Free the codec_params stored in blosc2_context.
 } blosc2_codec;
+
+/**
+ * @brief Default struct for codec registration, meant for user initialization.
+ *
+ * Zero-initializes every field, so fields added in later releases get zero (NULL)
+ * semantics by default.
+ */
+static const blosc2_codec BLOSC2_CODEC_DEFAULTS = {0, NULL, 0, 0, NULL, NULL, 0, NULL, NULL};
 
 /**
  * @brief Register locally a user-defined codec in Blosc.

@@ -46,11 +46,21 @@
 #define FRAME_CODEC_META (FRAME_FILTER_PIPELINE + 1 + 7) // 78
 #define FRAME_OTHER_FLAGS2 (FRAME_FILTER_PIPELINE + 1 + 14)  // 85
 #define FRAME_USE_DICT (1U << 0)   //!< bit 0 of other_flags2: use dictionary compression
+#define FRAME_USE_CRYPTO (1U << 1) //!< bit 1 of other_flags2: wrapping active (the frame's chunks are wrapped)
+#define FRAME_OTHER_FLAGS2_KNOWN (FRAME_USE_DICT | FRAME_USE_CRYPTO)  //!< all defined other_flags2 bits
 #define FRAME_HEADER_MINLEN (FRAME_FILTER_PIPELINE + 1 + 16)  // 87 <- minimum length
 #define FRAME_METALAYERS (FRAME_HEADER_MINLEN)  // 87
 #define FRAME_IDX_SIZE (FRAME_METALAYERS + 1 + 1)  // 89
 
 #define FRAME_FILTER_PIPELINE_MAX (8)  // the maximum number of filters that can be stored in header
+
+// Reserved metalayer holding the wrapper identity (and, at the crypto milestone, the key id
+// and salt).  It is authored by the library and the public meta API refuses this name.
+#define BLOSC2_CRYPTO_METALAYER "b2crypto"
+// Content: byte 0 = content version, byte 1 = outer codec id.  Until this branch merges, the
+// layout can still change freely (nothing persisted), so no content-version bump is needed.
+#define BLOSC2_CRYPTO_METALAYER_VERSION 1
+#define BLOSC2_CRYPTO_METALAYER_MINLEN 2
 
 #define FRAME_TRAILER_VERSION_BETA2 (0U)  // for beta.2 and former
 #define FRAME_TRAILER_VERSION (1U)        // can be up to 127
@@ -96,6 +106,9 @@ typedef struct {
   int64_t holes_cap;        //!< Capacity of `holes`, in pairs
   bool holes_lost;          //!< Some hole is missing from `holes` (out of memory, or a refresh)
   bool needs_sync;          //!< Whether the frame has writes not yet flushed with frame_flush()
+  /* Cached fixed-header fields, filled by get_header_info on every header read. */
+  uint8_t format_version;   //!< frame format version (low nibble of FRAME_FLAGS)
+  uint8_t use_crypto;       //!< FRAME_USE_CRYPTO bit of other_flags2
 } blosc2_frame_s;
 
 
@@ -353,7 +366,7 @@ int frame_decompress_chunk(blosc2_context* dctx, blosc2_frame_s* frame, int64_t 
 int frame_update_header(blosc2_frame_s* frame, blosc2_schunk* schunk, bool new);
 int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk);
 
-int frame_get_metalayers(blosc2_frame_s* frame, blosc2_schunk* schunk);
+int frame_get_metalayers(blosc2_frame_s* frame, blosc2_schunk* schunk, const blosc2_io *io);
 int frame_get_vlmetalayers(blosc2_frame_s* frame, blosc2_schunk* schunk);
 
 /**

@@ -1095,7 +1095,10 @@ void *new_header_frame(blosc2_schunk *schunk, blosc2_frame_s *frame) {
     return NULL;
   }
   // General flags
-  if (schunk->chunksize == 0 || (schunk->flags2 & BLOSC2_VL_BLOCKS)) {
+  if (schunk->compcode2 != 0) {
+    *h2p = BLOSC2_VERSION_FRAME_FORMAT_FLAGS;  // version
+  }
+  else if (schunk->chunksize == 0 || (schunk->flags2 & BLOSC2_VL_BLOCKS)) {
     *h2p = BLOSC2_VERSION_FRAME_FORMAT_VL_BLOCKS;  // version
   }
   else {
@@ -1239,8 +1242,9 @@ void *new_header_frame(blosc2_schunk *schunk, blosc2_frame_s *frame) {
   uint8_t* codec_meta = h2 + FRAME_CODEC_META;
   *codec_meta = schunk->compcode_meta;
 
-  // Other flags 2 (byte 0x55): bit 0 = use_dict
-  h2[FRAME_OTHER_FLAGS2] = schunk->use_dict ? FRAME_USE_DICT : 0;
+  // Other flags 2 (byte 0x55): bit 0 = use_dict, bit 1 = wrapping active
+  h2[FRAME_OTHER_FLAGS2] = (schunk->use_dict ? FRAME_USE_DICT : 0) |
+                           (schunk->compcode2 != 0 ? FRAME_USE_CRYPTO : 0);
 
   if (h2p - h2 != FRAME_HEADER_MINLEN) {
     return NULL;
@@ -1423,8 +1427,16 @@ int get_header_info(blosc2_frame_s *frame, int32_t *header_len, int64_t *frame_l
   // Consistency check for frame type
   uint8_t frame_type = framep[FRAME_TYPE];
   uint8_t frame_version = framep[FRAME_FLAGS] & 0x0fu;
+  frame->format_version = frame_version;
   if (frame_version > BLOSC2_VERSION_FRAME_FORMAT) {
     BLOSC_TRACE_ERROR("Unsupported cframe version: %u", frame_version);
+    return BLOSC2_ERROR_VERSION_SUPPORT;
+  }
+  if (frame_version >= BLOSC2_VERSION_FRAME_FORMAT_RC1 &&
+      (framep[FRAME_OTHER_FLAGS2] & (uint8_t)~FRAME_OTHER_FLAGS2_KNOWN) != 0) {
+    /* Unknown optional feature bits in other_flags2.  The byte is defined (and
+       zeroed by writers) since version 2; version 1 frames predate it. */
+    BLOSC_TRACE_ERROR("Unknown other_flags2 bits in cframe: 0x%x", framep[FRAME_OTHER_FLAGS2]);
     return BLOSC2_ERROR_VERSION_SUPPORT;
   }
   if (frame->sframe) {
@@ -1484,6 +1496,7 @@ int get_header_info(blosc2_frame_s *frame, int32_t *header_len, int64_t *frame_l
   if (use_dict != NULL) {
     *use_dict = (framep[FRAME_OTHER_FLAGS2] & FRAME_USE_DICT) ? 1 : 0;
   }
+  frame->use_crypto = (framep[FRAME_OTHER_FLAGS2] & FRAME_USE_CRYPTO) ? 1 : 0;
 
   if (compcode_meta != NULL) {
     from_big(compcode_meta, framep + FRAME_CODEC_META, sizeof(*compcode_meta));
@@ -1692,7 +1705,7 @@ static int frame_refresh_if_stale(blosc2_frame_s *frame, int64_t frame_len_on_di
     const int max_attempts = frame->locking ? 1 : 50;
     for (int attempt = 0; attempt < max_attempts; attempt++) {
       schunk_free_metalayers(frame->schunk);
-      rc = frame_get_metalayers(frame, frame->schunk);
+      rc = frame_get_metalayers(frame, frame->schunk, frame->schunk->storage->io);
       if (rc >= 0) {
         schunk_free_vlmetalayers(frame->schunk);
         rc = frame_get_vlmetalayers(frame, frame->schunk);
@@ -2520,7 +2533,12 @@ int64_t frame_from_schunk(blosc2_schunk *schunk, blosc2_frame_s *frame) {
   else {
     h2[FRAME_FLAGS] &= (uint8_t)~FRAME_VARIABLE_CHUNKS;
   }
-  if (schunk->chunksize == 0 || (schunk->flags2 & BLOSC2_VL_BLOCKS)) {
+  if (schunk->compcode2 != 0) {
+    // Wrapped frames take the version-4 nibble; the VL_BLOCKS / VARIABLE_CHUNKS bits
+    // around it were already set correctly by new_header_frame().
+    h2[FRAME_FLAGS] = (uint8_t)((h2[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
+  }
+  else if (schunk->chunksize == 0 || (schunk->flags2 & BLOSC2_VL_BLOCKS)) {
     h2[FRAME_FLAGS] = (uint8_t)((h2[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_VL_BLOCKS);
     h2[FRAME_FLAGS] |= FRAME_VL_BLOCKS;
   }
@@ -3085,7 +3103,7 @@ static int get_meta_from_header(blosc2_frame_s* frame, blosc2_schunk* schunk, ui
   return 1;
 }
 
-int frame_get_metalayers(blosc2_frame_s* frame, blosc2_schunk* schunk) {
+int frame_get_metalayers(blosc2_frame_s* frame, blosc2_schunk* schunk, const blosc2_io *io) {
   int32_t header_len;
   int64_t frame_len;
   int64_t nbytes;
@@ -3096,7 +3114,7 @@ int frame_get_metalayers(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   int ret = get_header_info(frame, &header_len, &frame_len, &nbytes, &cbytes,
                             &blocksize, &chunksize, &nchunks,
                             NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                            schunk->storage->io);
+                            io);
   if (ret < 0) {
     BLOSC_TRACE_ERROR("Unable to get the header info from frame.");
     return ret;
@@ -3109,7 +3127,7 @@ int frame_get_metalayers(blosc2_frame_s* frame, blosc2_schunk* schunk) {
     header = frame->cframe;
   } else {
     int64_t rbytes = 0;
-    blosc2_io_cb *io_cb = blosc2_get_io_cb(frame->schunk->storage->io->id);
+    blosc2_io_cb *io_cb = blosc2_get_io_cb(io->id);
     if (io_cb == NULL) {
       BLOSC_TRACE_ERROR("Error getting the input/output API");
       return BLOSC2_ERROR_PLUGIN_IO;
@@ -3126,15 +3144,14 @@ int frame_get_metalayers(blosc2_frame_s* frame, blosc2_schunk* schunk) {
     void* fp = NULL;
     int64_t io_pos = 0;
     if (frame->sframe) {
-      fp = sframe_open_index(frame->urlpath, "rb",
-                             frame->schunk->storage->io);
+      fp = sframe_open_index(frame->urlpath, "rb", io);
       if (fp == NULL) {
         BLOSC_TRACE_ERROR("Error opening file in: %s", frame->urlpath);
         return BLOSC2_ERROR_FILE_OPEN;
       }
     }
     else {
-      fp = frame_reader_acquire(frame, frame->schunk->storage->io);
+      fp = frame_reader_acquire(frame, io);
       if (fp == NULL) {
         BLOSC_TRACE_ERROR("Error opening file in: %s", frame->urlpath);
         return BLOSC2_ERROR_FILE_OPEN;
@@ -3511,6 +3528,48 @@ static int validate_offsets_chunk(blosc2_frame_s* frame, int32_t header_len, int
 }
 
 
+/* Validate the wrap-active bit against the frame version and the reserved crypto
+ * metalayer, and populate schunk->compcode2 when wrapping is present. */
+static int frame_apply_wrap_state(blosc2_frame_s* frame, blosc2_schunk* schunk,
+                                  const blosc2_io *io) {
+  if (frame->format_version < BLOSC2_VERSION_FRAME_FORMAT_FLAGS) {
+    if (frame->use_crypto) {
+      BLOSC_TRACE_ERROR("Wrap-active bit set on a pre-v4 frame.");
+      return BLOSC2_ERROR_INVALID_HEADER;
+    }
+    return 0;
+  }
+
+  // v4 frame: the fixed-header bit and the reserved crypto metalayer must agree.
+  int rc = frame_get_metalayers(frame, schunk, io);
+  if (rc < 0) {
+    BLOSC_TRACE_ERROR("Cannot parse the metalayers of a v4 frame.");
+    return rc;
+  }
+  int nmetalayer = blosc2_meta_exists(schunk, BLOSC2_CRYPTO_METALAYER);
+  if (frame->use_crypto) {
+    if (nmetalayer < 0) {
+      BLOSC_TRACE_ERROR("Wrapped frame without the reserved crypto metalayer.");
+      return BLOSC2_ERROR_INVALID_HEADER;
+    }
+    blosc2_metalayer *metalayer = schunk->metalayers[nmetalayer];
+    if (metalayer->content_len < BLOSC2_CRYPTO_METALAYER_MINLEN ||
+        metalayer->content[0] != BLOSC2_CRYPTO_METALAYER_VERSION ||
+        !BLOSC2_CODEC_IS_ENCRYPTION(metalayer->content[1])) {
+      BLOSC_TRACE_ERROR("Invalid content in the reserved crypto metalayer.");
+      return BLOSC2_ERROR_INVALID_HEADER;
+    }
+    schunk->compcode2 = metalayer->content[1];
+    return 0;
+  }
+  if (nmetalayer >= 0) {
+    BLOSC_TRACE_ERROR("Reserved crypto metalayer on a frame without the wrap-active bit.");
+    return BLOSC2_ERROR_INVALID_HEADER;
+  }
+  return 0;
+}
+
+
 /* Get a super-chunk out of a frame */
 blosc2_schunk* frame_to_schunk(blosc2_frame_s* frame, bool copy, const blosc2_io *udio) {
   int32_t header_len;
@@ -3534,6 +3593,11 @@ blosc2_schunk* frame_to_schunk(blosc2_frame_s* frame, bool copy, const blosc2_io
                        schunk->filters_meta, &schunk->splitmode, &schunk->use_dict, udio);
   if (rc < 0) {
     BLOSC_TRACE_ERROR("Unable to get meta info from frame.");
+    goto error;
+  }
+  rc = frame_apply_wrap_state(frame, schunk, udio);
+  if (rc < 0) {
+    BLOSC_TRACE_ERROR("Unable to validate the wrap state of the frame.");
     goto error;
   }
   int64_t nchunks = schunk->nchunks;
@@ -3814,7 +3878,10 @@ blosc2_schunk* frame_to_schunk(blosc2_frame_s* frame, bool copy, const blosc2_io
   schunk->blocksize = blocksize;
 
   out:
-  rc = frame_get_metalayers(frame, schunk);
+  // frame_apply_wrap_state() may have parsed metalayers already; this path
+  // expects a fresh array (same free-then-parse pattern as the refresh logic).
+  schunk_free_metalayers(schunk);
+  rc = frame_get_metalayers(frame, schunk, schunk->storage->io);
   if (rc < 0) {
     BLOSC_TRACE_ERROR("Cannot access the metalayers.");
     goto error;

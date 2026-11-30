@@ -124,13 +124,16 @@ int main(void) {
   }
   memcpy(future_chunk, data_out, (size_t)csize);
   memcpy(future_chunk_unknown, data_out, (size_t)csize);
+  /* Version 7 is the highest chunk format version ever: a higher version means
+     structural changes that this library cannot parse. */
   future_chunk[BLOSC2_CHUNK_VERSION] = BLOSC2_VERSION_FORMAT + 1;
-  future_chunk_unknown[BLOSC2_CHUNK_VERSION] = BLOSC2_VERSION_FORMAT + 1;
-  future_chunk_unknown[BLOSC2_CHUNK_BLOSC2_FLAGS2] = 0x2;
+  /* Version 7 with an unknown optional-feature bit set must be rejected too. */
+  future_chunk_unknown[BLOSC2_CHUNK_VERSION] = BLOSC2_VERSION_FORMAT;
+  future_chunk_unknown[BLOSC2_CHUNK_BLOSC2_FLAGS2] = 0x4;
 
   ret = blosc2_getitem_ctx(dctx, future_chunk, csize, 5, 5, data_subset, sizeof(data_subset));
-  if (ret < 0) {
-    printf("Error in forward-compatible blosc2_getitem_ctx().  Giving up.\n");
+  if (ret != BLOSC2_ERROR_VERSION_SUPPORT) {
+    printf("A chunk version from the future should be rejected.  Error code: %d\n", ret);
     blosc2_free_ctx(dctx);
     free(future_chunk);
     free(future_chunk_unknown);
@@ -140,17 +143,16 @@ int main(void) {
     return EXIT_FAILURE;
   }
 
-  for (i = 0; i < 5; i++) {
-    if (data_subset[i] != data_subset_ref[i]) {
-      printf("Forward-compatible blosc2_getitem_ctx() differs from original!\n");
-      blosc2_free_ctx(dctx);
-      free(future_chunk);
-      free(future_chunk_unknown);
-      free(data);
-      free(data_out);
-      free(data_dest);
-      return EXIT_FAILURE;
-    }
+  ret = blosc2_getitem_ctx(dctx, future_chunk_unknown, csize, 5, 5, data_subset, sizeof(data_subset));
+  if (ret != BLOSC2_ERROR_VERSION_SUPPORT) {
+    printf("Unknown future chunk features should be rejected.  Error code: %d\n", ret);
+    blosc2_free_ctx(dctx);
+    free(future_chunk);
+    free(future_chunk_unknown);
+    free(data);
+    free(data_out);
+    free(data_dest);
+    return EXIT_FAILURE;
   }
 
   /* Decompress  */
@@ -176,9 +178,9 @@ int main(void) {
     }
   }
 
-  dsize = blosc2_decompress_ctx(dctx, future_chunk, csize, data_dest, dsize);
-  if (dsize < 0) {
-    printf("Forward-compatible decompression error.  Error code: %d\n", dsize);
+  dsize = blosc2_decompress_ctx(dctx, future_chunk, csize, data_dest, isize);
+  if (dsize != BLOSC2_ERROR_VERSION_SUPPORT) {
+    printf("A chunk version from the future should be rejected.  Error code: %d\n", dsize);
     blosc2_free_ctx(dctx);
     free(future_chunk);
     free(future_chunk_unknown);
@@ -188,20 +190,7 @@ int main(void) {
     return EXIT_FAILURE;
   }
 
-  for (i = 0; i < SIZE; i++) {
-    if (data[i] != data_dest[i]) {
-      printf("Forward-compatible decompressed data differs from original!\n");
-      blosc2_free_ctx(dctx);
-      free(future_chunk);
-      free(future_chunk_unknown);
-      free(data);
-      free(data_out);
-      free(data_dest);
-      return EXIT_FAILURE;
-    }
-  }
-
-  dsize = blosc2_decompress_ctx(dctx, future_chunk_unknown, csize, data_dest, dsize);
+  dsize = blosc2_decompress_ctx(dctx, future_chunk_unknown, csize, data_dest, isize);
   if (dsize != BLOSC2_ERROR_VERSION_SUPPORT) {
     printf("Unknown future chunk features should be rejected.  Error code: %d\n", dsize);
     blosc2_free_ctx(dctx);
