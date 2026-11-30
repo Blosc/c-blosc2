@@ -134,7 +134,7 @@ enum {
      4 -> Blosc 2.x beta.1 series
      5 -> Blosc 2.x stable series
      6 -> Reader must understand variable-length blocks
-     7 -> Reader must validate blosc2_flags2 and understand the codec chain
+     7 -> Reader must validate blosc2_flags2 and understand wrapped chunks
      */
   BLOSC1_VERSION_FORMAT_PRE1 = 1,
   BLOSC1_VERSION_FORMAT = 2,
@@ -154,7 +154,7 @@ enum {
      1 -> First version (introduced in beta.2)
      2 -> Second version (introduced in rc.1)
      3 -> Reader must understand variable-length blocks and chunks
-     4 -> Reader must validate other_flags2 and understand the codec chain
+     4 -> Reader must validate other_flags2 and understand wrapped frames
      */
   BLOSC2_VERSION_FRAME_FORMAT_BETA2 = 1,  // for 2.0.0-beta2 and after
   BLOSC2_VERSION_FRAME_FORMAT_RC1 = 2,    // for 2.0.0-rc1 and after
@@ -296,8 +296,8 @@ enum {
  */
 enum {
   BLOSC2_VL_BLOCKS = 0x1,        //!< chunk uses variable-length blocks
-  BLOSC2_CHAINED = 0x2,          //!< chunk carries a codec chain (a second, outer codec processed every block)
-  BLOSC2_FLAGS2_KNOWN = BLOSC2_VL_BLOCKS | BLOSC2_CHAINED,  //!< all defined secondary-flags bits
+  BLOSC2_WRAPPED = 0x2,          //!< chunk is wrapped (a second, outer codec processed every block)
+  BLOSC2_FLAGS2_KNOWN = BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED,  //!< all defined secondary-flags bits
 };
 
 /**
@@ -337,7 +337,7 @@ enum {
   BLOSC_ZSTD = 5,
 #endif // BLOSC_H
   BLOSC2_CODEC_CHACHA20_POLY1305 = 128,
-  //!< Encryption codec: ChaCha20-Poly1305 AEAD (RFC 8439), chained as the outer codec.
+  //!< Encryption codec: ChaCha20-Poly1305 AEAD (RFC 8439), used as the outer codec of a wrapped chunk.
   //!< First id of the reserved block for encryption codecs (see #BLOSC2_CODEC_IS_ENCRYPTION).
   BLOSC_LAST_CODEC = 6,
   //!< Determine the last codec defined by Blosc.
@@ -1195,8 +1195,8 @@ typedef struct {
   uint8_t compcode_meta;
   //!< The metadata for the compressor codec.
   uint8_t compcode2;
-  //!< The second codec in a chain (0 = no chain).  When set, the outer codec runs on the
-  //!< output of the inner one (@ref compcode).  Only encryption codec ids are accepted
+  //!< The wrapper (outer) codec (0 = no wrapping).  When set, it runs on the
+  //!< output of the inner codec (@ref compcode).  Only encryption codec ids are accepted
   //!< (#BLOSC2_CODEC_IS_ENCRYPTION), and the outer codec must implement the extended
   //!< callbacks (@ref blosc2_codec_encoder2_cb and @ref blosc2_codec_decoder2_cb).
   uint8_t clevel;
@@ -1265,11 +1265,11 @@ typedef struct {
   int32_t typesize;
   //!< The type size (8).
   uint8_t compcode2;
-  //!< The outer codec of a chain (0 = not provided).  Needed to decode chunks that carry
-  //!< the chained flag (@ref BLOSC2_CHAINED in `blosc2_flags2`) when no super-chunk supplies
-  //!< it (an attached super-chunk's claim wins).  A chained chunk without a resolvable
+  //!< The outer codec of a wrapped chunk (0 = not provided).  Needed to decode chunks that carry
+  //!< the wrapped flag (@ref BLOSC2_WRAPPED in `blosc2_flags2`) when no super-chunk supplies
+  //!< it (an attached super-chunk's claim wins).  A wrapped chunk without a resolvable
   //!< compcode2 fails with BLOSC2_ERROR_CODEC_PARAM, and so does an identity supplied for
-  //!< a chunk that is not chained.
+  //!< a chunk that is not wrapped.
 } blosc2_dparams;
 
 /**
@@ -1857,7 +1857,7 @@ typedef struct blosc2_schunk {
   uint8_t compcode_meta;
   //!< The default compressor metadata. Each chunk can override this.
   uint8_t compcode2;
-  //!< The default second codec in a chain (0 = no chain). Each chunk can override this.
+  //!< The default wrapper (outer) codec (0 = no wrapping). Each chunk can override this.
   uint8_t clevel;
   //!< The compression level and other compress params.
   uint8_t splitmode;
@@ -2786,12 +2786,12 @@ typedef struct {
   int32_t max_expansion;
   //!< Maximum number of bytes the encoder may add to the uncompressed size of a
   //!< block (0, the default, means the codec never expands its input).  Honored only
-  //!< for the outer codec of a chain (@ref blosc2_cparams.compcode2); the codec in
+  //!< for the outer codec of a wrapped chunk (@ref blosc2_cparams.compcode2); the codec in
   //!< the primary slot must never expand its input.
   blosc2_codec_encoder2_cb encoder2;
   //!< The extended encoder, receiving @ref blosc2_codec_params with the stream
   //!< coordinates; when non-NULL, it takes precedence over @ref encoder.  Required
-  //!< for the outer codec of a chain (the chained dispatch never falls back to the
+  //!< for the outer codec of a wrapped chunk (the wrapped dispatch never falls back to the
   //!< legacy callbacks).
   blosc2_codec_decoder2_cb decoder2;
   //!< The extended decoder; see @ref encoder2.

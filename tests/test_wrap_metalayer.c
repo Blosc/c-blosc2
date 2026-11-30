@@ -3,13 +3,13 @@
   https://blosc.org
   License: BSD 3-Clause (see LICENSE.txt)
 
-  Tests for the persistence of the second-codec (chain) identity: the reserved
-  "b2crypto" metalayer, the frame chain-active bit, and the open-time validation
+  Tests for the persistence of the second-codec (wrapper) identity: the reserved
+  "b2crypto" metalayer, the frame wrap-active bit, and the open-time validation
   that keeps the bit, the frame version and the metalayer in agreement.
 
   No codec is registered at the encryption ids (the crypto milestone lands later),
   so these tests exercise metadata and frame paths only.  Compression with the
-  reserved id attempts chained dispatch and fails at the codec lookup
+  reserved id attempts wrapped dispatch and fails at the codec lookup
   (BLOSC2_ERROR_CODEC_SUPPORT); a registered nonce-checksum stand-in at 170
   round-trips through raw contexts, where the read path resolves the outer codec
   from dparams.compcode2.
@@ -28,8 +28,8 @@
 int tests_run = 0;
 
 
-/* Create a schunk with a given second codec (0 = no chain). */
-static blosc2_schunk* new_schunk_with_chain(uint8_t compcode2) {
+/* Create a schunk with a given second codec (0 = no wrapping). */
+static blosc2_schunk* new_wrapped_schunk(uint8_t compcode2) {
   blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
   cparams.compcode2 = compcode2;
   blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
@@ -85,21 +85,21 @@ static int64_t find_crypto_content(const uint8_t *buf, int64_t len) {
 
 static char* test_create_rejects_non_encryption_compcode2(void) {
   /* A regular compressor id must not be accepted as the outer codec. */
-  blosc2_schunk *s = new_schunk_with_chain(BLOSC_ZSTD);
+  blosc2_schunk *s = new_wrapped_schunk(BLOSC_ZSTD);
   mu_assert("compcode2=BLOSC_ZSTD must fail schunk creation", s == NULL);
   /* 47 was the end of the draft encryption block; it is outside 128-159 now. */
-  s = new_schunk_with_chain(47);
+  s = new_wrapped_schunk(47);
   mu_assert("compcode2=47 must fail schunk creation", s == NULL);
   /* User-registered range is also out of the reserved block. */
-  s = new_schunk_with_chain(BLOSC2_USER_REGISTERED_CODECS_START);
+  s = new_wrapped_schunk(BLOSC2_USER_REGISTERED_CODECS_START);
   mu_assert("compcode2=BLOSC2_USER_REGISTERED_CODECS_START must fail schunk creation", s == NULL);
   return EXIT_SUCCESS;
 }
 
 
 static char* test_create_authors_metalayer(void) {
-  blosc2_schunk *s = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
-  mu_assert("chained schunk creation failed", s != NULL);
+  blosc2_schunk *s = new_wrapped_schunk(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("wrapped schunk creation failed", s != NULL);
   mu_assert("compcode2 not kept", s->compcode2 == BLOSC2_CODEC_CHACHA20_POLY1305);
   mu_assert("b2crypto metalayer missing", blosc2_meta_exists(s, BLOSC2_CRYPTO_METALAYER) >= 0);
   uint8_t *content = NULL;
@@ -118,9 +118,9 @@ static char* test_create_authors_metalayer(void) {
 static char* test_meta_api_refuses_reserved_name(void) {
   uint8_t junk[BLOSC2_CRYPTO_METALAYER_MINLEN] = {1, 2};
 
-  /* On a chained schunk the metalayer exists; every write entry point must refuse it. */
-  blosc2_schunk *s = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
-  mu_assert("chained schunk creation failed", s != NULL);
+  /* On a wrapped schunk the metalayer exists; every write entry point must refuse it. */
+  blosc2_schunk *s = new_wrapped_schunk(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("wrapped schunk creation failed", s != NULL);
   mu_assert("meta_add must refuse the reserved name",
             blosc2_meta_add(s, BLOSC2_CRYPTO_METALAYER, junk, sizeof(junk)) == BLOSC2_ERROR_INVALID_PARAM);
   mu_assert("meta_update must refuse the reserved name",
@@ -133,7 +133,7 @@ static char* test_meta_api_refuses_reserved_name(void) {
             blosc2_vlmeta_delete(s, BLOSC2_CRYPTO_METALAYER) == BLOSC2_ERROR_INVALID_PARAM);
   blosc2_schunk_free(s);
 
-  /* The guard precedes the existence checks, so it also fires on chain-less schunks. */
+  /* The guard precedes the existence checks, so it also fires on wrap-less schunks. */
   blosc2_storage st = BLOSC2_STORAGE_DEFAULTS;
   blosc2_schunk *p = blosc2_schunk_new(&st);
   mu_assert("plain schunk creation failed", p != NULL);
@@ -145,8 +145,8 @@ static char* test_meta_api_refuses_reserved_name(void) {
 
 
 static char* test_copy_reauthors_metalayer(void) {
-  blosc2_schunk *s = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
-  mu_assert("chained schunk creation failed", s != NULL);
+  blosc2_schunk *s = new_wrapped_schunk(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("wrapped schunk creation failed", s != NULL);
 
   blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
   blosc2_schunk *d = blosc2_schunk_copy(s, &storage);
@@ -176,7 +176,7 @@ static char* test_copy_reauthors_metalayer(void) {
 
 
 static char* test_frame_roundtrip(void) {
-  /* Plain frame: no chain after open. */
+  /* Plain frame: no wrapping after open. */
   blosc2_storage st = BLOSC2_STORAGE_DEFAULTS;
   blosc2_schunk *plain = blosc2_schunk_new(&st);
   mu_assert("plain schunk creation failed", plain != NULL);
@@ -184,41 +184,41 @@ static char* test_frame_roundtrip(void) {
   int64_t len = to_frame_buffer(plain, &buf);
   mu_assert("to_buffer (plain) failed", len > 0);
   mu_assert("plain frame must be pre-v4", (buf[FRAME_FLAGS] & 0x0fu) < BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
-  mu_assert("plain frame must not set the chain bit", !(buf[FRAME_OTHER_FLAGS2] & FRAME_USE_CRYPTO));
+  mu_assert("plain frame must not set the wrap bit", !(buf[FRAME_OTHER_FLAGS2] & FRAME_USE_CRYPTO));
   blosc2_schunk *opened = blosc2_schunk_from_buffer(buf, len, true);
   mu_assert("open (plain) failed", opened != NULL);
-  mu_assert("plain frame must open chain-less", opened->compcode2 == 0);
+  mu_assert("plain frame must open wrap-less", opened->compcode2 == 0);
   mu_assert("plain frame must not carry b2crypto",
             blosc2_meta_exists(opened, BLOSC2_CRYPTO_METALAYER) < 0);
   blosc2_schunk_free(opened);
   free(buf);
   blosc2_schunk_free(plain);
 
-  /* Chained frame: the chain identity must survive the round trip even though
+  /* Wrapped frame: the wrapper identity must survive the round trip even though
      no codec is registered at the encryption id yet. */
-  blosc2_schunk *chained = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
-  mu_assert("chained schunk creation failed", chained != NULL);
-  len = to_frame_buffer(chained, &buf);
-  mu_assert("to_buffer (chained) failed", len > 0);
-  mu_assert("chained frame must be v4",
+  blosc2_schunk *wrapped = new_wrapped_schunk(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("wrapped schunk creation failed", wrapped != NULL);
+  len = to_frame_buffer(wrapped, &buf);
+  mu_assert("to_buffer (wrapped) failed", len > 0);
+  mu_assert("wrapped frame must be v4",
             (buf[FRAME_FLAGS] & 0x0fu) == BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
-  mu_assert("chained frame must set the chain bit", (buf[FRAME_OTHER_FLAGS2] & FRAME_USE_CRYPTO) != 0);
-  mu_assert("chained frame must carry b2crypto", find_crypto_content(buf, len) >= 0);
+  mu_assert("wrapped frame must set the wrap bit", (buf[FRAME_OTHER_FLAGS2] & FRAME_USE_CRYPTO) != 0);
+  mu_assert("wrapped frame must carry b2crypto", find_crypto_content(buf, len) >= 0);
   opened = blosc2_schunk_from_buffer(buf, len, true);
-  mu_assert("open (chained) failed", opened != NULL);
-  mu_assert("chain dropped on open", opened->compcode2 == BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("open (wrapped) failed", opened != NULL);
+  mu_assert("wrapper dropped on open", opened->compcode2 == BLOSC2_CODEC_CHACHA20_POLY1305);
   mu_assert("b2crypto missing after open", blosc2_meta_exists(opened, BLOSC2_CRYPTO_METALAYER) >= 0);
   blosc2_schunk_free(opened);
   free(buf);
-  blosc2_schunk_free(chained);
+  blosc2_schunk_free(wrapped);
   return EXIT_SUCCESS;
 }
 
 
 static char* test_file_roundtrip(void) {
-  /* The chain identity must survive a round trip through an on-disk contiguous
+  /* The wrapper identity must survive a round trip through an on-disk contiguous
      frame: the metalayer is read back through the file I/O path. */
-  char *urlpath = "test_chain_metalayer.b2frame";
+  char *urlpath = "test_wrap_metalayer.b2frame";
   remove(urlpath);
 
   blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
@@ -227,13 +227,13 @@ static char* test_file_roundtrip(void) {
   storage.contiguous = true;
   storage.urlpath = urlpath;
   storage.cparams = &cparams;
-  blosc2_schunk *chained = blosc2_schunk_new(&storage);
-  mu_assert("chained schunk creation (file) failed", chained != NULL);
-  blosc2_schunk_free(chained);
+  blosc2_schunk *wrapped = blosc2_schunk_new(&storage);
+  mu_assert("wrapped schunk creation (file) failed", wrapped != NULL);
+  blosc2_schunk_free(wrapped);
 
   blosc2_schunk *opened = blosc2_schunk_open(urlpath);
   mu_assert("open (contiguous file) failed", opened != NULL);
-  mu_assert("chain dropped on open (contiguous file)",
+  mu_assert("wrapper dropped on open (contiguous file)",
             opened->compcode2 == BLOSC2_CODEC_CHACHA20_POLY1305);
   mu_assert("b2crypto missing after open (contiguous file)",
             blosc2_meta_exists(opened, BLOSC2_CRYPTO_METALAYER) >= 0);
@@ -245,7 +245,7 @@ static char* test_file_roundtrip(void) {
 
 static char* test_sframe_roundtrip(void) {
   /* Same through a sparse (directory) frame: the metalayer lives in the index file. */
-  char *urlpath = "test_chain_metalayer_dir.b2frame";
+  char *urlpath = "test_wrap_metalayer_dir.b2frame";
   blosc2_remove_dir(urlpath);
 
   blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
@@ -254,13 +254,13 @@ static char* test_sframe_roundtrip(void) {
   storage.contiguous = false;
   storage.urlpath = urlpath;
   storage.cparams = &cparams;
-  blosc2_schunk *chained = blosc2_schunk_new(&storage);
-  mu_assert("chained schunk creation (sframe) failed", chained != NULL);
-  blosc2_schunk_free(chained);
+  blosc2_schunk *wrapped = blosc2_schunk_new(&storage);
+  mu_assert("wrapped schunk creation (sframe) failed", wrapped != NULL);
+  blosc2_schunk_free(wrapped);
 
   blosc2_schunk *opened = blosc2_schunk_open(urlpath);
   mu_assert("open (sframe) failed", opened != NULL);
-  mu_assert("chain dropped on open (sframe)", opened->compcode2 == BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("wrapper dropped on open (sframe)", opened->compcode2 == BLOSC2_CODEC_CHACHA20_POLY1305);
   mu_assert("b2crypto missing after open (sframe)",
             blosc2_meta_exists(opened, BLOSC2_CRYPTO_METALAYER) >= 0);
   blosc2_schunk_free(opened);
@@ -280,7 +280,7 @@ static char* test_open_rejects_pre_v4_frame_with_crypto_bit(void) {
 
   buf[FRAME_OTHER_FLAGS2] |= FRAME_USE_CRYPTO;
   blosc2_schunk *opened = blosc2_schunk_from_buffer(buf, len, true);
-  mu_assert("pre-v4 frame with the chain bit must not open", opened == NULL);
+  mu_assert("pre-v4 frame with the wrap bit must not open", opened == NULL);
 
   free(buf);
   blosc2_schunk_free(plain);
@@ -288,26 +288,26 @@ static char* test_open_rejects_pre_v4_frame_with_crypto_bit(void) {
 }
 
 
-static char* test_open_rejects_v4_frame_without_chain_bit(void) {
-  blosc2_schunk *chained = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
-  mu_assert("chained schunk creation failed", chained != NULL);
+static char* test_open_rejects_v4_frame_without_wrap_bit(void) {
+  blosc2_schunk *wrapped = new_wrapped_schunk(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("wrapped schunk creation failed", wrapped != NULL);
   uint8_t *buf = NULL;
-  int64_t len = to_frame_buffer(chained, &buf);
+  int64_t len = to_frame_buffer(wrapped, &buf);
   mu_assert("to_buffer failed", len > 0);
-  mu_assert("chained frame must carry b2crypto", find_crypto_content(buf, len) >= 0);
+  mu_assert("wrapped frame must carry b2crypto", find_crypto_content(buf, len) >= 0);
 
   buf[FRAME_OTHER_FLAGS2] &= (uint8_t)~FRAME_USE_CRYPTO;
   blosc2_schunk *opened = blosc2_schunk_from_buffer(buf, len, true);
-  mu_assert("v4 frame with b2crypto but without the chain bit must not open", opened == NULL);
+  mu_assert("v4 frame with b2crypto but without the wrap bit must not open", opened == NULL);
 
   free(buf);
-  blosc2_schunk_free(chained);
+  blosc2_schunk_free(wrapped);
   return EXIT_SUCCESS;
 }
 
 
 static char* test_open_rejects_v4_frame_without_metalayer(void) {
-  /* A plain frame has an empty metalayer section; claim v4 + chain via the header. */
+  /* A plain frame has an empty metalayer section; claim v4 + wrapping via the header. */
   blosc2_storage st = BLOSC2_STORAGE_DEFAULTS;
   blosc2_schunk *plain = blosc2_schunk_new(&st);
   mu_assert("plain schunk creation failed", plain != NULL);
@@ -319,7 +319,7 @@ static char* test_open_rejects_v4_frame_without_metalayer(void) {
   buf[FRAME_FLAGS] = (uint8_t)((buf[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
   buf[FRAME_OTHER_FLAGS2] |= FRAME_USE_CRYPTO;
   blosc2_schunk *opened = blosc2_schunk_from_buffer(buf, len, true);
-  mu_assert("v4 frame with the chain bit but no b2crypto must not open", opened == NULL);
+  mu_assert("v4 frame with the wrap bit but no b2crypto must not open", opened == NULL);
 
   free(buf);
   blosc2_schunk_free(plain);
@@ -351,12 +351,12 @@ static char* test_open_rejects_unknown_other_flags2_bits(void) {
   free(buf);
   blosc2_schunk_free(plain);
 
-  /* Same for a v4 (chained) frame. */
-  blosc2_schunk *chained = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
-  mu_assert("chained schunk creation failed", chained != NULL);
-  len = to_frame_buffer(chained, &buf);
+  /* Same for a v4 (wrapped) frame. */
+  blosc2_schunk *wrapped = new_wrapped_schunk(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("wrapped schunk creation failed", wrapped != NULL);
+  len = to_frame_buffer(wrapped, &buf);
   mu_assert("to_buffer failed", len > 0);
-  mu_assert("chained frame must be v4",
+  mu_assert("wrapped frame must be v4",
             (buf[FRAME_FLAGS] & 0x0fu) == BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
 
   buf[FRAME_OTHER_FLAGS2] |= 0x4;
@@ -364,16 +364,16 @@ static char* test_open_rejects_unknown_other_flags2_bits(void) {
   mu_assert("v4 frame with unknown other_flags2 bits must not open", opened == NULL);
 
   free(buf);
-  blosc2_schunk_free(chained);
+  blosc2_schunk_free(wrapped);
   return EXIT_SUCCESS;
 }
 
 
 static char* test_open_rejects_malformed_metalayer(void) {
-  blosc2_schunk *chained = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
-  mu_assert("chained schunk creation failed", chained != NULL);
+  blosc2_schunk *wrapped = new_wrapped_schunk(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("wrapped schunk creation failed", wrapped != NULL);
   uint8_t *buf = NULL;
-  int64_t len = to_frame_buffer(chained, &buf);
+  int64_t len = to_frame_buffer(wrapped, &buf);
   mu_assert("to_buffer failed", len > 0);
   int64_t off = find_crypto_content(buf, len);
   mu_assert("b2crypto content not found", off >= 0);
@@ -392,15 +392,15 @@ static char* test_open_rejects_malformed_metalayer(void) {
   mu_assert("non-encryption codec id must not open", opened == NULL);
 
   free(buf);
-  blosc2_schunk_free(chained);
+  blosc2_schunk_free(wrapped);
   return EXIT_SUCCESS;
 }
 
 
-static char* test_decompress_with_chain_fails_closed(void) {
-  /* Agreement rule: a PLAIN chunk attached to a chained schunk must fail closed
-     (the chunk has no chained bit, but the schunk claims an outer codec).  Build a
-     plain chunk and attach it to a chained schunk via append_chunk (no compression
+static char* test_decompress_with_wrap_fails_closed(void) {
+  /* Agreement rule: a PLAIN chunk attached to a wrapped schunk must fail closed
+     (the chunk has no wrapped bit, but the schunk claims an outer codec).  Build a
+     plain chunk and attach it to a wrapped schunk via append_chunk (no compression
      involved), then decode through both. */
   uint8_t data[256];
   memset(data, 1, sizeof(data));
@@ -414,14 +414,14 @@ static char* test_decompress_with_chain_fails_closed(void) {
   int cbytes = blosc2_schunk_get_chunk(plain, 0, &chunk, &needs_free);
   mu_assert("get_chunk failed", cbytes > 0);
 
-  blosc2_schunk *chained = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
-  mu_assert("chained schunk creation failed", chained != NULL);
-  mu_assert("append_chunk failed", blosc2_schunk_append_chunk(chained, chunk, true) == 1);
+  blosc2_schunk *wrapped = new_wrapped_schunk(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("wrapped schunk creation failed", wrapped != NULL);
+  mu_assert("append_chunk failed", blosc2_schunk_append_chunk(wrapped, chunk, true) == 1);
 
-  /* Through the chained schunk: refused. */
+  /* Through the wrapped schunk: refused. */
   uint8_t dest[256];
-  int rc = blosc2_schunk_decompress_chunk(chained, 0, dest, sizeof(dest));
-  mu_assert("decode through a chained schunk must fail closed", rc == BLOSC2_ERROR_CODEC_PARAM);
+  int rc = blosc2_schunk_decompress_chunk(wrapped, 0, dest, sizeof(dest));
+  mu_assert("decode through a wrapped schunk must fail closed", rc == BLOSC2_ERROR_CODEC_PARAM);
 
   /* Through the plain schunk: fine, content intact. */
   rc = blosc2_schunk_decompress_chunk(plain, 0, dest, sizeof(dest));
@@ -439,18 +439,18 @@ static char* test_decompress_with_chain_fails_closed(void) {
   if (needs_free) {
     free(chunk);
   }
-  blosc2_schunk_free(chained);
+  blosc2_schunk_free(wrapped);
   blosc2_schunk_free(plain);
   return EXIT_SUCCESS;
 }
 
 
 /* Minimal checksum stand-in for the (still unregistered) core encryption codec:
-   8 bytes per call (checksum only), so a chained write has something real to
+   8 bytes per call (checksum only), so a wrapped write has something real to
    dispatch.  Registered at 170, outside the reserved 128-159 block.  Implements
-   the extended callbacks: the chained dispatch requires them and never falls
+   the extended callbacks: the wrapped dispatch requires them and never falls
    back to the legacy ones. */
-#define METALAYER_CHAIN_CODEC 170
+#define METALAYER_WRAP_CODEC 170
 
 static uint32_t metalayer_checksum(const uint8_t* p, int32_t len) {
   uint32_t h = 2166136261u;
@@ -461,7 +461,7 @@ static uint32_t metalayer_checksum(const uint8_t* p, int32_t len) {
   return h;
 }
 
-static int metalayer_chain_encoder2(blosc2_codec_params* params) {
+static int metalayer_wrap_encoder2(blosc2_codec_params* params) {
   if (params->output_len < params->input_len + 8) {
     return 0;
   }
@@ -471,7 +471,7 @@ static int metalayer_chain_encoder2(blosc2_codec_params* params) {
   return params->input_len + 8;
 }
 
-static int metalayer_chain_decoder2(blosc2_codec_params* params) {
+static int metalayer_wrap_decoder2(blosc2_codec_params* params) {
   if (params->input_len < 8) {
     return BLOSC2_ERROR_DATA;
   }
@@ -488,18 +488,18 @@ static int metalayer_chain_decoder2(blosc2_codec_params* params) {
   return inner_len;
 }
 
-static char* test_compress_with_chain_dispatches(void) {
-  /* Chained dispatch now exists: compressing with the reserved id attempts it and
+static char* test_compress_with_wrap_dispatches(void) {
+  /* Wrapped dispatch now exists: compressing with the reserved id attempts it and
      fails at the codec lookup (BLOSC2_ERROR_CODEC_SUPPORT), never silently dropping
-     the chain.  With a registered stand-in, the raw route round-trips. */
+     the wrapping.  With a registered stand-in, the raw route round-trips. */
   uint8_t data[256];
   memset(data, 1, sizeof(data));
 
   /* Schunk level: append is the user-visible path. */
-  blosc2_schunk *s = new_schunk_with_chain(BLOSC2_CODEC_CHACHA20_POLY1305);
-  mu_assert("chained schunk creation failed", s != NULL);
+  blosc2_schunk *s = new_wrapped_schunk(BLOSC2_CODEC_CHACHA20_POLY1305);
+  mu_assert("wrapped schunk creation failed", s != NULL);
   int64_t rc = blosc2_schunk_append_buffer(s, data, sizeof(data));
-  mu_assert("append with an unregistered chain must fail at dispatch",
+  mu_assert("append with an unregistered wrapper must fail at dispatch",
             rc == BLOSC2_ERROR_CODEC_SUPPORT);
   mu_assert("a failed append must not write a chunk", s->nchunks == 0);
   blosc2_schunk_free(s);
@@ -511,38 +511,38 @@ static char* test_compress_with_chain_dispatches(void) {
   mu_assert("cctx creation with compcode2 failed", cctx != NULL);
   uint8_t dest[512];
   int cbytes = blosc2_compress_ctx(cctx, data, sizeof(data), dest, sizeof(dest));
-  mu_assert("compress_ctx with an unregistered chain must fail at dispatch",
+  mu_assert("compress_ctx with an unregistered wrapper must fail at dispatch",
             cbytes == BLOSC2_ERROR_CODEC_SUPPORT);
   blosc2_free_ctx(cctx);
 
   /* With the stand-in registered, the same write succeeds and the read path
      resolves the outer codec from dparams.compcode2. */
   blosc2_codec standin = BLOSC2_CODEC_DEFAULTS;
-  standin.compcode = METALAYER_CHAIN_CODEC;
-  standin.compname = "metalayer_chain";
+  standin.compcode = METALAYER_WRAP_CODEC;
+  standin.compname = "metalayer_wrap";
   standin.version = 1;
-  standin.complib = METALAYER_CHAIN_CODEC;
-  standin.encoder2 = metalayer_chain_encoder2;
-  standin.decoder2 = metalayer_chain_decoder2;
+  standin.complib = METALAYER_WRAP_CODEC;
+  standin.encoder2 = metalayer_wrap_encoder2;
+  standin.decoder2 = metalayer_wrap_decoder2;
   standin.max_expansion = 8;
   mu_assert("stand-in registration failed",
             blosc2_register_codec(&standin) == BLOSC2_ERROR_SUCCESS);
 
-  cparams.compcode2 = METALAYER_CHAIN_CODEC;
+  cparams.compcode2 = METALAYER_WRAP_CODEC;
   cctx = blosc2_create_cctx(cparams);
   mu_assert("cctx creation with the stand-in failed", cctx != NULL);
   cbytes = blosc2_compress_ctx(cctx, data, sizeof(data), dest, sizeof(dest));
-  mu_assert("compress_ctx with a registered chain failed", cbytes > 0);
+  mu_assert("compress_ctx with a registered wrapper failed", cbytes > 0);
   blosc2_free_ctx(cctx);
 
   blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
-  dparams.compcode2 = METALAYER_CHAIN_CODEC;
+  dparams.compcode2 = METALAYER_WRAP_CODEC;
   blosc2_context *dctx = blosc2_create_dctx(dparams);
   mu_assert("dctx creation failed", dctx != NULL);
   uint8_t decoded[256];
   rc = blosc2_decompress_ctx(dctx, dest, cbytes, decoded, sizeof(decoded));
-  mu_assert("chained round-trip failed", rc == (int)sizeof(data));
-  mu_assert("chained round-trip data mismatch", memcmp(decoded, data, sizeof(data)) == 0);
+  mu_assert("wrapped round-trip failed", rc == (int)sizeof(data));
+  mu_assert("wrapped round-trip data mismatch", memcmp(decoded, data, sizeof(data)) == 0);
   blosc2_free_ctx(dctx);
   return EXIT_SUCCESS;
 }
@@ -585,12 +585,12 @@ static char* all_tests(void) {
   mu_run_test(test_file_roundtrip);
   mu_run_test(test_sframe_roundtrip);
   mu_run_test(test_open_rejects_pre_v4_frame_with_crypto_bit);
-  mu_run_test(test_open_rejects_v4_frame_without_chain_bit);
+  mu_run_test(test_open_rejects_v4_frame_without_wrap_bit);
   mu_run_test(test_open_rejects_v4_frame_without_metalayer);
   mu_run_test(test_open_rejects_unknown_other_flags2_bits);
   mu_run_test(test_open_rejects_malformed_metalayer);
-  mu_run_test(test_decompress_with_chain_fails_closed);
-  mu_run_test(test_compress_with_chain_dispatches);
+  mu_run_test(test_decompress_with_wrap_fails_closed);
+  mu_run_test(test_compress_with_wrap_dispatches);
   mu_run_test(test_register_rejects_reserved_block);
   return EXIT_SUCCESS;
 }

@@ -46,8 +46,7 @@ for encoding blocks with a filter pipeline::
                               +- user-defined codec           +-blosc2_flags2
 
 :version:
-    (``uint8``) Blosc format version: the minimum reader generation that may
-    decode the chunk.
+    (``uint8``) Blosc format version.
 
     :``1``:
         Blosc pre-1.0 (obsolete).
@@ -63,11 +62,11 @@ for encoding blocks with a filter pipeline::
         The reader must understand variable-length blocks.
     :``7``:
         The reader must validate `blosc2_flags2` (rejecting bits it does not
-        implement) and must understand the codec chain.
+        implement) and must understand wrapped chunks.
 
     Blosc2 will write version 5 if no optional features are used, version 6 if only
     variable-length blocks are used, and version 7 if any other optional feature is used
-    (like chained chunks).
+    (like wrapped chunks).
 
 :versionlz:
     (``uint8``) Version of the *format* of the internal compressor used (normally always 1).
@@ -196,7 +195,7 @@ for encoding blocks with a filter pipeline::
                 Reserved.
 
         Special values are materialized by readers without invoking the codec, so they must not be combined with an
-        outer codec (see `Chained chunks`_).
+        outer codec (see `Wrapped chunks`_).
     :bit 7 (``0x80``):
         Indicate whether codec has been instrumented or not.
 
@@ -206,7 +205,7 @@ for encoding blocks with a filter pipeline::
     :bit 0 (``0x01``):
         Whether the chunk uses variable-length blocks or not.
     :bit 1 (``0x02``):
-        Whether the chunk carries a codec chain (a second, outer codec processed every block); see `Chained chunks`_.
+        Whether the chunk is wrapped (a second, outer codec processed every block); see `Wrapped chunks`_.
     :bits 2 to 7:
         Reserved for future optional features.  Readers must reject chunks that carry bits they
         do not implement (with ``BLOSC2_ERROR_VERSION_SUPPORT``).
@@ -312,22 +311,19 @@ In this variant:
 - the compressed size is derived from adjacent entries in `bstarts` and the end of the chunk
 - the special `csize == 0` and `csize < 0` encodings are not used
 
-.. _chained chunks:
+.. _wrapped chunks:
 
-**Chained chunks**
+**Wrapped chunks**
 
-When `blosc2_flags2` bit 1 is set, the chunk carries a *codec chain*: every block is processed by two codecs in
-sequence, the codec named in the chunk header (the *inner* codec) first and a second, *outer* codec after it::
+When `blosc2_flags2` bit 1 is set, the chunk is *wrapped*, every block is processed by two codecs in
+sequence: the *inner* codec (the codec named in the chunk header) first, *outer* codec after it.
+Usually the inner codec is a compressor and the outer codec is an encryptor.
 
-    +---------+---------+--------|-----|--------+
-    |  header | bstarts | block0 | ... | blockn |
-    +---------+---------+--------|-----|--------+
+Each block region then holds the outer codec's output for that block's complete inner bytes, with the
+full stream layout preserved inside the envelope.
 
-Each block region then holds the outer codec's output for that block's complete inner bytes, with the full stream
-layout preserved inside the envelope.
-
-- Chaining must not be combined with variable-length blocks; writers refuse the combination.
-- A chained chunk must not use the special values of `blosc2_flags` (bits 4-6) or the pure-memcpy flag
+- Wrapping must not be combined with variable-length blocks; writers refuse the combination.
+- A wrapped chunk must not use the special values of `blosc2_flags` (bits 4-6) or the pure-memcpy flag
   (`flags` bit 1); readers reject such chunks with ``BLOSC2_ERROR_CODEC_EXPANSION``.
 - The identity of the outer codec is not stored in the chunk.
 

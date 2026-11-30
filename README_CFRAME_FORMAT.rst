@@ -104,7 +104,7 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
     (``uint8``) General flags.
 
     :``0`` to ``3``:
-        Format version: the minimum reader generation that may open the frame.
+        Format version.
 
         :``1``:
             2.0.0-beta2 and after
@@ -115,11 +115,11 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
             variable-length chunks.
         :``4``:
             The reader must validate ``other_flags2`` (rejecting bits it does
-            not implement) and must understand the codec chain.
+            not implement) and must understand wrapped frames.
 
         Blosc2 will write version 2 if no optional features are used, version 3 if
         variable-length blocks or variable-length chunks are used, and version 4 if
-        any other optional feature is used (like chained frames).
+        any other optional feature is used (like wrapped frames).
     :``4`` and ``5``:
         Enumerated for chunk offsets.
 
@@ -155,7 +155,7 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
 
 :codec_flags:
     (``uint8``) Compressor enumeration (defaults for all the chunks in storage).
-    In chained frames this is the *inner* codec.
+    In wrapped frames this is the *inner* codec.
 
     :``0`` to ``3``:
         Enumerated for codecs (up to 16).
@@ -201,9 +201,9 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
         Use dictionary compression (1) or not (0). Only meaningful for codecs that support
         dictionaries (e.g. ZSTD).
     :``1``:
-        Chain active (``FRAME_USE_CRYPTO``): the frame's chunks carry a codec chain.
-        The chain identity (the outer codec id) is stored in the reserved ``b2crypto``
-        metalayer; see "Chained frames and the reserved crypto metalayer" below.
+        Wrapping active (``FRAME_USE_CRYPTO``): the frame's chunks are wrapped.
+        The wrapper identity (the outer codec id) is stored in the reserved ``b2crypto``
+        metalayer; see "Wrapped frames and the reserved crypto metalayer" below.
     :``2`` to ``7``:
         Reserved for future optional features.  Readers must reject frames that carry
         bits they do not implement (with ``BLOSC2_ERROR_VERSION_SUPPORT``).
@@ -240,10 +240,10 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
     the names of the metalayers, followed by an int32 (0xd2) for the *offset* of the value of this metalayer.  The
     actual value will be encoded as a bin32 (0xc6) value later in header.
 
-Chained frames and the reserved crypto metalayer
+Wrapped frames and the reserved crypto metalayer
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The chain identity of a chained frame is stored in a reserved metalayer named
+The wrapper identity of a wrapped frame is stored in a reserved metalayer named
 ``b2crypto``.  Its content is:
 
 :byte 0:
@@ -253,10 +253,10 @@ The chain identity of a chained frame is stored in a reserved metalayer named
     (``BLOSC2_CODEC_CHACHA20_POLY1305`` = 128 is the first,
     ``BLOSC2_CODEC_ENCRYPTION_LAST`` = 159 the last).
 
-On a version-4 frame the chain-active bit and the metalayer must agree: the bit set
+On a version-4 frame the wrap-active bit and the metalayer must agree: the bit set
 requires a well-formed ``b2crypto`` metalayer, and the bit clear forbids it; frames
 breaking either rule are rejected with ``BLOSC2_ERROR_INVALID_HEADER``.  The on-chunk
-encoding is described in the "Chained chunks" section of the
+encoding is described in the "Wrapped chunks" section of the
 `chunk format <https://github.com/Blosc/c-blosc2/blob/main/README_CHUNK_FORMAT.rst>`_ document.
 
 Dumping info in metalayers

@@ -46,7 +46,7 @@
 #define FRAME_CODEC_META (FRAME_FILTER_PIPELINE + 1 + 7) // 78
 #define FRAME_OTHER_FLAGS2 (FRAME_FILTER_PIPELINE + 1 + 14)  // 85
 #define FRAME_USE_DICT (1U << 0)   //!< bit 0 of other_flags2: use dictionary compression
-#define FRAME_USE_CRYPTO (1U << 1) //!< bit 1 of other_flags2: chain active (the frame's chunks carry a codec chain)
+#define FRAME_USE_CRYPTO (1U << 1) //!< bit 1 of other_flags2: wrapping active (the frame's chunks are wrapped)
 #define FRAME_OTHER_FLAGS2_KNOWN (FRAME_USE_DICT | FRAME_USE_CRYPTO)  //!< all defined other_flags2 bits
 #define FRAME_HEADER_MINLEN (FRAME_FILTER_PIPELINE + 1 + 16)  // 87 <- minimum length
 #define FRAME_METALAYERS (FRAME_HEADER_MINLEN)  // 87
@@ -54,7 +54,7 @@
 
 #define FRAME_FILTER_PIPELINE_MAX (8)  // the maximum number of filters that can be stored in header
 
-// Reserved metalayer holding the chain identity (and, at the crypto milestone, the key id
+// Reserved metalayer holding the wrapper identity (and, at the crypto milestone, the key id
 // and salt).  It is authored by the library and the public meta API refuses this name.
 #define BLOSC2_CRYPTO_METALAYER "b2crypto"
 // Content: byte 0 = content version, byte 1 = outer codec id.  Until this branch merges, the

@@ -55,7 +55,7 @@ struct blosc2_context_s {
   int32_t* blocknbytes;  /* Uncompressed sizes for blocks in VL-block chunks */
   int32_t* blockoffsets;  /* Uncompressed offsets for blocks in VL-block chunks */
   int32_t* blockcbytes;  /* Compressed byte spans for blocks in VL-block chunks */
-  int32_t* bspans;         /* Outer-codec byte spans per block for chained chunks
+  int32_t* bspans;         /* Outer-codec byte spans per block for wrapped chunks
                               (derived from the sorted bstarts at setup) */
   const uint8_t** vlblock_sources;  /* Per-block sources when compressing VL-block chunks */
   uint8_t** vlblock_dests;  /* Per-block destinations when decompressing VL-block chunks */
@@ -112,9 +112,9 @@ struct blosc2_context_s {
   blosc2_pthread_mutex_t jobs_mutex;    /* guards job_seq, end_threads, active_workers */
   blosc2_pthread_cond_t jobs_ready;     /* workers sleep here between jobs */
   blosc2_pthread_cond_t jobs_done;      /* main sleeps here until job completes */
-  int compcode2;  /* Second codec in a chain (0 = no chain); runs after compcode. */
-  int32_t codec2_max_expansion;  /* Worst-case bytes the outer codec of a chain may add
-                                  * to a block (0 = no chain) */
+  int compcode2;  /* Wrapper (outer) codec (0 = no wrapping); runs after compcode. */
+  int32_t codec2_max_expansion;  /* Worst-case bytes the outer codec of a wrapped chunk may add
+                                  * to a block (0 = no wrapping) */
   // Add new fields here to avoid breaking the ABI.
 };
 

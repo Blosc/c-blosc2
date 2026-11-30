@@ -780,7 +780,7 @@ void *new_header_frame(blosc2_schunk *schunk, blosc2_frame_s *frame) {
   uint8_t* codec_meta = h2 + FRAME_CODEC_META;
   *codec_meta = schunk->compcode_meta;
 
-  // Other flags 2 (byte 0x55): bit 0 = use_dict, bit 1 = chain active
+  // Other flags 2 (byte 0x55): bit 0 = use_dict, bit 1 = wrapping active
   h2[FRAME_OTHER_FLAGS2] = (schunk->use_dict ? FRAME_USE_DICT : 0) |
                            (schunk->compcode2 != 0 ? FRAME_USE_CRYPTO : 0);
 
@@ -2033,7 +2033,7 @@ int64_t frame_from_schunk(blosc2_schunk *schunk, blosc2_frame_s *frame) {
     h2[FRAME_FLAGS] &= (uint8_t)~FRAME_VARIABLE_CHUNKS;
   }
   if (schunk->compcode2 != 0) {
-    // Chained frames take the version-4 nibble; the VL_BLOCKS / VARIABLE_CHUNKS bits
+    // Wrapped frames take the version-4 nibble; the VL_BLOCKS / VARIABLE_CHUNKS bits
     // around it were already set correctly by new_header_frame().
     h2[FRAME_FLAGS] = (uint8_t)((h2[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
   }
@@ -2961,13 +2961,13 @@ static int validate_offsets_chunk(blosc2_frame_s* frame, int32_t header_len, int
 }
 
 
-/* Validate the chain-active bit against the frame version and the reserved crypto
- * metalayer, and populate schunk->compcode2 when a chain is present. */
-static int frame_apply_chain_state(blosc2_frame_s* frame, blosc2_schunk* schunk,
-                                   const blosc2_io *io) {
+/* Validate the wrap-active bit against the frame version and the reserved crypto
+ * metalayer, and populate schunk->compcode2 when wrapping is present. */
+static int frame_apply_wrap_state(blosc2_frame_s* frame, blosc2_schunk* schunk,
+                                  const blosc2_io *io) {
   if (frame->format_version < BLOSC2_VERSION_FRAME_FORMAT_FLAGS) {
     if (frame->use_crypto) {
-      BLOSC_TRACE_ERROR("Chain-active bit set on a pre-v4 frame.");
+      BLOSC_TRACE_ERROR("Wrap-active bit set on a pre-v4 frame.");
       return BLOSC2_ERROR_INVALID_HEADER;
     }
     return 0;
@@ -2982,7 +2982,7 @@ static int frame_apply_chain_state(blosc2_frame_s* frame, blosc2_schunk* schunk,
   int nmetalayer = blosc2_meta_exists(schunk, BLOSC2_CRYPTO_METALAYER);
   if (frame->use_crypto) {
     if (nmetalayer < 0) {
-      BLOSC_TRACE_ERROR("Chained frame without the reserved crypto metalayer.");
+      BLOSC_TRACE_ERROR("Wrapped frame without the reserved crypto metalayer.");
       return BLOSC2_ERROR_INVALID_HEADER;
     }
     blosc2_metalayer *metalayer = schunk->metalayers[nmetalayer];
@@ -2996,7 +2996,7 @@ static int frame_apply_chain_state(blosc2_frame_s* frame, blosc2_schunk* schunk,
     return 0;
   }
   if (nmetalayer >= 0) {
-    BLOSC_TRACE_ERROR("Reserved crypto metalayer on a frame without the chain-active bit.");
+    BLOSC_TRACE_ERROR("Reserved crypto metalayer on a frame without the wrap-active bit.");
     return BLOSC2_ERROR_INVALID_HEADER;
   }
   return 0;
@@ -3028,9 +3028,9 @@ blosc2_schunk* frame_to_schunk(blosc2_frame_s* frame, bool copy, const blosc2_io
     BLOSC_TRACE_ERROR("Unable to get meta info from frame.");
     goto error;
   }
-  rc = frame_apply_chain_state(frame, schunk, udio);
+  rc = frame_apply_wrap_state(frame, schunk, udio);
   if (rc < 0) {
-    BLOSC_TRACE_ERROR("Unable to validate the chain state of the frame.");
+    BLOSC_TRACE_ERROR("Unable to validate the wrap state of the frame.");
     goto error;
   }
   int64_t nchunks = schunk->nchunks;
@@ -3304,7 +3304,7 @@ blosc2_schunk* frame_to_schunk(blosc2_frame_s* frame, bool copy, const blosc2_io
   schunk->blocksize = blocksize;
 
   out:
-  // frame_apply_chain_state() may have parsed metalayers already; this path
+  // frame_apply_wrap_state() may have parsed metalayers already; this path
   // expects a fresh array (same free-then-parse pattern as the refresh logic).
   schunk_free_metalayers(schunk);
   rc = frame_get_metalayers(frame, schunk, schunk->storage->io);

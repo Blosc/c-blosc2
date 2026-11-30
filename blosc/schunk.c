@@ -1487,12 +1487,12 @@ int64_t blosc2_schunk_delete_chunk(blosc2_schunk *schunk, int64_t nchunk) {
 
 /* Size the destination buffer for compressing a chunk of `nbytes` with the
    super-chunk's context, accounting for the worst-case per-block expansion of
-   the chain's outer codec (chained chunks cannot fall back to a memcpy'ed chunk). */
+   the outer codec (wrapped chunks cannot fall back to a memcpy'ed chunk). */
 static int32_t chunk_compress_destsize(blosc2_schunk *schunk, int32_t nbytes) {
   if (schunk->cctx->compcode2 == 0) {
     return nbytes + BLOSC2_MAX_OVERHEAD;
   }
-  int32_t chain_expansion = schunk->cctx->codec2_max_expansion;
+  int32_t wrap_expansion = schunk->cctx->codec2_max_expansion;
 
   int32_t blocksize = schunk->cctx->blocksize;
   if (blocksize <= 0 && schunk->cctx->tuner_id == BLOSC_STUNE) {
@@ -1514,7 +1514,7 @@ static int32_t chunk_compress_destsize(blosc2_schunk *schunk, int32_t nbytes) {
   int64_t nstreams = nblocks * schunk->cctx->typesize;
   int64_t destsize = (int64_t)nbytes + BLOSC_EXTENDED_HEADER_LENGTH +
                      4 * nblocks + nstreams * 4 +
-                     nblocks * chain_expansion;
+                     nblocks * wrap_expansion;
   if (destsize > INT32_MAX) {
     destsize = INT32_MAX;
   }
@@ -2473,7 +2473,7 @@ int blosc2_meta_add(blosc2_schunk *schunk, const char *name, uint8_t *content, i
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
-    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for chained-codec metadata.", name);
+    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for wrapped-codec metadata.", name);
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   return meta_add_unlocked(schunk, name, content, content_len);
@@ -2490,7 +2490,7 @@ int blosc2_meta_update(blosc2_schunk *schunk, const char *name, uint8_t *content
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
-    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for chained-codec metadata.", name);
+    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for wrapped-codec metadata.", name);
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   int nmetalayer = blosc2_meta_exists(schunk, name);
@@ -2598,7 +2598,7 @@ int blosc2_vlmeta_add(blosc2_schunk *schunk, const char *name, uint8_t *content,
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
-    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for chained-codec metadata.", name);
+    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for wrapped-codec metadata.", name);
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   int nvlmetalayer = blosc2_vlmeta_exists(schunk, name);
@@ -2758,7 +2758,7 @@ int blosc2_vlmeta_update(blosc2_schunk *schunk, const char *name, uint8_t *conte
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
-    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for chained-codec metadata.", name);
+    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for wrapped-codec metadata.", name);
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   int nvlmetalayer = blosc2_vlmeta_exists(schunk, name);
@@ -2835,7 +2835,7 @@ int blosc2_vlmeta_delete(blosc2_schunk *schunk, const char *name) {
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
-    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for chained-codec metadata.", name);
+    BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for wrapped-codec metadata.", name);
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   int nvlmetalayer = blosc2_vlmeta_exists(schunk, name);

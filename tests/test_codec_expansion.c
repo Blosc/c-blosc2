@@ -50,7 +50,7 @@ static int codec_decoder(const uint8_t* input, int32_t input_len,
 }
 
 /* Codec that actually expands its input with a trailing tag.  Expansion is
-   honored only for the outer codec of a chain (compcode2), so this codec
+   honored only for the outer codec of a wrapped chunk (compcode2), so this codec
    cannot be used as the primary one; it serves to exercise the refusals. */
 static int exp16_encoder(const uint8_t* input, int32_t input_len,
                          uint8_t* output, int32_t output_len,
@@ -198,7 +198,7 @@ CUTEST_TEST_TEST(expansion) {
   CUTEST_ASSERT("Error registering the v2 codec", rc == BLOSC2_ERROR_SUCCESS);
 
   /* The primary codec slot must be a compressor: a codec that declares
-     expansion is honored only as the outer codec of a chain (compcode2).
+     expansion is honored only as the outer codec of a wrapped chunk (compcode2).
      Creating the context is fine; the compression itself is refused. */
   blosc2_cparams cparams = data->cparams;
   cparams.compcode = EXPANSION_CODEC;
@@ -606,7 +606,7 @@ CUTEST_TEST_TEST(expansion) {
     src[i] = i * 33;
   }
 
-  /* Reader-side enforcement for chains: a chunk that carries the chained
+  /* Reader-side enforcement for wrapping: a chunk that carries the wrapped
      flag (chunk format version 7 + bit 1 of the second-flags byte) must
      never claim an encoding that materializes data without the outer codec.
      Special values first.  Header byte 0 = version,
@@ -630,13 +630,13 @@ CUTEST_TEST_TEST(expansion) {
   }
   blosc2_free_ctx(dctx);
 
-  /* Forged: claim the chunk is chained. */
+  /* Forged: claim the chunk is wrapped. */
   special_chunk[0] = BLOSC2_VERSION_FORMAT_FLAGS;
-  special_chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] |= BLOSC2_CHAINED;
+  special_chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] |= BLOSC2_WRAPPED;
   dctx = blosc2_create_dctx(data->dparams);
   CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
   dbytes = blosc2_decompress_ctx(dctx, special_chunk, rc, dest, isize);
-  CUTEST_ASSERT("A chained chunk claiming a special value must be refused",
+  CUTEST_ASSERT("A wrapped chunk claiming a special value must be refused",
                 dbytes == BLOSC2_ERROR_CODEC_EXPANSION);
   blosc2_free_ctx(dctx);
 
@@ -645,7 +645,7 @@ CUTEST_TEST_TEST(expansion) {
   CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
   dbytes = blosc2_getitem_ctx(dctx, special_chunk, rc, 0, 4, dest,
                               4 * (int32_t)sizeof(int32_t));
-  CUTEST_ASSERT("A chained chunk claiming a special value must be refused on partial reads",
+  CUTEST_ASSERT("A wrapped chunk claiming a special value must be refused on partial reads",
                 dbytes == BLOSC2_ERROR_CODEC_EXPANSION);
   blosc2_free_ctx(dctx);
 
@@ -671,13 +671,13 @@ CUTEST_TEST_TEST(expansion) {
   CUTEST_ASSERT("Memcpy'ed chunk data mismatch", memcmp(src, dest, (size_t)isize) == 0);
   blosc2_free_ctx(dctx);
 
-  /* Forged: claim the chunk is chained. */
+  /* Forged: claim the chunk is wrapped. */
   cbuffer[0] = BLOSC2_VERSION_FORMAT_FLAGS;
-  cbuffer[BLOSC2_CHUNK_BLOSC2_FLAGS2] |= BLOSC2_CHAINED;
+  cbuffer[BLOSC2_CHUNK_BLOSC2_FLAGS2] |= BLOSC2_WRAPPED;
   dctx = blosc2_create_dctx(data->dparams);
   CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
   dbytes = blosc2_decompress_ctx(dctx, cbuffer, cbytes, dest, isize);
-  CUTEST_ASSERT("A chained chunk claiming a memcpy'ed payload must be refused",
+  CUTEST_ASSERT("A wrapped chunk claiming a memcpy'ed payload must be refused",
                 dbytes == BLOSC2_ERROR_CODEC_EXPANSION);
   blosc2_free_ctx(dctx);
 
@@ -685,7 +685,7 @@ CUTEST_TEST_TEST(expansion) {
   CUTEST_ASSERT("Error creating the decompression context", dctx != NULL);
   dbytes = blosc2_getitem_ctx(dctx, cbuffer, cbytes, 0, 4, dest,
                               4 * (int32_t)sizeof(int32_t));
-  CUTEST_ASSERT("A chained chunk claiming a memcpy'ed payload must be refused on partial reads",
+  CUTEST_ASSERT("A wrapped chunk claiming a memcpy'ed payload must be refused on partial reads",
                 dbytes == BLOSC2_ERROR_CODEC_EXPANSION);
   blosc2_free_ctx(dctx);
   free(cbuffer);
