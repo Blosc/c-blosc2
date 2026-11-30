@@ -847,5 +847,5 @@ int main(void) {
     s_destroy_tests();
     blosc2_destroy();
     if (packed != NULL) free(packed);
-    return result != NULL;
+    return result != EXIT_SUCCESS;
 }

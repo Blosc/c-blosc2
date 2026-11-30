@@ -1398,5 +1398,5 @@ int main(void) {
     remove_dir_recursive(dir_path);
 
     blosc2_destroy();
-    return 0;
+    return result != EXIT_SUCCESS;
 }
