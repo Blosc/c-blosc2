@@ -41,46 +41,46 @@ static blosc2_schunk* b2_schunks[SCHUNKS_SIZE];
 static bool keep_file = false;
 
 static const char* paths[SCHUNKS_SIZE] = {
-    "/archive/one/data0",
-    "/archive/raw/data1",
-    "/archive/raw/data2",
-    "/archive/processed/chunk0",
-    "/archive/processed/chunk1",
-    "/archive/processed/chunk2",
-    "/archive/public/arr0",
-    "/archive/public/arr1",
-    "/archive/public/arr3",
-    "/archive/extra",
-    "/archive_new/one/data0",
-    "/archive_new/raw/data1",
-    "/archive_new/raw/data2",
-    "/archive_new/processed/chunk0",
-    "/archive_new/processed/chunk1",
-    "/archive_new/processed/chunk2",
-    "/archive_new/public/arr0",
-    "/archive_new/public/arr1",
-    "/archive_new/public/arr3",
-    "/archive_new/extra",
-    "/archive_third/one/data0",
-    "/archive_third/raw/data1",
-    "/archive_third/raw/data2",
-    "/archive_third/processed/chunk0",
-    "/archive_third/processed/chunk1",
-    "/archive_third/processed/chunk2",
-    "/archive_third/public/arr0",
-    "/archive_third/public/arr1",
-    "/archive_third/public/arr3",
-    "/archive_third/extra",
-    "/archive_fourth/one/data0",
-    "/archive_fourth/raw/data1",
-    "/archive_fourth/raw/data2",
-    "/archive_fourth/processed/chunk0",
-    "/archive_fourth/processed/chunk1",
-    "/archive_fourth/processed/chunk2",
-    "/archive_fourth/public/arr0",
-    "/archive_fourth/public/arr1",
-    "/archive_fourth/public/arr3",
-    "/archive_fourth/extra",
+    "archive/one/data0",
+    "archive/raw/data1",
+    "archive/raw/data2",
+    "archive/processed/chunk0",
+    "archive/processed/chunk1",
+    "archive/processed/chunk2",
+    "archive/public/arr0",
+    "archive/public/arr1",
+    "archive/public/arr3",
+    "archive/extra",
+    "archive_new/one/data0",
+    "archive_new/raw/data1",
+    "archive_new/raw/data2",
+    "archive_new/processed/chunk0",
+    "archive_new/processed/chunk1",
+    "archive_new/processed/chunk2",
+    "archive_new/public/arr0",
+    "archive_new/public/arr1",
+    "archive_new/public/arr3",
+    "archive_new/extra",
+    "archive_third/one/data0",
+    "archive_third/raw/data1",
+    "archive_third/raw/data2",
+    "archive_third/processed/chunk0",
+    "archive_third/processed/chunk1",
+    "archive_third/processed/chunk2",
+    "archive_third/public/arr0",
+    "archive_third/public/arr1",
+    "archive_third/public/arr3",
+    "archive_third/extra",
+    "archive_fourth/one/data0",
+    "archive_fourth/raw/data1",
+    "archive_fourth/raw/data2",
+    "archive_fourth/processed/chunk0",
+    "archive_fourth/processed/chunk1",
+    "archive_fourth/processed/chunk2",
+    "archive_fourth/public/arr0",
+    "archive_fourth/public/arr1",
+    "archive_fourth/public/arr3",
+    "archive_fourth/extra",
 };
 
 static const uint8_t* archive_path = (const uint8_t*)"archive.b2z";
@@ -983,57 +983,43 @@ static char* test_dict_store_contains_key_memory(void) {
     return EXIT_SUCCESS;
 }
 
-static char* test_dict_store_key_normalization_memory(void) {
+static char* test_dict_store_keys_general_memory(void) {
     mu_assert("ERROR: Could not create an in-memory dict_store",
         blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
 
-    mu_assert("ERROR: Could not set a schunk with a canonical key",
+    /* Keys are stored verbatim: distinct spellings are distinct keys */
+    mu_assert("ERROR: Could not set a schunk with a key",
         blosc2_dict_store_set(ds, (const uint8_t*)"a/b/c", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
-    mu_assert("ERROR: Could not set a schunk with another key",
-        blosc2_dict_store_set(ds, (const uint8_t*)"x/y", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[1]}) == 0);
-    mu_assert("ERROR: Unexpected length after inserting the schunks",
+    mu_assert("ERROR: Could not set a schunk with a leading-slash key",
+        blosc2_dict_store_set(ds, (const uint8_t*)"//a/b/c", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[1]}) == 0);
+    mu_assert("ERROR: Unexpected length after inserting distinct keys",
         blosc2_dict_store_get_length(ds) == 2);
 
-    /* Equivalent spellings must address the very same entry */
-    static const uint8_t* equivalents[] = {
-        (const uint8_t*)"a/b/c",
-        (const uint8_t*)"/a/b/c",
-        (const uint8_t*)"a//b/c",
-        (const uint8_t*)"a/./b/c",
-        (const uint8_t*)"//a/b/c",
-    };
-    for (size_t i = 0; i < ARRAY_SIZE(equivalents); i+=1) {
-        mu_assert("ERROR: contains_key() failed for an equivalent key",
-            blosc2_dict_store_contains_key(ds, equivalents[i]));
+    mu_assert("ERROR: contains_key() must find 'a/b/c'",
+        blosc2_dict_store_contains_key(ds, (const uint8_t*)"a/b/c"));
+    mu_assert("ERROR: contains_key() must find '//a/b/c' as a distinct key",
+        blosc2_dict_store_contains_key(ds, (const uint8_t*)"//a/b/c"));
 
-        blosc2_store_value item = {0};
-        mu_assert("ERROR: get() failed for an equivalent key",
-            blosc2_dict_store_get(ds, equivalents[i], &item) == 0);
-        mu_assert("ERROR: get() returned a wrong schunk for an equivalent key",
-            item.schunk == b2_schunks[0]);
-    }
+    blosc2_store_value item = {0};
+    mu_assert("ERROR: Could not get 'a/b/c'",
+        blosc2_dict_store_get(ds, (const uint8_t*)"a/b/c", &item) == 0);
+    mu_assert("ERROR: 'a/b/c' maps to the wrong schunk", item.schunk == b2_schunks[0]);
 
-    mu_assert("ERROR: contains_key() failed for a leading-slash variant",
-        blosc2_dict_store_contains_key(ds, (const uint8_t*)"/x/y"));
-    mu_assert("ERROR: The length changed after the equivalent lookups",
-        blosc2_dict_store_get_length(ds) == 2);
+    item = (blosc2_store_value){0};
+    mu_assert("ERROR: get() must fail for a non-inserted spelling",
+        blosc2_dict_store_get(ds, (const uint8_t*)"/a/b/c", &item) == BLOSC2_ERROR_NOT_FOUND);
 
-    /* Removing through an equivalent spelling removes the canonical entry */
-    mu_assert("ERROR: remove() failed for an equivalent key",
-        blosc2_dict_store_remove(ds, (const uint8_t*)"a/./b/./c") == 0);
-    mu_assert("ERROR: The key was not removed",
-        !blosc2_dict_store_contains_key(ds, (const uint8_t*)"a/b/c"));
-    mu_assert("ERROR: Unexpected length after removing a key",
-        blosc2_dict_store_get_length(ds) == 1);
+    /* Relative paths, including '..', are accepted verbatim */
+    mu_assert("ERROR: Could not set a relative key with '..'",
+        blosc2_dict_store_set(ds, (const uint8_t*)"a/../b", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[2]}) == 0);
+    mu_assert("ERROR: contains_key() must find 'a/../b'",
+        blosc2_dict_store_contains_key(ds, (const uint8_t*)"a/../b"));
+    mu_assert("ERROR: 'a/b' must not alias 'a/../b'",
+        !blosc2_dict_store_contains_key(ds, (const uint8_t*)"a/b"));
 
-    /* Invalid keys must be rejected */
+    /* Only the empty key is rejected */
     mu_assert("ERROR: set() must reject an empty key",
         blosc2_dict_store_set(ds, (const uint8_t*)"", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[2]}) == BLOSC2_ERROR_INVALID_PARAM);
-    mu_assert("ERROR: set() must reject a key that escapes the root",
-        blosc2_dict_store_set(ds, (const uint8_t*)"a/../../b", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[2]}) != 0);
-    mu_assert("ERROR: contains_key() must return false for an invalid key",
-        !blosc2_dict_store_contains_key(ds, (const uint8_t*)"a/../../b"));
-
 
     return EXIT_SUCCESS;
 }
@@ -1739,6 +1725,55 @@ static char* test_dict_store_close_b2z_preserves_original(void) {
 #endif
 }
 
+static char* test_dict_store_embed_threshold_key(void) {
+    blosc2_storage storage = {0};
+    storage.contiguous = true;
+    storage.cparams = &cparams;
+    storage.dparams = &dparams;
+    storage.io = &io;
+    blosc2_schunk* small = blosc2_schunk_new(&storage);
+    uint8_t small_data[16] = {0};
+    blosc2_schunk_append_buffer(small, small_data, sizeof(small_data));
+
+    mu_assert("ERROR: Could not create an in-memory dict_store with an EmbedStore",
+        blosc2_dict_store_new(&ds, NULL, NULL, threshold) == 0);
+
+    const uint8_t* key = (const uint8_t*)"sample";
+
+    /* Value >= threshold: it goes to the ordinary map */
+    mu_assert("ERROR: Could not set a big value under a relative key",
+        blosc2_dict_store_set(ds, key, &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
+    mu_assert("ERROR: contains_key() must find a key stored in the map",
+        blosc2_dict_store_contains_key(ds, key));
+    blosc2_store_value item = {0};
+    mu_assert("ERROR: get() must find the key that set() stored in the map",
+        blosc2_dict_store_get(ds, key, &item) == 0);
+    mu_assert("ERROR: get() returned a wrong schunk from the map", item.schunk == b2_schunks[0]);
+
+    /* Same key, value < threshold: it moves to the EmbedStore */
+    mu_assert("ERROR: Could not overwrite with a small value under the same key",
+        blosc2_dict_store_set(ds, key, &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = small}) == 0);
+    mu_assert("ERROR: The length changed when moving the key across the threshold",
+        blosc2_dict_store_get_length(ds) == 1);
+    item = (blosc2_store_value){0};
+    mu_assert("ERROR: get() must find the key that set() stored in the EmbedStore",
+        blosc2_dict_store_get(ds, key, &item) == 0);
+    mu_assert("ERROR: get() returned a wrong schunk from the EmbedStore",
+        item.tag == BLOSC2_STORE_VALUE_SCHUNK && item.schunk != NULL && item.schunk->nbytes == (int64_t)sizeof(small_data));
+    blosc2_schunk_free(item.schunk);
+
+    /* And back to the map */
+    mu_assert("ERROR: Could not overwrite back with a big value",
+        blosc2_dict_store_set(ds, key, &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[1]}) == 0);
+    item = (blosc2_store_value){0};
+    mu_assert("ERROR: get() must find the key after moving it back to the map",
+        blosc2_dict_store_get(ds, key, &item) == 0);
+    mu_assert("ERROR: get() returned a wrong schunk after moving back", item.schunk == b2_schunks[1]);
+
+    blosc2_schunk_free(small);
+    return EXIT_SUCCESS;
+}
+
 static char* all_tests(void) {
     /* Tests when the dict_store data structure only stores data in memory */
     RUN_TEST(test_dict_store_new_memory);
@@ -1753,7 +1788,7 @@ static char* all_tests(void) {
 
     RUN_TEST(test_dict_store_contains_key_memory);
 
-    RUN_TEST(test_dict_store_key_normalization_memory);
+    RUN_TEST(test_dict_store_keys_general_memory);
 
     RUN_TEST(test_dict_store_overwrite_memory);
 
@@ -1810,6 +1845,8 @@ static char* all_tests(void) {
     RUN_TEST(test_dict_store_to_buffer_null_size);
 
     RUN_TEST(test_dict_store_close_b2z_preserves_original);
+
+    RUN_TEST(test_dict_store_embed_threshold_key);
 
     return EXIT_SUCCESS;
 }

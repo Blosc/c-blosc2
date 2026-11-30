@@ -26,8 +26,6 @@ typedef b2_es_value value;
 
 static const char* s_vlmeta_key_msgpack_dict = "estore_metadata";
 static const char* s_meta_key_version = "b2embed";
-static const char s_invalid_key_chars[] = ":\0\n\r\t"; // TODO: Check if '.' and ".." should be admitted (recall that ".." is not a character, it is a string)
-static const size_t s_invalid_key_chars_size = sizeof(s_invalid_key_chars) - 1;
 
 static value s_value_create_local(size_t offset, size_t length) {
     return (value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .f_local = { .offset = offset, .length = length }};
@@ -82,33 +80,6 @@ static int s_embed_alloc(embed_store** pes, blosc2_schunk* schunk) {
     es->schunk = schunk;
     *pes = es;
     return BLOSC2_ERROR_SUCCESS;
-}
-
-static bool s_embed_key_is_valid(const uint8_t* key) {
-    size_t key_len = strlen((const char*)key);
-    if (key_len == 0) {
-        BLOSC_TRACE_ERROR("Key cannot be empty");
-        return false;
-    }
-    if (key[0] != '/') {
-        BLOSC_TRACE_ERROR("The key must always start with '/'");
-        return false;
-    }
-    if (key_len > 1 && key[key_len - 1] == '/') {
-        BLOSC_TRACE_ERROR("Unless the key is the root key, it cannot end with a '/'");
-        return false;
-    }
-    // TODO: Maybe use a better method (hash tables?... maybe?)
-    for (size_t i = 0; i < key_len; i+=1) {
-        for (size_t j = 0; j < s_invalid_key_chars_size; j+=1) {
-            if (key[i] == s_invalid_key_chars[j]) {
-                BLOSC_TRACE_ERROR("Key cannot contain '%c'", s_invalid_key_chars[j]);
-                return false;
-            }
-        }
-    }
-
-    return true;
 }
 
 static int s_embed_load_local_schunk(blosc2_schunk* origin, b2_es_value_local local, blosc2_schunk** destination) {
@@ -325,10 +296,6 @@ static int s_embed_check_set_op(embed_store* estore, const uint8_t* key) {
         return BLOSC2_ERROR_INVALID_PARAM;
     }
 
-    if (!s_embed_key_is_valid(key)) {
-        BLOSC_TRACE_ERROR("Key '%s' is invalid", (const char*)key);
-        return BLOSC2_ERROR_INVALID_PARAM;
-    }
     if (hash_map_contains_key(&estore->hm, key)) {
         BLOSC_TRACE_ERROR("EmbedStore already contains key '%s'", (const char*)key);
         return BLOSC2_ERROR_INVALID_PARAM;
@@ -692,10 +659,6 @@ bool blosc2_embed_store_contains_key(blosc2_embed_store* estore, const uint8_t* 
         BLOSC_TRACE_ERROR("Neither es nor key can be equal to NULL");
         return BLOSC2_ERROR_NULL_POINTER;
     }
-    if (!s_embed_key_is_valid(key)) {
-        BLOSC_TRACE_ERROR("Key '%s' is invalid", (const char*)key);
-        return false;
-    }
     return hash_map_contains_key(&estore->hm, key);
 }
 
@@ -703,11 +666,6 @@ int blosc2_embed_store_get(blosc2_embed_store* estore, const uint8_t* key, blosc
     if (estore == NULL || key == NULL || item == NULL) {
         BLOSC_TRACE_ERROR("Neither es, nor key, nor pschunk can be equal to NULL");
         return BLOSC2_ERROR_NULL_POINTER;
-    }
-
-    if (!s_embed_key_is_valid(key)) {
-        BLOSC_TRACE_ERROR("Key '%s' is invalid", (const char*)key);
-        return BLOSC2_ERROR_INVALID_PARAM;
     }
 
     value *pval = (value*)hash_map_get(&estore->hm, key);
@@ -760,12 +718,6 @@ int blosc2_embed_store_remove(blosc2_embed_store* estore, const uint8_t* key) {
         BLOSC_TRACE_ERROR("Cannot remove element when open_mode is RDONLY");
         return BLOSC2_ERROR_INVALID_PARAM;
     }
-    // Just removes an entry from the map.
-    if (!s_embed_key_is_valid(key)) {
-        BLOSC_TRACE_ERROR("Key '%s' is invalid", (const char*)key);
-        return BLOSC2_ERROR_INVALID_PARAM;
-    }
-
     value val = {0};
     bool removed = hash_map_remove_take(&estore->hm, key, &val);
     if (removed) {

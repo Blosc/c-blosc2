@@ -11,7 +11,6 @@
 #include "dict-store-private.h"
 #include <embed-store/embed-store-private.h>
 #include <utils/filesystem.h>
-#include <utils/key.h>
 #include <utils/string_manipulation.h>
 #include <utils/ziputils.h>
 #include <inttypes.h>
@@ -114,31 +113,6 @@ static int s_add_extension_to_key(const uint8_t* key, blosc2_schunk* container, 
         *length = strlen((const char*)*pkey_with_extension);
     }
     return BLOSC2_ERROR_SUCCESS;
-}
-
-/* Resolve `key` to its canonical form. When `key` is already canonical, *out
-   borrows it and *owned is set to NULL; otherwise *out points to a malloc-ed
-   copy stored in *owned that the caller must release. Returns 0 on success. */
-static int s_resolve_key(const uint8_t* key, const uint8_t** out, uint8_t** owned) {
-    *owned = NULL;
-    if (key_is_canonical(key)) {
-        *out = key;
-        return BLOSC2_ERROR_SUCCESS;
-    }
-    int rc = key_normalize_copy(key, owned);
-    if (rc < 0) {
-        return rc;
-    }
-    *out = *owned;
-    return BLOSC2_ERROR_SUCCESS;
-}
-
-/* Return a malloc-ed canonical copy of `key`, owned by the caller. */
-static int s_canonical_key_copy(const uint8_t* key, uint8_t** out) {
-    if (key_is_canonical(key)) {
-        return string_duplicate(key, out);
-    }
-    return key_normalize_copy(key, out);
 }
 
 static b2_ds_storage_type s_get_storage_type_from_extension(const uint8_t* urlpath) {
@@ -698,7 +672,6 @@ static int s_open_rdwr_b2z(dict_store **ds, const uint8_t* urlpath) {
 
     while (ziputils_reader_iter_next(iter)) {
         b2_ds_value val = {0};
-        uint8_t* key_with_extension = NULL;
         uint8_t* key = NULL;
 
         error_code = ziputils_reader_iter_get_filename(iter, &val.f_dir.localpath, &val.f_dir.localpath_length);
@@ -743,15 +716,7 @@ static int s_open_rdwr_b2z(dict_store **ds, const uint8_t* urlpath) {
             continue;
         }
 
-        error_code = key_normalize_copy(val.f_dir.localpath, &key_with_extension);
-        if (error_code != 0) {
-            BLOSC_TRACE_ERROR("Could not process and validate key %s", (const char*)val.f_dir.localpath);
-            free((void*)val.f_dir.localpath);
-            if (key_with_extension != NULL) free((void*)key_with_extension);
-            goto cleanup;
-        }
-        error_code = string_remove_extension(key_with_extension, (uint8_t**)&key);
-        free((void*)key_with_extension);
+        error_code = string_remove_extension(val.f_dir.localpath, (uint8_t**)&key);
         if (error_code != 0) {
             BLOSC_TRACE_ERROR("Could not remove extension");
             free((void*)val.f_dir.localpath);
@@ -1578,20 +1543,10 @@ int blosc2_dict_store_get_storage_type(blosc2_dict_store *dstore) {
 bool blosc2_dict_store_contains_key(blosc2_dict_store *dstore, const uint8_t* key) {
     if (dstore == NULL || key == NULL) return false;
 
-    /* Keep the same key handling as get()/set()/remove(): the EmbedStore is
-       queried with the raw key, and the dict_store map with the canonical one. */
     if (dstore->estore != NULL && blosc2_embed_store_contains_key(dstore->estore, key)) {
         return true;
     }
-
-    const uint8_t* canonical_key = NULL;
-    uint8_t* owned_key = NULL;
-    if (s_resolve_key(key, &canonical_key, &owned_key) != BLOSC2_ERROR_SUCCESS) {
-        return false;
-    }
-    bool contains = hash_map_contains_key(&dstore->map, canonical_key);
-    free(owned_key);
-    return contains;
+    return hash_map_contains_key(&dstore->map, key);
 }
 
 int blosc2_dict_store_to_b2z(blosc2_dict_store *dstore, const uint8_t* destination_urlpath) {
@@ -1791,20 +1746,6 @@ int blosc2_dict_store_from_buffer(blosc2_dict_store** dstore, void* buffer, size
             goto cleanup;
         }
 
-        size_t out_length = 0;
-        error_code = key_normalize_inplace(filename, &out_length);
-        if (error_code == BLOSC2_ERROR_INVALID_PARAM) {
-            BLOSC_TRACE_ERROR("Parameter is not valid, ignoring...");
-            error_code = BLOSC2_ERROR_SUCCESS;
-            free(filename);
-            continue;
-        }
-        if (error_code != BLOSC2_ERROR_SUCCESS) {
-            BLOSC_TRACE_ERROR("Could not normalize key %s", (const char*)filename);
-            free(filename);
-            goto cleanup;
-        }
-
         val.f_zip.offset = (int64_t)ziputils_reader_iter_get_offset(iter);
         val.f_zip.length = ziputils_reader_iter_get_length(iter);
 
@@ -1855,15 +1796,7 @@ int blosc2_dict_store_get(blosc2_dict_store* dstore, const uint8_t* key, blosc2_
     }
     // EmbedStore END
 
-    const uint8_t* canonical_key = NULL;
-    uint8_t* owned_key = NULL;
-    error_code = s_resolve_key(key, &canonical_key, &owned_key);
-    if (error_code < 0) {
-        BLOSC_TRACE_ERROR("Could not normalize key");
-        return error_code;
-    }
-    b2_ds_value* value = hash_map_get(&dstore->map, canonical_key);
-    free(owned_key);
+    b2_ds_value* value = hash_map_get(&dstore->map, key);
 
     if (value == NULL) {
         return BLOSC2_ERROR_NOT_FOUND;
@@ -1891,10 +1824,10 @@ int blosc2_dict_store_set( blosc2_dict_store* ds, const uint8_t* key, blosc2_sto
         return BLOSC2_ERROR_INVALID_PARAM;
     }
 
-    // The map keys are canonical, and the canonical key is also needed to evict
-    // a stale copy from the level that no longer owns the key.
+    // The map owns a copy of the key; keep it also to evict a stale copy from
+    // the level that no longer owns the key.
     uint8_t* processed_key = NULL;
-    int error_code = s_canonical_key_copy(key, &processed_key);
+    int error_code = string_duplicate(key, &processed_key);
     if (error_code != 0) {
         return error_code;
     }
@@ -2001,32 +1934,23 @@ int blosc2_dict_store_remove( blosc2_dict_store* ds, const uint8_t* key ) {
     }
     // EmbedStore END
 
-    const uint8_t* canonical_key = NULL;
-    uint8_t* owned_key = NULL;
-    error_code = s_resolve_key(key, &canonical_key, &owned_key);
-    if (error_code != BLOSC2_ERROR_SUCCESS) {
-        BLOSC_TRACE_ERROR("Could not process and validate key");
-        return error_code;
-    }
-
     switch (ds->storage_type) {
         case B2_DS_B2Z:
         case B2_DS_B2D:
-            error_code = s_remove_b2x(ds, canonical_key);
+            error_code = s_remove_b2x(ds, key);
             if (error_code < 0) {
                 BLOSC_TRACE_ERROR("Could not remove element with key  %s", (const char*)key);
             }
             break;
         case B2_DS_MEMORY_SPARSE:
             // This returns true if deleted, false if not. It cannot fail in MEMORY_SPARSE
-            hash_map_remove(&ds->map, canonical_key);
+            hash_map_remove(&ds->map, key);
             break;
         default:
             BLOSC_TRACE_ERROR("Invalid storage_type detected");
             error_code = BLOSC2_ERROR_INVALID_PARAM;
     }
 
-    free(owned_key);
     return error_code;
 }
 
