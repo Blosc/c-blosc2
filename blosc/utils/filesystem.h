@@ -35,7 +35,7 @@
 #define RMDIR(path) rmdir(path)
 #define STAT(filename, buf) stat(filename, buf)
 #define GETPID() getpid()
-#define OPEN(path) open((path), O_RDWR | O_CREAT | O_EXCL )
+#define OPEN(path) open((path), O_RDWR | O_CREAT | O_EXCL, 0600)
 #define FSYNC(fd) fsync(fd)
 #define CLOSE(fd) close(fd)
 #endif
