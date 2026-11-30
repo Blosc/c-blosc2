@@ -11,6 +11,7 @@
 #include "dict-store-private.h"
 #include <embed-store/embed-store-private.h>
 #include <utils/filesystem.h>
+#include <utils/key.h>
 #include <utils/string_manipulation.h>
 #include <utils/ziputils.h>
 #include <inttypes.h>
@@ -24,6 +25,8 @@
 
 #include <b2nd.h>
 #include <fcntl.h>
+
+#include "key.h"
 
 typedef blosc2_dict_store dict_store;
 
@@ -115,6 +118,31 @@ static int s_add_extension_to_key(const uint8_t* key, blosc2_schunk* container, 
     return BLOSC2_ERROR_SUCCESS;
 }
 
+/* Resolve `key` to its canonical form. When `key` is already canonical, *out
+   borrows it and *owned is set to NULL; otherwise *out points to a malloc-ed
+   copy stored in *owned that the caller must release. Returns 0 on success. */
+static int s_resolve_key(const uint8_t* key, const uint8_t** out, uint8_t** owned) {
+    *owned = NULL;
+    if (key_is_canonical(key)) {
+        *out = key;
+        return BLOSC2_ERROR_SUCCESS;
+    }
+    int rc = key_normalize_copy(key, owned);
+    if (rc < 0) {
+        return rc;
+    }
+    *out = *owned;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+/* Return a malloc-ed canonical copy of `key`, owned by the caller. */
+static int s_canonical_key_copy(const uint8_t* key, uint8_t** out) {
+    if (key_is_canonical(key)) {
+        return string_duplicate(key, out);
+    }
+    return key_normalize_copy(key, out);
+}
+
 static blosc2_ds_storage_type s_get_storage_type_from_extension(const uint8_t* urlpath) {
     if (string_has_extension(urlpath, b2z_extension)) {
         return BLOSC2_DS_B2Z;
@@ -124,8 +152,6 @@ static blosc2_ds_storage_type s_get_storage_type_from_extension(const uint8_t* u
     }
     return -1;
 }
-
-static int s_persist_embed_store(blosc2_embed_store* estore, const uint8_t* urlpath, size_t urlpath_length);
 
 static int s_zip_write_all_pairs(const dict_store *ds, zip_archive *za) {
     assert(ds != NULL && za != NULL);
@@ -811,7 +837,7 @@ static int s_open(dict_store** ds, const uint8_t* urlpath, blosc2_ds_storage_typ
 
     // The existence policy depends on the mode: RDONLY/RDWR require the path to
     // exist, while WRONLY requires it not to.
-    int inode = fs_file_exists(urlpath);
+    int inode = fs_file_exists((const char*)urlpath);
     switch (mode) {
         case BLOSC2_STORE_OPEN_MODE_RDONLY:
         case BLOSC2_STORE_OPEN_MODE_RDWR:
@@ -862,6 +888,7 @@ static int s_get_mem_contiguous(const dict_store *ds, b2_ds_value* value, blosc2
         return BLOSC2_ERROR_MEMORY_ALLOC;
     }
     s_blosc2_store_value_set_local(item, schunk);
+    item->owned = true;
     return BLOSC2_ERROR_SUCCESS;
 }
 
@@ -906,6 +933,7 @@ static int s_get_b2x(dict_store *ds, b2_ds_value* value, blosc2_store_value* ite
         error_code = BLOSC2_ERROR_FILE_OPEN;
     } else {
         s_blosc2_store_value_set_local(item, schunk);
+        item->owned = true;
     }
     if (free_path) free((void*)path);
     return error_code;
@@ -919,6 +947,7 @@ static int s_get_from_value(dict_store* ds, b2_ds_value* value, blosc2_store_val
     switch (ds->storage_type) {
     case BLOSC2_DS_MEMORY_SPARSE:
         s_blosc2_store_value_set_local(item, value->f_mem.schunk);
+        item->owned = false;  // borrowed from the caller
         break;
     case BLOSC2_DS_MEMORY_CONTIGUOUS:
         rc = s_get_mem_contiguous(ds, value, item);
@@ -1025,6 +1054,34 @@ static int s_to_b2z_from_mem(dict_store *ds, const uint8_t* destination_urlpath)
     return error_code;
 }
 
+static int s_persist_embed_store( blosc2_embed_store* estore, const uint8_t* urlpath, size_t urlpath_length ) {
+    assert(estore != NULL);
+    assert(urlpath != NULL);
+
+    (void)urlpath_length;  // no longer needed now that the path is built with fs_path_join
+
+    int rc = blosc2_embed_store_close(estore);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not close EmbedStore");
+        return rc;
+    }
+    char* concat = NULL;
+    rc = fs_path_join((const char*)urlpath, (const char*)b2e_name, &concat);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not allocate memory to concat paths");
+        return rc;
+    }
+
+    int64_t fileframe_size = blosc2_embed_store_to_file(estore, (const uint8_t*)concat);
+    if (fileframe_size < 0) {
+        BLOSC_TRACE_ERROR("There was an error while persisting the EmbedStore to %s", (const char*)concat);
+        rc = (int)fileframe_size;
+    }
+    free(concat);
+
+    return rc;
+}
+
 static int s_to_b2z_from_b2d(dict_store *ds, const uint8_t* destination_urlpath) {
     assert(ds != NULL && destination_urlpath != NULL);
 
@@ -1089,7 +1146,7 @@ static int s_to_b2d_from_memory(dict_store *ds, const uint8_t* destination_urlpa
     }
     if (rc < 0) {
         BLOSC_TRACE_ERROR("There was an error creating a b2d from memory");
-        if (fs_file_exists(destination_urlpath) == BLOSC2_ERROR_SUCCESS) {
+        if (fs_file_exists((const char*)destination_urlpath) == BLOSC2_ERROR_SUCCESS) {
             fs_remove_dir_recursive((const char*)destination_urlpath);
         }
     }
@@ -1171,7 +1228,7 @@ static int s_to_b2d_from_b2z(dict_store *ds, const uint8_t* destination_urlpath)
 
     if (error_code != 0) {
         BLOSC_TRACE_ERROR("Could not convert the b2z dictionary to a b2d directory");
-        if (fs_file_exists(destination_urlpath) == BLOSC2_ERROR_SUCCESS) {
+        if (fs_file_exists((const char*)destination_urlpath) == BLOSC2_ERROR_SUCCESS) {
             fs_remove_dir_recursive((const char*)destination_urlpath);
         }
     }
@@ -1214,34 +1271,6 @@ static int s_remove_b2x(dict_store* ds, const uint8_t* key) {
         hash_map_remove(&ds->map, key);
     }
     return error_code;
-}
-
-static int s_persist_embed_store( blosc2_embed_store* estore, const uint8_t* urlpath, size_t urlpath_length ) {
-    assert(estore != NULL);
-    assert(urlpath != NULL);
-
-    (void)urlpath_length;  // no longer needed now that the path is built with fs_path_join
-
-    int rc = blosc2_embed_store_close(estore);
-    if (rc < 0) {
-        BLOSC_TRACE_ERROR("Could not close EmbedStore");
-        return rc;
-    }
-    char* concat = NULL;
-    rc = fs_path_join((const char*)urlpath, (const char*)b2e_name, &concat);
-    if (rc < 0) {
-        BLOSC_TRACE_ERROR("Could not allocate memory to concat paths");
-        return rc;
-    }
-
-    int64_t fileframe_size = blosc2_embed_store_to_file(estore, (const uint8_t*)concat);
-    if (fileframe_size < 0) {
-        BLOSC_TRACE_ERROR("There was an error while persisting the EmbedStore to %s", (const char*)concat);
-        rc = (int)fileframe_size;
-    }
-    free(concat);
-
-    return rc;
 }
 
 static int s_close_b2z( dict_store *ds ) {
@@ -1383,7 +1412,7 @@ int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, bl
             BLOSC_TRACE_ERROR("urlpath must contain an extension, either b2z or b2d");
             return BLOSC2_ERROR_INVALID_PARAM;
         }
-        if (urlpath[0] == '\0' || fs_file_exists(urlpath) == BLOSC2_ERROR_SUCCESS) {
+        if (urlpath[0] == '\0' || fs_file_exists((const char*)urlpath) == BLOSC2_ERROR_SUCCESS) {
             BLOSC_TRACE_ERROR("urlpath cannot be equal to the empty string");
             return BLOSC2_ERROR_INVALID_PARAM;
         }
@@ -1545,10 +1574,20 @@ int blosc2_dict_store_get_storage_type(blosc2_dict_store *dstore) {
 bool blosc2_dict_store_contains_key(blosc2_dict_store *dstore, const uint8_t* key) {
     if (dstore == NULL || key == NULL) return false;
 
-    if (dstore->estore != NULL && blosc2_embed_store_contains_key(dstore->estore, key)) {
-        return true;
+    const uint8_t* canonical_key = NULL;
+    uint8_t* owned_key = NULL;
+    if (s_resolve_key(key, &canonical_key, &owned_key) != BLOSC2_ERROR_SUCCESS) {
+        return false;
     }
-    return hash_map_contains_key(&dstore->map, key);
+
+    bool contains = false;
+    if (dstore->estore != NULL && blosc2_embed_store_contains_key(dstore->estore, canonical_key)) {
+        contains = true;
+    } else {
+        contains = hash_map_contains_key(&dstore->map, canonical_key);
+    }
+    free(owned_key);
+    return contains;
 }
 
 int blosc2_dict_store_to_b2z(blosc2_dict_store *dstore, const uint8_t* destination_urlpath) {
@@ -1560,7 +1599,7 @@ int blosc2_dict_store_to_b2z(blosc2_dict_store *dstore, const uint8_t* destinati
         BLOSC_TRACE_ERROR("destination_urlpath does not contain b2z as an extension");
         return BLOSC2_ERROR_INVALID_PARAM;
     }
-    if (fs_file_exists(destination_urlpath) == 0) {
+    if (fs_file_exists((const char*)destination_urlpath) == 0) {
         BLOSC_TRACE_ERROR("%s already exists in the filesystem, aborting...", (const char*)destination_urlpath);
         return BLOSC2_ERROR_FILE_WRITE;
     }
@@ -1599,7 +1638,7 @@ int blosc2_dict_store_to_b2d(blosc2_dict_store *dstore, const uint8_t* destinati
         BLOSC_TRACE_ERROR("destination_urlpath does not contain b2d as an extension");
         return BLOSC2_ERROR_INVALID_PARAM;
     }
-    if (fs_file_exists(destination_urlpath) == 0) {
+    if (fs_file_exists((const char*)destination_urlpath) == 0) {
         BLOSC_TRACE_ERROR("%s already exists in the filesystem, aborting...", (const char*)destination_urlpath);
         return BLOSC2_ERROR_FILE_WRITE;
     }
@@ -1715,6 +1754,19 @@ cleanup:
     return error_code;
 }
 
+void blosc2_store_value_free(blosc2_store_value* value) {
+    if (value == NULL || !value->owned) {
+        return;
+    }
+    if (value->tag == BLOSC2_STORE_VALUE_SCHUNK) {
+        blosc2_schunk_free(value->schunk);
+    } else if (value->tag == BLOSC2_STORE_VALUE_REMOTE) {
+        free(value->remote.urlbase);
+        free(value->remote.path);
+    }
+    *value = (blosc2_store_value){0};
+}
+
 int blosc2_dict_store_get(blosc2_dict_store* dstore, const uint8_t* key, blosc2_store_value* item) {
     if (dstore == NULL || key == NULL || item == NULL) {
         BLOSC_TRACE_ERROR("All parameters must be different from NULL");
@@ -1724,23 +1776,35 @@ int blosc2_dict_store_get(blosc2_dict_store* dstore, const uint8_t* key, blosc2_
         BLOSC_TRACE_ERROR("Cannot access items in WRONLY mode");
         return BLOSC2_ERROR_INVALID_PARAM;
     }
+    *item = (blosc2_store_value){0};
 
     int error_code = BLOSC2_ERROR_SUCCESS;
+    const uint8_t* canonical_key = NULL;
+    uint8_t* owned_key = NULL;
+    error_code = s_resolve_key(key, &canonical_key, &owned_key);
+    if (error_code < 0) {
+        BLOSC_TRACE_ERROR("Could not normalize key");
+        return error_code;
+    }
+
     // EmbedStore
     if (dstore->estore != NULL) {
-        error_code = blosc2_embed_store_get(dstore->estore, key, item);
+        error_code = blosc2_embed_store_get(dstore->estore, canonical_key, item);
         if (error_code == BLOSC2_ERROR_SUCCESS) {
+            free(owned_key);
             return BLOSC2_ERROR_SUCCESS;
         }
         if (error_code != BLOSC2_ERROR_NOT_FOUND && error_code < 0) {
             BLOSC_TRACE_ERROR("Element could not be retrieved from EmbedStore");
+            free(owned_key);
             return error_code;
         }
         // The element was not found.
     }
     // EmbedStore END
 
-    b2_ds_value* value = hash_map_get(&dstore->map, key);
+    b2_ds_value* value = hash_map_get(&dstore->map, canonical_key);
+    free(owned_key);
 
     if (value == NULL) {
         return BLOSC2_ERROR_NOT_FOUND;
@@ -1762,16 +1826,15 @@ int blosc2_dict_store_set( blosc2_dict_store* ds, const uint8_t* key, blosc2_sto
         BLOSC_TRACE_ERROR("Cannot call set when open_mode is RDONLY");
         return BLOSC2_ERROR_FAILURE;
     }
-
     if (key[0] == '\0') {
         BLOSC_TRACE_ERROR("key cannot be equal to the empty string");
         return BLOSC2_ERROR_INVALID_PARAM;
     }
 
-    // The map owns a copy of the key; keep it also to evict a stale copy from
-    // the level that no longer owns the key.
+    // The map keys are canonical; the canonical key is also needed to evict a
+    // stale copy from the level that no longer owns the key.
     uint8_t* processed_key = NULL;
-    int error_code = string_duplicate(key, &processed_key);
+    int error_code = s_canonical_key_copy(key, &processed_key);
     if (error_code != 0) {
         return error_code;
     }
@@ -1779,7 +1842,7 @@ int blosc2_dict_store_set( blosc2_dict_store* ds, const uint8_t* key, blosc2_sto
 
     // EmbedStore
     if (ds->estore != NULL) {
-        error_code = s_try_set_value_in_embed(ds->estore, ds->threshold, key, value);
+        error_code = s_try_set_value_in_embed(ds->estore, ds->threshold, processed_key, value);
         if (error_code < 0) {
             BLOSC_TRACE_ERROR("The element was suitable for insertion, but it couldn't be inserted");
             free(processed_key);
@@ -1834,8 +1897,8 @@ int blosc2_dict_store_set( blosc2_dict_store* ds, const uint8_t* key, blosc2_sto
 
     // The map owns the key now: drop any stale copy from the EmbedStore.
     if (error_code == BLOSC2_ERROR_SUCCESS && ds->estore != NULL &&
-        blosc2_embed_store_contains_key(ds->estore, key)) {
-        error_code = blosc2_embed_store_remove(ds->estore, key);
+        blosc2_embed_store_contains_key(ds->estore, processed_key)) {
+        error_code = blosc2_embed_store_remove(ds->estore, processed_key);
     }
 
     if (free_processed) { free(processed_key); }
@@ -1868,12 +1931,21 @@ int blosc2_dict_store_remove( blosc2_dict_store* ds, const uint8_t* key ) {
     }
 
     int error_code = BLOSC2_ERROR_SUCCESS;
+    const uint8_t* canonical_key = NULL;
+    uint8_t* owned_key = NULL;
+    error_code = s_resolve_key(key, &canonical_key, &owned_key);
+    if (error_code < 0) {
+        BLOSC_TRACE_ERROR("Could not normalize key");
+        return error_code;
+    }
+
     // EmbedStore
-    if (ds->estore != NULL && blosc2_embed_store_contains_key(ds->estore, key)) {
-        error_code = blosc2_embed_store_remove(ds->estore, key);
+    if (ds->estore != NULL && blosc2_embed_store_contains_key(ds->estore, canonical_key)) {
+        error_code = blosc2_embed_store_remove(ds->estore, canonical_key);
         if (error_code < 0) {
             BLOSC_TRACE_ERROR("Item was found in the DictStore's inner EmbedStore, but could not be removed");
         }
+        free(owned_key);
         return error_code;
     }
     // EmbedStore END
@@ -1881,20 +1953,21 @@ int blosc2_dict_store_remove( blosc2_dict_store* ds, const uint8_t* key ) {
     switch (ds->storage_type) {
         case BLOSC2_DS_B2Z:
         case BLOSC2_DS_B2D:
-            error_code = s_remove_b2x(ds, key);
+            error_code = s_remove_b2x(ds, canonical_key);
             if (error_code < 0) {
                 BLOSC_TRACE_ERROR("Could not remove element with key  %s", (const char*)key);
             }
             break;
         case BLOSC2_DS_MEMORY_SPARSE:
             // This returns true if deleted, false if not. It cannot fail in MEMORY_SPARSE
-            hash_map_remove(&ds->map, key);
+            hash_map_remove(&ds->map, canonical_key);
             break;
         default:
             BLOSC_TRACE_ERROR("Invalid storage_type detected");
             error_code = BLOSC2_ERROR_INVALID_PARAM;
     }
 
+    free(owned_key);
     return error_code;
 }
 
@@ -1961,6 +2034,7 @@ int blosc2_dict_store_iter_get_container( blosc2_dict_store_iter *iter, blosc2_s
         BLOSC_TRACE_ERROR("Cannot retrieve container from iterator in WRONLY mode");
         return BLOSC2_ERROR_INVALID_PARAM;
     }
+    *item = (blosc2_store_value){0};
 
     int rc = BLOSC2_ERROR_SUCCESS;
     if (iter->state == B2_DS_ITER_EMBED) {

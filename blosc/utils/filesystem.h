@@ -40,6 +40,12 @@
 #define CLOSE(fd) close(fd)
 #endif
 
+#ifdef _WIN32
+#define PATH_SEPARATOR '\\'
+#else
+#define PATH_SEPARATOR '/'
+#endif
+
 int fs_mkdir(const char* dir_path);
 int fs_path_join(const char* base, const char* relative, char** out);
 int fs_create_tmp_file(const char* path, char** out);

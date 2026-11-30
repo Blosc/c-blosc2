@@ -1,7 +1,7 @@
 /*********************************************************************
   Blosc - Blocked Shuffling and Compression Library
 
-  Copyright (c) 2021  Blosc Development Team <blosc@blosc.org>
+  Copyright (c) 2026  Blosc Development Team <blosc@blosc.org>
   https://blosc.org
   License: BSD 3-Clause (see LICENSE.txt)
 
@@ -21,9 +21,6 @@
 
 #include "blosc2.h"
 
-// For a returned blosc2_store_value: if schunk != NULL it is a local value,
-// otherwise urlbase/path hold the remote location.
-
 typedef enum {
     BLOSC2_STORE_VALUE_SCHUNK,
     BLOSC2_STORE_VALUE_REMOTE,
@@ -38,7 +35,15 @@ typedef struct {
         }remote;
     };
     blosc2_store_value_tag tag;
+    bool owned; // If true, then the contents of the blosc2_store_vale are owned by the caller (so it is responsible for freeing them)
+                // If false, then the contents of the blosc2_store_value are owned by the store
 }blosc2_store_value;
+
+/* Release a value produced by any get()/iterator: frees the SChunk when the
+   result owns it; a no-op for borrowed results (remote urlbase/path are always
+   borrowed). Inspect `tag` (not `schunk`, which overlaps remote.urlbase) to
+   tell local from remote. Safe to call on a zero-initialized value. */
+BLOSC_EXPORT void blosc2_store_value_free(blosc2_store_value* value);
 
 typedef enum {
     BLOSC2_STORE_OPEN_MODE_RDONLY,
@@ -141,10 +146,11 @@ BLOSC_EXPORT bool blosc2_embed_store_contains_key(blosc2_embed_store* estore, co
  *
  * @param estore Valid store.
  * @param key Store key.
- * @param[out] item Receives the value; check its tag to tell a local SChunk from a remote location.
+ * @param[out] item Receives the value. Must not be NULL.
  * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND, or another negative error code.
  *
- * For a local value the caller owns the returned SChunk and must free it.
+ * Inspect `item->tag` (not `schunk`, which overlaps remote.urlbase) and release the result with
+ * blosc2_store_value_free() when done.
  */
 BLOSC_EXPORT int blosc2_embed_store_get(blosc2_embed_store* estore, const uint8_t* key, blosc2_store_value* value);
 
@@ -256,8 +262,7 @@ BLOSC_EXPORT bool blosc2_embed_store_iter_next( blosc2_embed_store_iter* iter );
 BLOSC_EXPORT const uint8_t* blosc2_embed_store_iter_get_key( blosc2_embed_store_iter* iter );
 
 /**
- * Load the value at the current position into a newly allocated SChunk (caller frees it).
- * Only local values are supported.
+ * Load the value at the current position. Release it with blosc2_store_value_free().
  */
 BLOSC_EXPORT int blosc2_embed_store_iter_get_container( blosc2_embed_store_iter* iter, blosc2_store_value* item );
 
@@ -456,9 +461,9 @@ BLOSC_EXPORT bool blosc2_dict_store_contains_key(blosc2_dict_store* dstore, cons
  * @param[out] item Receives the value. Must not be NULL.
  * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND, or another negative error code.
  *
- * @warning OWNERSHIP depends on the backend: the pointer is BORROWED for B2_DS_MEMORY_SPARSE
- *          (do NOT free it); a NEW schunk is opened for B2_DS_MEMORY_CONTIGUOUS/B2_DS_B2Z/B2_DS_B2D
- *          and the caller must release it with blosc2_schunk_free().
+ * Inspect `item->tag` (not `schunk`, which overlaps remote.urlbase). Ownership depends on the
+ * source (map vs EmbedStore), not the backend, so always release the result with
+ * blosc2_store_value_free() when done.
  *
  * @sa blosc2_dict_store_set, blosc2_dict_store_remove, blosc2_dict_store_contains_key
  */
@@ -547,7 +552,7 @@ BLOSC_EXPORT const uint8_t* blosc2_dict_store_iter_get_key( blosc2_dict_store_it
  * @param[out] item Receives the value. Must not be NULL.
  * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
  *
- * @warning OWNERSHIP follows blosc2_dict_store_get().
+ * Release the result with blosc2_store_value_free() when done.
  *
  * @pre The last call to blosc2_dict_store_iter_next() returned true.
  * @sa blosc2_dict_store_get

@@ -127,11 +127,13 @@ static int s_embed_load_value(embed_store* es, b2_es_value* value, blosc2_store_
         }
         item->tag = BLOSC2_STORE_VALUE_SCHUNK;
         item->schunk = schunk;
+        item->owned = true;
         break;
     case BLOSC2_STORE_VALUE_REMOTE:
         item->tag = BLOSC2_STORE_VALUE_REMOTE;
         item->remote.urlbase = value->f_remote.urlbase;
         item->remote.path = value->f_remote.path;
+        item->owned = false;  // borrowed from the store
         break;
     default:
         BLOSC_TRACE_ERROR("Invalid value tag found");
@@ -667,6 +669,7 @@ int blosc2_embed_store_get(blosc2_embed_store* estore, const uint8_t* key, blosc
         BLOSC_TRACE_ERROR("Neither es, nor key, nor pschunk can be equal to NULL");
         return BLOSC2_ERROR_NULL_POINTER;
     }
+    *item = (blosc2_store_value){0};
 
     value *pval = (value*)hash_map_get(&estore->hm, key);
     if (pval == NULL) {
