@@ -60,7 +60,7 @@ static int s_dict_store_alloc(dict_store** dstore, cb_free_value free_value) {
     return rc;
 }
 
-static int s_dict_store_alloc_urlpath(dict_store** dstore, const uint8_t* urlpath, b2_ds_storage_type storage_type, blosc2_store_open_mode mode, cb_free_value cb) {
+static int s_dict_store_alloc_urlpath(dict_store** dstore, const uint8_t* urlpath, blosc2_ds_storage_type storage_type, blosc2_store_open_mode mode, cb_free_value cb) {
     *dstore = NULL;
     dict_store *pds = NULL;
     int error_code = s_dict_store_alloc(&pds, cb);
@@ -115,12 +115,12 @@ static int s_add_extension_to_key(const uint8_t* key, blosc2_schunk* container, 
     return BLOSC2_ERROR_SUCCESS;
 }
 
-static b2_ds_storage_type s_get_storage_type_from_extension(const uint8_t* urlpath) {
+static blosc2_ds_storage_type s_get_storage_type_from_extension(const uint8_t* urlpath) {
     if (string_has_extension(urlpath, b2z_extension)) {
-        return B2_DS_B2Z;
+        return BLOSC2_DS_B2Z;
     }
     if (string_has_extension(urlpath, b2d_extension)) {
-        return B2_DS_B2D;
+        return BLOSC2_DS_B2D;
     }
     return -1;
 }
@@ -128,7 +128,7 @@ static b2_ds_storage_type s_get_storage_type_from_extension(const uint8_t* urlpa
 /* Base directory where the keys of this dict_store live on disk: the temporary
    directory for b2z, the store's own directory for b2d. */
 static const uint8_t* s_storage_prefix(const dict_store* ds) {
-    return (ds->storage_type == B2_DS_B2Z) ? ds->tmpdir : ds->urlpath;
+    return (ds->storage_type == BLOSC2_DS_B2Z) ? ds->tmpdir : ds->urlpath;
 }
 
 /* Resolve `relative` against the store's base directory. The caller owns *out. */
@@ -477,7 +477,7 @@ static int s_open_rdonly_b2z(dict_store **ds, const uint8_t* urlpath) {
         return BLOSC2_ERROR_MEMORY_ALLOC;
     }
 
-    error_code = s_dict_store_alloc_urlpath(&pds, urlpath, B2_DS_B2Z, BLOSC2_STORE_OPEN_MODE_RDONLY, NULL);
+    error_code = s_dict_store_alloc_urlpath(&pds, urlpath, BLOSC2_DS_B2Z, BLOSC2_STORE_OPEN_MODE_RDONLY, NULL);
     if (error_code != 0) {
         BLOSC_TRACE_ERROR("Could not allocate blosc2_dict_store");
         return error_code;
@@ -563,7 +563,7 @@ static int s_open_rdonly_b2d(dict_store **ds, const uint8_t* urlpath) {
 
     dict_store *pds = NULL;
     int error_code = BLOSC2_ERROR_SUCCESS;
-    error_code = s_dict_store_alloc_urlpath(&pds, urlpath, B2_DS_B2D, BLOSC2_STORE_OPEN_MODE_RDONLY, s_b2_ds_value_free_dir);
+    error_code = s_dict_store_alloc_urlpath(&pds, urlpath, BLOSC2_DS_B2D, BLOSC2_STORE_OPEN_MODE_RDONLY, s_b2_ds_value_free_dir);
     if (error_code != 0) {
         BLOSC_TRACE_ERROR("Could not allocate blosc2_dict_store");
         return error_code;
@@ -587,7 +587,7 @@ static int s_open_wronly_b2z(dict_store **ds, const uint8_t* urlpath) {
     uint8_t* tmpdir = NULL;
     int error_code = BLOSC2_ERROR_SUCCESS;
 
-    error_code = s_dict_store_alloc_urlpath(&pds, urlpath, B2_DS_B2Z, BLOSC2_STORE_OPEN_MODE_WRONLY, s_b2_ds_value_free_dir);
+    error_code = s_dict_store_alloc_urlpath(&pds, urlpath, BLOSC2_DS_B2Z, BLOSC2_STORE_OPEN_MODE_WRONLY, s_b2_ds_value_free_dir);
     if (error_code != 0) {
         BLOSC_TRACE_ERROR("Could not allocate blosc2_dict_store");
         return error_code;
@@ -613,7 +613,7 @@ static int s_open_wronly_b2d(dict_store **ds, const uint8_t* urlpath) {
 
     dict_store *pds = NULL;
     int error_code = BLOSC2_ERROR_SUCCESS;
-    error_code = s_dict_store_alloc_urlpath(&pds, urlpath, B2_DS_B2D, BLOSC2_STORE_OPEN_MODE_WRONLY, s_b2_ds_value_free_dir);
+    error_code = s_dict_store_alloc_urlpath(&pds, urlpath, BLOSC2_DS_B2D, BLOSC2_STORE_OPEN_MODE_WRONLY, s_b2_ds_value_free_dir);
     if (error_code != 0) {
         rmdir((const char*)urlpath);
         BLOSC_TRACE_ERROR("Could not allocate blosc2_dict_store");
@@ -638,7 +638,7 @@ static int s_open_rdwr_b2z(dict_store **ds, const uint8_t* urlpath) {
     char* full_path = NULL;
 
     int error_code = BLOSC2_ERROR_SUCCESS;
-    error_code = s_dict_store_alloc_urlpath(&pds, urlpath, B2_DS_B2Z, BLOSC2_STORE_OPEN_MODE_RDWR, s_b2_ds_value_free_dir);
+    error_code = s_dict_store_alloc_urlpath(&pds, urlpath, BLOSC2_DS_B2Z, BLOSC2_STORE_OPEN_MODE_RDWR, s_b2_ds_value_free_dir);
     if (error_code != 0) {
         BLOSC_TRACE_ERROR("Could not allocate blosc2_dict_store");
         return error_code;
@@ -787,7 +787,7 @@ static int s_open_rdwr_b2d(dict_store **ds, const uint8_t* urlpath) {
     }
     int error_code = BLOSC2_ERROR_SUCCESS;
     dict_store *pds = NULL;
-    error_code = s_dict_store_alloc_urlpath(&pds, urlpath, B2_DS_B2D, BLOSC2_STORE_OPEN_MODE_RDWR, s_b2_ds_value_free_dir);
+    error_code = s_dict_store_alloc_urlpath(&pds, urlpath, BLOSC2_DS_B2D, BLOSC2_STORE_OPEN_MODE_RDWR, s_b2_ds_value_free_dir);
     if (error_code != 0) {
         BLOSC_TRACE_ERROR("Could not allocate blosc2_dict_store");
         return error_code;
@@ -804,10 +804,10 @@ static int s_open_rdwr_b2d(dict_store **ds, const uint8_t* urlpath) {
     return BLOSC2_ERROR_SUCCESS;
 }
 
-static int s_open(dict_store** ds, const uint8_t* urlpath, b2_ds_storage_type storage_type, blosc2_store_open_mode mode) {
+static int s_open(dict_store** ds, const uint8_t* urlpath, blosc2_ds_storage_type storage_type, blosc2_store_open_mode mode) {
     assert(ds != NULL);
     assert(urlpath != NULL);
-    assert(storage_type == B2_DS_B2Z || storage_type == B2_DS_B2D);
+    assert(storage_type == BLOSC2_DS_B2Z || storage_type == BLOSC2_DS_B2D);
     // urlpath must point to a valid storage location
 
     // The existence policy depends on the mode: RDONLY/RDWR require the path to
@@ -831,14 +831,14 @@ static int s_open(dict_store** ds, const uint8_t* urlpath, b2_ds_storage_type st
             return BLOSC2_ERROR_INVALID_PARAM;
     }
 
-    if (storage_type == B2_DS_B2Z) {
+    if (storage_type == BLOSC2_DS_B2Z) {
         switch (mode) {
             case BLOSC2_STORE_OPEN_MODE_RDONLY: return s_open_rdonly_b2z(ds, urlpath);
             case BLOSC2_STORE_OPEN_MODE_WRONLY: return s_open_wronly_b2z(ds, urlpath);
             case BLOSC2_STORE_OPEN_MODE_RDWR:   return s_open_rdwr_b2z(ds, urlpath);
             default: break;
         }
-    } else if (storage_type == B2_DS_B2D) {
+    } else if (storage_type == BLOSC2_DS_B2D) {
         switch (mode) {
             case BLOSC2_STORE_OPEN_MODE_RDONLY: return s_open_rdonly_b2d(ds, urlpath);
             case BLOSC2_STORE_OPEN_MODE_WRONLY: return s_open_wronly_b2d(ds, urlpath);
@@ -852,7 +852,7 @@ static int s_open(dict_store** ds, const uint8_t* urlpath, b2_ds_storage_type st
 // (note): s_get_mem_sparse is implemented directly in the switch statement in blosc2_dict_store_get
 static int s_get_mem_contiguous(const dict_store *ds, b2_ds_value* value, blosc2_store_value* item) {
     assert(ds != NULL && value != NULL && item != NULL);
-    assert(ds->storage_type == B2_DS_MEMORY_CONTIGUOUS);
+    assert(ds->storage_type == BLOSC2_DS_MEMORY_CONTIGUOUS);
     assert(ds->mode == BLOSC2_STORE_OPEN_MODE_RDONLY);
 
     int64_t offset = value->f_zip.offset;
@@ -869,7 +869,7 @@ static int s_get_mem_contiguous(const dict_store *ds, b2_ds_value* value, blosc2
 static int s_get_b2x(dict_store *ds, b2_ds_value* value, blosc2_store_value* item) {
     assert(ds != NULL && value != NULL && value != NULL && item != NULL);
     assert(ds->mode == BLOSC2_STORE_OPEN_MODE_RDONLY || ds->mode == BLOSC2_STORE_OPEN_MODE_RDWR);
-    assert(ds->storage_type == B2_DS_B2Z || ds->storage_type == B2_DS_B2D);
+    assert(ds->storage_type == BLOSC2_DS_B2Z || ds->storage_type == BLOSC2_DS_B2D);
 
     bool free_path = false;
     int64_t offset = 0;
@@ -877,7 +877,7 @@ static int s_get_b2x(dict_store *ds, b2_ds_value* value, blosc2_store_value* ite
 
     switch (ds->mode) {
     case BLOSC2_STORE_OPEN_MODE_RDONLY:
-        if (ds->storage_type == B2_DS_B2Z) {
+        if (ds->storage_type == BLOSC2_DS_B2Z) {
             offset = value->f_zip.offset;
             path = ds->urlpath;
             break;
@@ -917,14 +917,14 @@ static int s_get_from_value(dict_store* ds, b2_ds_value* value, blosc2_store_val
 
     int rc = BLOSC2_ERROR_SUCCESS;
     switch (ds->storage_type) {
-    case B2_DS_MEMORY_SPARSE:
+    case BLOSC2_DS_MEMORY_SPARSE:
         s_blosc2_store_value_set_local(item, value->f_mem.schunk);
         break;
-    case B2_DS_MEMORY_CONTIGUOUS:
+    case BLOSC2_DS_MEMORY_CONTIGUOUS:
         rc = s_get_mem_contiguous(ds, value, item);
         break;
-    case B2_DS_B2Z:
-    case B2_DS_B2D:
+    case BLOSC2_DS_B2Z:
+    case BLOSC2_DS_B2D:
         rc = s_get_b2x(ds, value, item);
         break;
     default:
@@ -938,7 +938,7 @@ static int s_get_from_value(dict_store* ds, b2_ds_value* value, blosc2_store_val
 static int s_set_b2x(dict_store* ds, uint8_t* key, blosc2_schunk* schunk, bool* free_key) {
     assert(ds != NULL || key != NULL || schunk != NULL || free_key != NULL);
     assert(ds->mode != BLOSC2_STORE_OPEN_MODE_RDONLY);
-    assert(ds->storage_type == B2_DS_B2Z || ds->storage_type == B2_DS_B2D);
+    assert(ds->storage_type == BLOSC2_DS_B2Z || ds->storage_type == BLOSC2_DS_B2D);
     // Also, key is malloc-ed
 
     *free_key = true;
@@ -1181,7 +1181,7 @@ static int s_to_b2d_from_b2z(dict_store *ds, const uint8_t* destination_urlpath)
 static int s_remove_b2x(dict_store* ds, const uint8_t* key) {
     assert(ds != NULL && key != NULL);
     assert(ds->mode != BLOSC2_STORE_OPEN_MODE_RDONLY);
-    assert(ds->storage_type == B2_DS_B2Z || ds->storage_type == B2_DS_B2D);
+    assert(ds->storage_type == BLOSC2_DS_B2Z || ds->storage_type == BLOSC2_DS_B2D);
 
     b2_ds_value* value = hash_map_get(&ds->map, key);
     if (value == NULL) {
@@ -1372,7 +1372,7 @@ int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, bl
     }
     *dstore = NULL;
 
-    b2_ds_storage_type storage_type = B2_DS_MEMORY_SPARSE;
+    blosc2_ds_storage_type storage_type = BLOSC2_DS_MEMORY_SPARSE;
     blosc2_store_open_mode open_mode = BLOSC2_STORE_OPEN_MODE_RDWR;
     cb_free_value cb = NULL;
 
@@ -1391,7 +1391,7 @@ int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, bl
             BLOSC_TRACE_ERROR("Could not infer storage type from urlpath, a valid extension must be provided");
             return BLOSC2_ERROR_INVALID_PARAM;
         }
-        if (storage_type == B2_DS_B2Z || storage_type == B2_DS_B2D) {
+        if (storage_type == BLOSC2_DS_B2Z || storage_type == BLOSC2_DS_B2D) {
             cb = s_b2_ds_value_free_dir;
         }
     }
@@ -1404,7 +1404,7 @@ int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, bl
             BLOSC_TRACE_ERROR("Could not allocate memory for DictStore");
             return rc;
         }
-        if (storage_type == B2_DS_B2Z) {
+        if (storage_type == BLOSC2_DS_B2Z) {
             uint8_t* tmpdir = NULL;
             if ((rc = fs_create_tmp_dir((char**)&tmpdir)) != 0) {
                 BLOSC_TRACE_ERROR("Could not create temporal directory");
@@ -1461,7 +1461,7 @@ int blosc2_dict_store_open(blosc2_dict_store** dstore, const uint8_t* urlpath, b
     }
 
     // Check extension
-    b2_ds_storage_type storage_type = s_get_storage_type_from_extension(urlpath);
+    blosc2_ds_storage_type storage_type = s_get_storage_type_from_extension(urlpath);
     if ((int)storage_type == -1) { // error
         BLOSC_TRACE_ERROR("Could not infer the storage type from the urlpath's extension");
         return BLOSC2_ERROR_INVALID_PARAM;
@@ -1482,18 +1482,18 @@ int blosc2_dict_store_close(blosc2_dict_store *dstore) {
     }
 
     switch (dstore->storage_type) {
-        case B2_DS_MEMORY_CONTIGUOUS:
-        case B2_DS_MEMORY_SPARSE: {
+        case BLOSC2_DS_MEMORY_CONTIGUOUS:
+        case BLOSC2_DS_MEMORY_SPARSE: {
             return BLOSC2_ERROR_SUCCESS;
         }
-        case B2_DS_B2Z: {
+        case BLOSC2_DS_B2Z: {
             int error_code = s_close_b2z(dstore);
             if (error_code != 0) {
                 BLOSC_TRACE_ERROR("Could not close B2Z DictStore");
             }
             return error_code;
         }
-        case B2_DS_B2D: {
+        case BLOSC2_DS_B2D: {
             int error_code = s_close_b2d(dstore);
             if (error_code != 0) {
                 BLOSC_TRACE_ERROR("Could not close B2D DictStore");
@@ -1510,7 +1510,7 @@ int blosc2_dict_store_close(blosc2_dict_store *dstore) {
 void blosc2_dict_store_free(blosc2_dict_store* dstore) {
     assert(dstore != NULL);
     hash_map_free_struct(&dstore->map);
-    if (dstore->urlpath != NULL && dstore->storage_type != B2_DS_MEMORY_CONTIGUOUS) free(dstore->urlpath);
+    if (dstore->urlpath != NULL && dstore->storage_type != BLOSC2_DS_MEMORY_CONTIGUOUS) free(dstore->urlpath);
     if (dstore->tmpdir != NULL) free(dstore->tmpdir);
     if (dstore->estore != NULL) blosc2_embed_store_free(dstore->estore); // Remember that dstore->estore could be NULL
     free(dstore);
@@ -1565,15 +1565,15 @@ int blosc2_dict_store_to_b2z(blosc2_dict_store *dstore, const uint8_t* destinati
 
     int error_code = BLOSC2_ERROR_SUCCESS;
     switch (dstore->storage_type) {
-        case B2_DS_MEMORY_SPARSE: {
+        case BLOSC2_DS_MEMORY_SPARSE: {
             error_code = s_to_b2z_from_mem(dstore, destination_urlpath);
             break;
         }
-        case B2_DS_B2Z: {
+        case BLOSC2_DS_B2Z: {
             BLOSC_TRACE_ERROR("Cannot make a to_b2z from a b2z");
             return BLOSC2_ERROR_FAILURE;
         }
-        case B2_DS_B2D: {
+        case BLOSC2_DS_B2D: {
             error_code = s_to_b2z_from_b2d(dstore, destination_urlpath);
             break;
         }
@@ -1603,15 +1603,15 @@ int blosc2_dict_store_to_b2d(blosc2_dict_store *dstore, const uint8_t* destinati
     }
     int error_code = BLOSC2_ERROR_SUCCESS;
     switch (dstore->storage_type) {
-        case B2_DS_MEMORY_SPARSE: {
+        case BLOSC2_DS_MEMORY_SPARSE: {
             error_code = s_to_b2d_from_memory(dstore, destination_urlpath);
             break;
         }
-        case B2_DS_B2Z: {
+        case BLOSC2_DS_B2Z: {
             error_code = s_to_b2d_from_b2z(dstore, destination_urlpath);
             break;
         }
-        case B2_DS_B2D: {
+        case BLOSC2_DS_B2D: {
             error_code = BLOSC2_ERROR_FAILURE;
             BLOSC_TRACE_ERROR("Cannot make a to_b2d from a b2d");
             break;
@@ -1632,7 +1632,7 @@ int blosc2_dict_store_to_buffer(blosc2_dict_store *dstore, void** pbuffer, size_
         BLOSC_TRACE_ERROR("All parameters must be different from NULL");
         return BLOSC2_ERROR_NULL_POINTER;
     }
-    if (dstore->storage_type == B2_DS_B2D || dstore->storage_type == B2_DS_B2Z || dstore->storage_type == B2_DS_MEMORY_CONTIGUOUS) {
+    if (dstore->storage_type == BLOSC2_DS_B2D || dstore->storage_type == BLOSC2_DS_B2Z || dstore->storage_type == BLOSC2_DS_MEMORY_CONTIGUOUS) {
         BLOSC_TRACE_ERROR("This function is only supported for B2_DS_MEMORY storage type");
         return BLOSC2_ERROR_INVALID_PARAM;
     }
@@ -1701,7 +1701,7 @@ int blosc2_dict_store_from_buffer(blosc2_dict_store** dstore, void* buffer, size
         free_dict_store = false;
         goto cleanup;
     }
-    ds->storage_type = B2_DS_MEMORY_CONTIGUOUS;
+    ds->storage_type = BLOSC2_DS_MEMORY_CONTIGUOUS;
     ds->mode = BLOSC2_STORE_OPEN_MODE_RDONLY;
 
     while (ziputils_reader_iter_next(iter)) {
@@ -1845,12 +1845,12 @@ int blosc2_dict_store_set( blosc2_dict_store* ds, const uint8_t* key, blosc2_sto
             // The EmbedStore owns the key now: drop any stale copy from the map
             // (or its backing file) so the key lives in a single level.
             switch (ds->storage_type) {
-                case B2_DS_MEMORY_SPARSE:
+                case BLOSC2_DS_MEMORY_SPARSE:
                     hash_map_remove(&ds->map, processed_key);
                     error_code = BLOSC2_ERROR_SUCCESS;
                     break;
-                case B2_DS_B2Z:
-                case B2_DS_B2D:
+                case BLOSC2_DS_B2Z:
+                case BLOSC2_DS_B2D:
                     error_code = s_remove_b2x(ds, processed_key);
                     break;
                 default:
@@ -1871,14 +1871,14 @@ int blosc2_dict_store_set( blosc2_dict_store* ds, const uint8_t* key, blosc2_sto
     blosc2_schunk* container = value->schunk;
     // Try insert it in the DictStore
     switch (ds->storage_type) {
-        case B2_DS_MEMORY_SPARSE: {
+        case BLOSC2_DS_MEMORY_SPARSE: {
             b2_ds_value v = {0};
             v.f_mem.schunk = value->schunk;
             error_code = hash_map_put(&ds->map, processed_key, &v, &free_processed);
             break;
         }
-        case B2_DS_B2Z:
-        case B2_DS_B2D: {
+        case BLOSC2_DS_B2Z:
+        case BLOSC2_DS_B2D: {
             error_code = s_set_b2x(ds, processed_key, container, &free_processed);
             if (error_code != 0) {
                 BLOSC_TRACE_ERROR("Could not set schunk with key: %s", (const char*)key);
@@ -1935,14 +1935,14 @@ int blosc2_dict_store_remove( blosc2_dict_store* ds, const uint8_t* key ) {
     // EmbedStore END
 
     switch (ds->storage_type) {
-        case B2_DS_B2Z:
-        case B2_DS_B2D:
+        case BLOSC2_DS_B2Z:
+        case BLOSC2_DS_B2D:
             error_code = s_remove_b2x(ds, key);
             if (error_code < 0) {
                 BLOSC_TRACE_ERROR("Could not remove element with key  %s", (const char*)key);
             }
             break;
-        case B2_DS_MEMORY_SPARSE:
+        case BLOSC2_DS_MEMORY_SPARSE:
             // This returns true if deleted, false if not. It cannot fail in MEMORY_SPARSE
             hash_map_remove(&ds->map, key);
             break;

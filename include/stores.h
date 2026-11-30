@@ -21,9 +21,8 @@
 
 #include "blosc2.h"
 
-// To check which value it has returned, first, check the value of schunk
-// If it is not NULL, then the store has returned a new SChunk
-// If it's NULL, then urlbase and path are not NULL
+// For a returned blosc2_store_value: if schunk != NULL it is a local value,
+// otherwise urlbase/path hold the remote location.
 
 typedef enum {
     BLOSC2_STORE_VALUE_SCHUNK,
@@ -47,6 +46,13 @@ typedef enum {
     BLOSC2_STORE_OPEN_MODE_RDWR,
 }blosc2_store_open_mode;
 
+typedef enum {
+    BLOSC2_DS_MEMORY_SPARSE = 0, /**< In memory, one schunk pointer per key (the caller keeps ownership). */
+    BLOSC2_DS_B2Z = 1,               /**< A .b2z archive (ZIP container). */
+    BLOSC2_DS_B2D = 2,               /**< A .b2d directory holding one file per key. */
+    BLOSC2_DS_MEMORY_CONTIGUOUS, /**< In memory, all entries packed into a single buffer (see blosc2_dict_store_from_buffer()). */
+}blosc2_ds_storage_type;
+
 /* EmbedStore */
 
 #define BLOSC2_EMBED_STORE_DEFAULT_VERSION 2
@@ -56,88 +62,68 @@ typedef enum {
 typedef struct blosc2_embed_store blosc2_embed_store; /* Opaque type */
 typedef struct blosc2_embed_store_iter blosc2_embed_store_iter; /* Opaque type */
 
-/*
- * A key is a string that must be non-empty, start with '/', not end with '/' (unless it is the
- * root key "/") and not contain ':', NUL, '\n', '\r' or '\t'. Invalid keys are rejected with a
- * negative error code (or `false`, for contains_key).
- */
+/* Keys are opaque strings, stored verbatim: no validation or normalization is applied. */
 
 /**
- * Create a new, empty store.
+ * Create a new, empty store. The store owns its backing SChunk and starts in RDWR mode.
  *
  * @param[out] estore Receives the new store. Must not be NULL.
- * @param[in] storage Storage for the backing SChunk. If NULL, an in-memory, contiguous storage
- * with cparams.typesize == 1 is used. Otherwise cparams.typesize must be 1 and, if urlpath is
- * set, the target must not exist yet (use blosc2_embed_store_open to reopen an existing store).
+ * @param[in] storage Backing SChunk storage. If NULL, an in-memory contiguous storage with
+ * typesize 1 is used; otherwise typesize must be 1 and, if urlpath is set, the target must not
+ * exist yet.
  * @return BLOSC2_ERROR_SUCCESS on success, a negative error code on failure.
- *
- * The store owns its backing SChunk and starts in B2_ES_RDWR mode.
  */
 BLOSC_EXPORT int blosc2_embed_store_new(blosc2_embed_store** estore, blosc2_storage* storage, int32_t chunksize, int32_t blocksize);
 
 /**
- * Free a store and its backing SChunk.
- *
- * @param estore Store to free. Must be a valid store.
- *
- * The pointer becomes invalid afterward.
+ * Free a store and its backing SChunk. @p estore must be a valid store.
  */
 BLOSC_EXPORT void blosc2_embed_store_free(blosc2_embed_store* estore);
 
 /**
- * Open an existing, persisted store.
+ * Open an existing, persisted store. The store owns the backing SChunk.
  *
  * @param[out] estore Receives the opened store. Must not be NULL.
  * @param[in] urlpath Path to the backing SChunk. Must not be NULL.
- * @param[in] mode B2_ES_RDONLY or B2_ES_RDWR to load an existing store; B2_ES_WRONLY to
- * create a new one (the target must not exist yet).
+ * @param[in] mode Requested blosc2_store_open_mode.
  * @return BLOSC2_ERROR_SUCCESS on success, a negative error code on failure.
  *
- * When loading, the file must be a valid store: typesize 1, the `b2embed` version metalayer and
- * a deserializable `estore_metadata` vlmeta. The store owns the backing SChunk.
+ * The file must be a valid store: typesize 1, `b2embed` metalayer and a deserializable
+ * `estore_metadata` vlmeta.
  */
 BLOSC_EXPORT int blosc2_embed_store_open(blosc2_embed_store** estore, const uint8_t* urlpath, blosc2_store_open_mode mode);
 
 BLOSC_EXPORT int blosc2_embed_store_open_offset(blosc2_embed_store** estore, const uint8_t* urlpath, blosc2_store_open_mode mode, int64_t offset);
 
 /**
- * Open an existing, persisted store. It does exactly the same operation as blosc2_embed_store_open, but with
- * a custom blosc2_io struct that will be copied when the SChunk is opened
+ * Same as blosc2_embed_store_open, with a custom blosc2_io that is copied when the SChunk is
+ * opened.
  *
  * @param[out] estore Receives the opened store. Must not be NULL.
  * @param[in] urlpath Path to the backing SChunk. Must not be NULL.
- * @param[in] mode B2_ES_RDONLY or B2_ES_RDWR to load an existing store; B2_ES_WRONLY to
- * create a new one (the target must not exist yet).
- * @param[in] io blosc2_io structure pointer
+ * @param[in] mode Requested blosc2_store_open_mode.
+ * @param[in] io blosc2_io structure pointer.
  * @return BLOSC2_ERROR_SUCCESS on success, a negative error code on failure.
- *
- * When loading, the file must be a valid store: typesize 1, the `b2embed` version metalayer and
- * a deserializable `estore_metadata` vlmeta. The store owns the backing SChunk.
  */
 BLOSC_EXPORT int blosc2_embed_store_open_udio(blosc2_embed_store** estore, const uint8_t* urlpath, blosc2_store_open_mode mode, blosc2_io* io);
 
 BLOSC_EXPORT int blosc2_embed_store_open_offset_udio(blosc2_embed_store** estore, const uint8_t* urlpath, blosc2_store_open_mode mode, int64_t offset, blosc2_io* io);
 
 /**
- * Persist the store's index into its backing SChunk.
+ * Persist the store's index into its backing SChunk: it is serialized to msgpack and written to
+ * the `estore_metadata` vlmeta. Call it after set/remove so changes survive reopening; it can be
+ * called more than once.
  *
  * @param estore Store to flush.
  * @return BLOSC2_ERROR_SUCCESS on success, a negative error code on failure.
- *
- * The index is serialized to msgpack and written to the `estore_metadata` vlmeta. Call it after
- * mutations (set/remove) so that they survive reopening; it can be called more than once.
  */
 // TODO: See if the name `close` is the most adequate. This question is made due to the fact that this function only
 // serializes the inner hash_map with msgpack.
 BLOSC_EXPORT int blosc2_embed_store_close(blosc2_embed_store* estore);
 
 /*
- * Persists the EmbedStore in the file at urlpath.
- * If the file does not exist, it creates it.
- * If the file exists it fails
- *
- * It does not close the EmbedStore automatically
- * Returns the fileframe size on success; on failure it returns an error code
+ * Persist the store to the file at urlpath (created if missing; fails if it exists). Does not
+ * close the store. Returns the fileframe size on success, an error code on failure.
  */
 BLOSC_EXPORT int64_t blosc2_embed_store_to_file(blosc2_embed_store* estore, const uint8_t* urlpath);
 
@@ -155,18 +141,17 @@ BLOSC_EXPORT bool blosc2_embed_store_contains_key(blosc2_embed_store* estore, co
  *
  * @param estore Valid store.
  * @param key Store key.
- * @param[out] item Receives a newly deserialized SChunk or the location of a remote SChunk. To see whether it is local or remote
- * check the tag
+ * @param[out] item Receives the value; check its tag to tell a local SChunk from a remote location.
  * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND, or another negative error code.
  *
- * The caller owns *pschunk and must free it with blosc2_schunk_free().
+ * For a local value the caller owns the returned SChunk and must free it.
  */
 BLOSC_EXPORT int blosc2_embed_store_get(blosc2_embed_store* estore, const uint8_t* key, blosc2_store_value* value);
 
 /**
  * Store `schunk` under `key`, appending it to the backing SChunk.
  *
- * @param estore Store opened for writing (i.e. not B2_ES_RDONLY).
+ * @param estore Store opened for writing (i.e. not RDONLY).
  * @param key Store key.
  * @param value Value to store. Not consumed; the caller keeps ownership of it.
  * @return BLOSC2_ERROR_SUCCESS, or a negative error code. Reassigning an existing key is
@@ -175,13 +160,11 @@ BLOSC_EXPORT int blosc2_embed_store_get(blosc2_embed_store* estore, const uint8_
 BLOSC_EXPORT int blosc2_embed_store_set(blosc2_embed_store* estore, const uint8_t* key, blosc2_store_value* value);
 
 /**
- * Remove `key` from the store's index.
+ * Remove `key` from the store's index (the value's bytes stay in the backing SChunk).
  *
  * @param estore Valid store.
- * @param key Store key.f
+ * @param key Store key.
  * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
- *
- * Only the index entry is removed; the value's bytes stay in the backing SChunk.
  */
 BLOSC_EXPORT int blosc2_embed_store_remove(blosc2_embed_store* estore, const uint8_t* key);
 
@@ -196,12 +179,10 @@ BLOSC_EXPORT size_t blosc2_embed_store_get_length(blosc2_embed_store* estore);
 BLOSC_EXPORT blosc2_store_open_mode blosc2_embed_store_get_open_mode(blosc2_embed_store* estore);
 
 /**
- *
- * This function accessed the inner SChunk's fixed length metalayer and retrieves the version from it.
- * The key for the metalayer is 'b2embed'.
+ * Return the store's version, read from the inner SChunk's `b2embed` metalayer.
  *
  * @param estore The EmbedStore pointer.
- * @return A positive integer representing the version. On error, a negative error code
+ * @return A positive version, or a negative error code.
  */
 BLOSC_EXPORT int blosc2_embed_store_get_version(blosc2_embed_store* estore);
 
@@ -211,52 +192,47 @@ BLOSC_EXPORT int blosc2_embed_store_get_version(blosc2_embed_store* estore);
  * @param[out] estore Receives the new store. Must not be NULL.
  * @param[in] schunk Backing super-chunk. It must have cparams.typesize equal to 1 and carry the
  * EmbedStore metadata (the `b2embed` metalayer plus the `estore_metadata` vlmeta).
- * @param[in] copy If false, the store adopts `schunk` and takes ownership of it, so freeing the
- * store also frees the SChunk. If true, the store works on a copy made with
- * `blosc2_schunk_copy(schunk, schunk->storage)`, so it is subject to the same rules as
- * `blosc2_schunk_new`: the caller is responsible for how `schunk` was created and with which
- * storage (in particular, copying a persistent SChunk that reuses its own `urlpath` fails, as
- * `blosc2_schunk_new` refuses to overwrite an existing frame).
+ * @param[in] copy If false, the store adopts and owns `schunk`. If true, it works on a copy
+ * (subject to the same rules as blosc2_schunk_new()).
  * @return BLOSC2_ERROR_SUCCESS on success, a negative error code on failure.
  */
 BLOSC_EXPORT int blosc2_embed_store_from_schunk(blosc2_embed_store** estore, blosc2_schunk* schunk, bool copy);
 
 /**
- * Serialize the whole store (its backing SChunk as a cframe) into a new buffer.
+ * Serialize the whole store (its backing SChunk as a cframe) into a new buffer owned by the
+ * caller (free it with free()).
  *
  * @param estore Valid store.
  * @param[out] pbuf Receives the newly allocated buffer.
  * @param[out] pbuf_size Receives the buffer length.
  * @return BLOSC2_ERROR_SUCCESS on success, a negative error code on failure.
- *
- * The caller owns *pbuf and must free it.
  */
 BLOSC_EXPORT int blosc2_embed_store_to_buffer(blosc2_embed_store* estore, uint8_t** pbuf, size_t* pbuf_size);
 
 /**
+ * Get a newly allocated blosc2_cparams from the store.
  *
- * @param[in] estore EmbedStore pointer
- * @param[out] cparams A pointer to a blosc2_cparams pointer
- * @return In case that the arguments are NULL, returns BLOSC2_ERROR_NULL_POINTER, if the allocation
- * of the blosc2_cparams struct was not successful, returns, BLOSC2_ERROR_MEMORY_ALLOC. On success, 0
+ * @param[in] estore EmbedStore pointer.
+ * @param[out] cparams Receives the allocated blosc2_cparams.
+ * @return 0 on success, a negative error code on failure.
  */
 BLOSC_EXPORT int blosc2_embed_store_get_cparams(blosc2_embed_store* estore, blosc2_cparams** cparams);
 
 /**
+ * Get a newly allocated blosc2_dparams from the store.
  *
- * @param[in] estore EmbedStore pointer
- * @param[out] dparams A pointer to a blosc2_dparams pointer
- * @return In case that the arguments are NULL, returns BLOSC2_ERROR_NULL_POINTER, if the allocation
- * of the blosc2_dparams struct was not successful, returns, BLOSC2_ERROR_MEMORY_ALLOC. On success, 0
+ * @param[in] estore EmbedStore pointer.
+ * @param[out] dparams Receives the allocated blosc2_dparams.
+ * @return 0 on success, a negative error code on failure.
  */
 BLOSC_EXPORT int blosc2_embed_store_get_dparams(blosc2_embed_store* estore, blosc2_dparams** dparams);
 
 /**
+ * Get the store's mmap mode string.
  *
- * @param[in] estore EmbedStore pointer
- * @param[out] mode A pointer to a char*
- * @return In case that the arguments are NULL, returns BLOSC2_ERROR_NULL_POINTER, if the allocation
- * of the mode string struct was not successful, returns, BLOSC2_ERROR_MEMORY_ALLOC. On success, 0
+ * @param[in] estore EmbedStore pointer.
+ * @param[out] mode Receives the allocated mode string.
+ * @return 0 on success, a negative error code on failure.
  */
 BLOSC_EXPORT int blosc2_embed_store_get_mmap_mode(blosc2_embed_store* estore, char** mode);
 
@@ -302,49 +278,27 @@ typedef struct blosc2_dict_store_iter blosc2_dict_store_iter;
 /**
  * @brief Creates a new dictionary.
  *
- * @param[out] dstore     Receives the new dictionary. Must not be NULL; it is set
- *                     to NULL on failure.
- * @param[in]  urlpath Destination path. If NULL, the dictionary lives in memory
- *                     (sparse storage). Otherwise it must end in `.b2z`
- *                     (archive) or `.b2d` (directory) and must NOT already
- *                     exist in the filesystem.
+ * @param[out] dstore Receives the new dictionary. Must not be NULL (set to NULL on failure).
+ * @param[in] urlpath Destination. If NULL the dictionary lives in memory (sparse storage);
+ *                    otherwise it must end in `.b2z` or `.b2d` and must NOT already exist.
+ * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
  *
- * @retval BLOSC2_ERROR_SUCCESS       Dictionary created.
- * @retval BLOSC2_ERROR_NULL_POINTER  @p pds is NULL.
- * @retval BLOSC2_ERROR_INVALID_PARAM @p urlpath is empty, already exists, or
- *                                    has no recognized extension.
- * @retval BLOSC2_ERROR_MEMORY_ALLOC  Allocation failure.
- * @retval BLOSC2_ERROR_FAILURE       Could not create the temporal directory
- *                                    (b2z) or the target directory (b2d).
- *
- * @note The caller owns the returned dictionary and must release it with
- *       blosc2_dict_store_free(). For b2z/b2d backends, call
- *       blosc2_dict_store_close() first so the contents reach the disk.
+ * @note The caller owns the dictionary and must free it with blosc2_dict_store_free(); for
+ *       b2z/b2d, call blosc2_dict_store_close() first to flush it to disk.
  *
  * @sa blosc2_dict_store_open, blosc2_dict_store_close, blosc2_dict_store_free
  */
 BLOSC_EXPORT int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, blosc2_embed_store* estore, int64_t threshold);
 
 /**
- * @brief Opens an existing dictionary stored on disk.
+ * @brief Opens an existing dictionary stored on disk (backend inferred from @p urlpath's
+ * extension).
  *
- * The backend (b2z or b2d) is inferred from the extension of @p urlpath.
- *
- * @param[out] dstore        Receives the opened dictionary. Must not be NULL; it is
- *                       set to NULL on failure.
- * @param[in]  urlpath   Path of an existing `.b2z` archive or `.b2d` directory.
- * @param[in]  mode Requested access mode.
- *
- * @retval BLOSC2_ERROR_SUCCESS       Dictionary opened.
- * @retval BLOSC2_ERROR_NULL_POINTER  @p ds or @p urlpath is NULL.
- * @retval BLOSC2_ERROR_INVALID_PARAM @p urlpath is empty or has no recognized
- *                                    extension, or @p open_mode is unknown.
- * @retval BLOSC2_ERROR_FILE_OPEN     The path does not exist (RDONLY/RDWR) or
- *                                    already exists (WRONLY), or the archive
- *                                    could not be read.
- *
- * @note RDONLY requires @p urlpath to exist; WRONLY requires it NOT to exist
- *       (a new one is created); RDWR requires it to exist.
+ * @param[out] dstore Receives the opened dictionary. Must not be NULL (set to NULL on failure).
+ * @param[in] urlpath Path of an existing `.b2z` archive or `.b2d` directory.
+ * @param[in] mode Requested access mode: RDONLY/RDWR require the path to exist, WRONLY requires
+ *                 it not to exist.
+ * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
  *
  * @sa blosc2_dict_store_new, blosc2_dict_store_close, blosc2_dict_store_free
  */
@@ -353,20 +307,13 @@ BLOSC_EXPORT int blosc2_dict_store_open(blosc2_dict_store** dstore, const uint8_
 /**
  * @brief Flushes pending changes to disk and destroys the temporary structures.
  *
- * For in-memory and b2d dictionaries this is a no-op. For a b2z dictionary
- * opened WRONLY/RDWR it packs the temporary directory into the final archive.
- * For a b2z dictionary opened RDONLY it is a no-op.
+ * A no-op for in-memory and b2d dictionaries; for a b2z dictionary opened WRONLY/RDWR it
+ * atomically packs the temporary directory into the archive.
  *
  * @param[in] dstore Dictionary to close. Must not be NULL.
+ * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
  *
- * @retval BLOSC2_ERROR_SUCCESS       Closed, or nothing to do.
- * @retval BLOSC2_ERROR_NULL_POINTER  @p ds is NULL.
- * @retval BLOSC2_ERROR_INVALID_PARAM The storage type is unknown.
- * @retval BLOSC2_ERROR_FILE_REMOVE   The previous destination could not be removed.
- * @retval BLOSC2_ERROR_FILE_WRITE    The archive could not be written.
- *
- * @warning After closing, calling set/get/remove can corrupt memory. The only
- *          valid operation afterwards is blosc2_dict_store_free().
+ * @warning After closing, the only valid operation is blosc2_dict_store_free().
  *
  * @sa blosc2_dict_store_free
  */
@@ -392,62 +339,38 @@ BLOSC_EXPORT void blosc2_dict_store_free(blosc2_dict_store* dstore);
 /** @{ */
 
 /**
- * @brief Writes the dictionary contents to a `.b2z` archive.
+ * @brief Writes the dictionary contents to a new `.b2z` archive.
  *
- * @param[in] dstore                  Dictionary to dump. Must not be NULL.
- * @param[in] destination_urlpath Output path. Must end in `.b2z` and must NOT
- *                                already exist.
+ * @param[in] dstore Dictionary to dump. Must not be NULL.
+ * @param[in] destination_urlpath Output path; must end in `.b2z` and not already exist.
+ * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
  *
- * @retval BLOSC2_ERROR_SUCCESS       Archive written.
- * @retval BLOSC2_ERROR_NULL_POINTER  @p ds or @p destination_urlpath is NULL.
- * @retval BLOSC2_ERROR_INVALID_PARAM @p destination_urlpath has no `.b2z` extension.
- * @retval BLOSC2_ERROR_FILE_WRITE    @p destination_urlpath already exists, or
- *                                    the archive could not be written.
- * @retval BLOSC2_ERROR_FAILURE       The source is already a b2z dictionary, or
- *                                    the directory could not be archived.
- *
- * @note Only in-memory and b2d dictionaries can be dumped to b2z; a b2z source
- *       is rejected.
+ * @note Only in-memory and b2d dictionaries can be dumped to b2z; a b2z source is rejected.
  *
  * @sa blosc2_dict_store_to_b2d, blosc2_dict_store_to_buffer
  */
 BLOSC_EXPORT int blosc2_dict_store_to_b2z(blosc2_dict_store* dstore, const uint8_t* destination_urlpath);
 
 /**
- * @brief Writes the dictionary contents to a `.b2d` directory.
+ * @brief Writes the dictionary contents to a new `.b2d` directory.
  *
- * @param[in] dstore      Dictionary to dump. Must not be NULL.
- * @param[in] urlpath Output directory. Must end in `.b2d` and must NOT already exist.
+ * @param[in] dstore Dictionary to dump. Must not be NULL.
+ * @param[in] urlpath Output directory; must end in `.b2d` and not already exist.
+ * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
  *
- * @retval BLOSC2_ERROR_SUCCESS       Directory written.
- * @retval BLOSC2_ERROR_NULL_POINTER  @p ds or @p urlpath is NULL.
- * @retval BLOSC2_ERROR_INVALID_PARAM @p urlpath has no `.b2d` extension.
- * @retval BLOSC2_ERROR_FILE_WRITE    @p urlpath already exists, or the source
- *                                    b2z dictionary is RDONLY, or a file could
- *                                    not be written.
- * @retval BLOSC2_ERROR_FAILURE       The source is already a b2d dictionary, or
- *                                    a path could not be created.
- * @retval BLOSC2_ERROR_FILE_READ     A source schunk could not be read.
- *
- * @note The destination must not exist. A b2z source must be writable
- *       (WRONLY/RDWR), not RDONLY.
+ * @note A b2z source must be writable (WRONLY/RDWR), not RDONLY.
  *
  * @sa blosc2_dict_store_to_b2z, blosc2_dict_store_to_buffer
  */
 BLOSC_EXPORT int blosc2_dict_store_to_b2d(blosc2_dict_store* dstore, const uint8_t* urlpath);
 
 /**
- * @brief Serializes an in-memory dictionary into a new heap buffer.
+ * @brief Serializes an in-memory dictionary into a new heap buffer owned by the caller.
  *
- * @param[in]  dstore      Dictionary to serialize. Must not be NULL and must be
- *                     in-memory (sparse or contiguous).
+ * @param[in] dstore Dictionary to serialize. Must be in-memory (sparse or contiguous).
  * @param[out] pbuffer Receives the malloc'ed buffer. Must not be NULL.
- * @param[out] psize   Receives the buffer size in bytes. Must not be NULL.
- *
- * @retval BLOSC2_ERROR_SUCCESS       Buffer produced.
- * @retval BLOSC2_ERROR_NULL_POINTER  @p ds or @p pbuffer is NULL.
- * @retval BLOSC2_ERROR_INVALID_PARAM @p ds is a b2z or b2d dictionary.
- * @retval BLOSC2_ERROR_MEMORY_ALLOC  Allocation failure.
+ * @param[out] psize Receives the buffer size in bytes. Must not be NULL.
+ * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
  *
  * @warning The caller owns the returned buffer and must release it with free().
  *
@@ -456,26 +379,16 @@ BLOSC_EXPORT int blosc2_dict_store_to_b2d(blosc2_dict_store* dstore, const uint8
 BLOSC_EXPORT int blosc2_dict_store_to_buffer(blosc2_dict_store* dstore, void** pbuffer, size_t* psize);
 
 /**
- * @brief Creates a read-only, contiguous in-memory dictionary from a buffer.
+ * @brief Creates a read-only, contiguous in-memory dictionary from a buffer produced by
+ * blosc2_dict_store_to_buffer().
  *
- * The buffer must have been produced by blosc2_dict_store_to_buffer().
+ * @param[out] dstore Receives the new dictionary. Must not be NULL.
+ * @param[in] buffer Serialized dictionary. Must not be NULL and must stay valid while the
+ *                   dictionary is alive (it is NOT copied).
+ * @param[in] size Buffer size in bytes; must be greater than 0.
+ * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
  *
- * @param[out] dstore    Receives the new dictionary. Must not be NULL.
- * @param[in]  buffer Buffer with the serialized dictionary. Must not be NULL
- *                    and must stay valid while the dictionary is alive (it is
- *                    NOT copied).
- * @param[in]  size   Buffer size in bytes; must be greater than 0.
- *
- * @retval BLOSC2_ERROR_SUCCESS       Dictionary created.
- * @retval BLOSC2_ERROR_NULL_POINTER  @p pds or @p buffer is NULL.
- * @retval BLOSC2_ERROR_INVALID_PARAM @p size is 0.
- * @retval BLOSC2_ERROR_MEMORY_ALLOC  Allocation failure.
- * @retval BLOSC2_ERROR_FAILURE       The buffer is not a valid dictionary.
- *
- * @note The resulting dictionary has storage type B2_DS_MEMORY_CONTIGUOUS and
- *       open mode B2_DS_RDONLY.
- * @warning The dictionary references the caller's buffer; do NOT free the
- *          buffer until after blosc2_dict_store_free(pds).
+ * @note The result has storage type B2_DS_MEMORY_CONTIGUOUS and mode RDONLY.
  *
  * @sa blosc2_dict_store_to_buffer
  */
@@ -525,66 +438,43 @@ BLOSC_EXPORT int blosc2_dict_store_get_storage_type(blosc2_dict_store* dstore);
 /** @{ */
 
 /**
- * @brief Reports whether a key exists.
+ * @brief Reports whether a key exists. Keys are matched verbatim ("a/b" != "/a/b").
  *
- * The key is normalized internally, so equivalent spellings such as "a/b",
- * "/a/b", "a//b" or "a/./b" refer to the same key.
- *
- * @param[in] dstore  Dictionary. If NULL, the function returns false.
- * @param[in] key Key. If NULL, the function returns false.
- * @return true if the key is present, false otherwise (including NULL or
- *         non-normalizable inputs).
+ * @param[in] dstore Dictionary. If NULL, returns false.
+ * @param[in] key Key. If NULL, returns false.
+ * @return true if the key is present, false otherwise.
  *
  * @sa blosc2_dict_store_get
  */
 BLOSC_EXPORT bool blosc2_dict_store_contains_key(blosc2_dict_store* dstore, const uint8_t* key);
 
 /**
- * @brief Retrieves the schunk associated with a key.
+ * @brief Retrieves the value associated with a key.
  *
- * @param[in]  dstore         Dictionary. Must not be NULL.
- * @param[in]  key        Key. Must not be NULL; it is normalized internally.
- * @param[out] item Receives the schunk. Must not be NULL; it is set to
- *                        NULL on failure.
+ * @param[in] dstore Dictionary. Must not be NULL.
+ * @param[in] key Key. Must not be NULL.
+ * @param[out] item Receives the value. Must not be NULL.
+ * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND, or another negative error code.
  *
- * @retval BLOSC2_ERROR_SUCCESS       The key was found.
- * @retval BLOSC2_ERROR_NOT_FOUND     The key does not exist.
- * @retval BLOSC2_ERROR_NULL_POINTER  Any argument is NULL.
- * @retval BLOSC2_ERROR_INVALID_PARAM The dictionary is opened WRONLY.
- *
- * @warning OWNERSHIP of the returned container depends on the storage backend:
- *   - B2_DS_MEMORY_SPARSE: the pointer is BORROWED. Do NOT free it; it belongs
- *     to whoever passed it to blosc2_dict_store_set(). The dictionary is not
- *     its owner.
- *   - B2_DS_MEMORY_CONTIGUOUS, B2_DS_B2Z, B2_DS_B2D: a NEW schunk is opened and
- *     the caller MUST release it with blosc2_schunk_free().
+ * @warning OWNERSHIP depends on the backend: the pointer is BORROWED for B2_DS_MEMORY_SPARSE
+ *          (do NOT free it); a NEW schunk is opened for B2_DS_MEMORY_CONTIGUOUS/B2_DS_B2Z/B2_DS_B2D
+ *          and the caller must release it with blosc2_schunk_free().
  *
  * @sa blosc2_dict_store_set, blosc2_dict_store_remove, blosc2_dict_store_contains_key
  */
 BLOSC_EXPORT int blosc2_dict_store_get(blosc2_dict_store* dstore, const uint8_t* key, blosc2_store_value* item);
 
 /**
- * @brief Inserts or replaces the schunk associated with a key.
+ * @brief Inserts or replaces the value associated with a key (the length is unchanged on
+ * replace).
  *
- * Overwriting an existing key replaces its value and keeps the length
- * unchanged; inserting a new key increases the length by one.
+ * @param[in] dstore Dictionary. Must not be NULL.
+ * @param[in] key Key. Must not be NULL nor empty.
+ * @param[in] value Value to store. Must not be NULL.
+ * @return BLOSC2_ERROR_SUCCESS, or a negative error code (BLOSC2_ERROR_FAILURE if RDONLY).
  *
- * @param[in] dstore        Dictionary. Must not be NULL.
- * @param[in] key       Key. Must not be NULL nor empty; it is normalized internally.
- * @param[in] container Schunk to store. Must not be NULL.
- *
- * @retval BLOSC2_ERROR_SUCCESS       Inserted or replaced.
- * @retval BLOSC2_ERROR_NULL_POINTER  Any argument is NULL.
- * @retval BLOSC2_ERROR_INVALID_PARAM @p key is the empty string.
- * @retval BLOSC2_ERROR_FAILURE       The dictionary is opened RDONLY.
- * @retval BLOSC2_ERROR_MEMORY_ALLOC  Allocation failure.
- * @retval BLOSC2_ERROR_FILE_WRITE    The schunk could not be written to disk (b2x).
- *
- * @warning For B2_DS_MEMORY_SPARSE the dictionary does NOT take ownership of
- *          @p container: it must stay alive while the key remains in the
- *          dictionary.
- * @note In RDONLY mode this returns BLOSC2_ERROR_FAILURE, whereas get()/remove()
- *       return BLOSC2_ERROR_INVALID_PARAM for a wrong mode.
+ * @warning For B2_DS_MEMORY_SPARSE the dictionary does NOT take ownership of the value: it
+ *          must stay alive while the key remains in the dictionary.
  *
  * @sa blosc2_dict_store_get, blosc2_dict_store_remove
  */
@@ -595,19 +485,12 @@ BLOSC_EXPORT int64_t blosc2_dict_store_get_threshold(blosc2_dict_store* dstore);
 BLOSC_EXPORT int blosc2_dict_store_set_threshold(blosc2_dict_store* dstore, int64_t threshold);
 
 /**
- * @brief Removes a key.
+ * @brief Removes a key (on disk backends it also deletes the backing file). Removing a missing
+ * key succeeds silently.
  *
- * @param[in] dstore  Dictionary. Must not be NULL.
- * @param[in] key Key. Must not be NULL; it is normalized internally.
- *
- * @retval BLOSC2_ERROR_SUCCESS       The key was removed, or was not present.
- * @retval BLOSC2_ERROR_NULL_POINTER  Any argument is NULL.
- * @retval BLOSC2_ERROR_INVALID_PARAM The dictionary is opened RDONLY.
- * @retval BLOSC2_ERROR_FILE_REMOVE   The file backing the key could not be removed.
- *
- * @note On disk backends, this also deletes the file backing the key.
- * @note Current behavior: removing a missing key succeeds silently (it is a
- *       no-op), instead of returning BLOSC2_ERROR_NOT_FOUND.
+ * @param[in] dstore Dictionary. Must not be NULL.
+ * @param[in] key Key. Must not be NULL.
+ * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
  *
  * @sa blosc2_dict_store_get, blosc2_dict_store_set
  */
@@ -651,27 +534,20 @@ BLOSC_EXPORT bool blosc2_dict_store_iter_next( blosc2_dict_store_iter *iter );
  * @brief Returns the key of the current entry.
  *
  * @param[in] iter Iterator.
- * @return The canonical (normalized) key.
+ * @return The key.
  *
  * @pre The last call to blosc2_dict_store_iter_next() returned true.
  */
 BLOSC_EXPORT const uint8_t* blosc2_dict_store_iter_get_key( blosc2_dict_store_iter *iter );
 
 /**
- * @brief Returns the schunk of the current entry.
+ * @brief Returns the value of the current entry.
  *
- * @param[in]  iter       Iterator. Must not be NULL.
- * @param[out] item Receives the schunk. Must not be NULL; it is set to
- *                        NULL on failure.
+ * @param[in] iter Iterator. Must not be NULL.
+ * @param[out] item Receives the value. Must not be NULL.
+ * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
  *
- * @retval BLOSC2_ERROR_SUCCESS       The container was retrieved.
- * @retval BLOSC2_ERROR_NULL_POINTER  @p iter or @p pcontainer is NULL.
- * @retval BLOSC2_ERROR_INVALID_PARAM The dictionary is opened WRONLY.
- *
- * @warning OWNERSHIP follows the same rules as blosc2_dict_store_get():
- *          BORROWED for B2_DS_MEMORY_SPARSE (do not free), and a NEW schunk
- *          (free with blosc2_schunk_free()) for B2_DS_MEMORY_CONTIGUOUS,
- *          B2_DS_B2Z and B2_DS_B2D.
+ * @warning OWNERSHIP follows blosc2_dict_store_get().
  *
  * @pre The last call to blosc2_dict_store_iter_next() returned true.
  * @sa blosc2_dict_store_get

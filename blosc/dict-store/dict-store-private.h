@@ -35,13 +35,6 @@ typedef union {
     }f_mem;
 }b2_ds_value;
 
-typedef enum {
-    B2_DS_MEMORY_SPARSE = 0, /**< In memory, one schunk pointer per key (the caller keeps ownership). */
-    B2_DS_B2Z = 1,               /**< A .b2z archive (ZIP container). */
-    B2_DS_B2D = 2,               /**< A .b2d directory holding one file per key. */
-    B2_DS_MEMORY_CONTIGUOUS, /**< In memory, all entries packed into a single buffer (see blosc2_dict_store_from_buffer()). */
-}b2_ds_storage_type;
-
 struct blosc2_dict_store {
     hash_map map;
 
@@ -54,7 +47,7 @@ struct blosc2_dict_store {
     int64_t threshold;
 
     blosc2_store_open_mode mode;
-    b2_ds_storage_type storage_type;
+    blosc2_ds_storage_type storage_type;
 };
 
 typedef struct {
@@ -63,7 +56,7 @@ typedef struct {
     const uint8_t* tmpdir;
     size_t tmpdir_length;
     blosc2_store_open_mode open_mode;
-    b2_ds_storage_type storage_type;
+    blosc2_ds_storage_type storage_type;
 }b2_ds_default;
 
 typedef enum {
