@@ -180,7 +180,7 @@ static me_status storage_validate_chunks(const storage_input *state,
             return storage_error(error, ME_ERR_UNSUPPORTED, "Unsupported storage chunk codec");
         }
         for (size_t f = 0; f < BLOSC2_MAX_FILTERS; f++) {
-            if (chunk[BLOSC2_CHUNK_FILTER_CODES + f] > BLOSC_DELTA) {
+            if (!b2nd_exec_storage_input_filter_supported(chunk[BLOSC2_CHUNK_FILTER_CODES + f])) {
                 if (needs_free) free((void *)chunk);
                 return storage_error(error, ME_ERR_UNSUPPORTED, "Unsupported storage chunk filter");
             }
@@ -216,8 +216,8 @@ static me_status storage_validate(storage_input *state, const b2nd_exec_input_me
         return storage_error(error, ME_ERR_UNSUPPORTED, "Storage postfilters are not admitted");
     }
     for (size_t i = 0; i < BLOSC2_MAX_FILTERS; i++) {
-        if (a->sc->filters[i] > BLOSC_DELTA) {
-            return storage_error(error, ME_ERR_UNSUPPORTED, "Storage plugin filters are not admitted");
+        if (!b2nd_exec_storage_input_filter_supported(a->sc->filters[i])) {
+            return storage_error(error, ME_ERR_UNSUPPORTED, "Storage input filter is not admitted");
         }
     }
     size_t items = 1, chunks = 1, physical = 1, block_items = 1, chunk_items = 1;
@@ -614,6 +614,9 @@ me_status b2nd_exec_execute_arrays_ex(const b2nd_exec_schedule *schedule,
             if (states[idx].chunk_cache) report->decode_bytes += cache_bytes;
             blosc2_dparams params = BLOSC2_DPARAMS_DEFAULTS;
             params.nthreads = 1;
+            /* BYTEDELTA metadata=0 reads only schunk->typesize. Borrow that
+             * immutable metadata; never change the shared current_nchunk. */
+            params.schunk = states[idx].array->sc;
             states[idx].dctx = blosc2_create_dctx(params);
             if ((cache_bytes && !states[idx].chunk_cache) || !states[idx].dctx) {
                 status = storage_error(error, ME_ERR_OOM, "Cannot allocate storage decode workspace");
@@ -1324,6 +1327,7 @@ me_status b2nd_exec_execute_to_array(const b2nd_exec_schedule *schedule,
             if (sink.is_reader[i] && sink.matched_layout[i]) {
                 blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
                 dp.nthreads = 1;
+                dp.schunk = base_states[i].array->sc;
                 sw->dctx[i] = blosc2_create_dctx(dp);
                 if (!sw->dctx[i]) {
                     status = storage_error(error, ME_ERR_OOM, "Cannot allocate sink decode context");
@@ -1342,6 +1346,7 @@ me_status b2nd_exec_execute_to_array(const b2nd_exec_schedule *schedule,
                 memcpy(bc->block_grid, base_states[i].block_grid, sizeof(bc->block_grid));
                 blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
                 dp.nthreads = 1;
+                dp.schunk = bc->array->sc;
                 bc->dctx = blosc2_create_dctx(dp);
                 if (!bc->dctx) {
                     status = storage_error(error, ME_ERR_OOM, "Cannot allocate sink decode context");
@@ -2251,6 +2256,7 @@ me_status b2nd_exec_execute_partitions(const b2nd_exec_schedule *schedule,
             memcpy(bc->block_grid, base_arrays[i].block_grid, sizeof(bc->block_grid));
             blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
             dp.nthreads = 1;
+            dp.schunk = bc->array->sc;
             bc->dctx = blosc2_create_dctx(dp);
             if (!bc->dctx) {
                 status = storage_error(error, ME_ERR_OOM, "Cannot allocate partition decode context");

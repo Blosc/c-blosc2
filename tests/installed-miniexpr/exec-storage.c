@@ -109,6 +109,14 @@ int main(void) {
     b2nd_array_t *arrays[2] = {NULL, NULL};
     for (size_t i = 0; i < 2; i++) {
         blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+        blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+        if (i == 0) {
+            /* Exercise bundled plugin-range input decoding throughout the
+             * differential/fault tests, including poisoned edge padding and
+             * metadata=0 (read-only schunk typesize, not mutable chunk state). */
+            cparams.filters[5] = BLOSC_FILTER_BYTEDELTA;
+        }
+        storage.cparams = &cparams;
         b2nd_context_t *ctx = b2nd_create_ctx(&storage, 2, shape, chunks[i], blocks[i], "=f8", 0, NULL, 0);
         assert(ctx && b2nd_from_cbuffer(ctx, &arrays[i], data[i], sizeof(x)) == 0);
         b2nd_free_ctx(ctx);
@@ -181,6 +189,24 @@ int main(void) {
             assert(report.execution.tasks == 1);
             assert(arrays[0]->sc->current_nchunk == current_chunks[0]);
             assert(arrays[1]->sc->current_nchunk == current_chunks[1]);
+            /* Unknown filters must still decline before decoding/publication,
+             * including a chunk whose pipeline differs from schunk metadata. */
+            uint8_t saved_filter = arrays[0]->sc->filters[5];
+            arrays[0]->sc->filters[5] = 255;
+            actual[0] = UINT64_C(0x5555555555555555);
+            assert(b2nd_exec_execute_arrays(schedule, inputs, 2, (me_mut_buffer){actual, bytes},
+                0, decode_budget, gather_budget, &report, &error) == ME_ERR_UNSUPPORTED);
+            assert(!report.decodes && !report.read_spans);
+            assert(actual[0] == UINT64_C(0x5555555555555555));
+            arrays[0]->sc->filters[5] = saved_filter;
+            uint8_t *filter = arrays[0]->sc->data[0] + BLOSC2_CHUNK_FILTER_CODES + 5;
+            saved_filter = *filter;
+            *filter = 255;
+            assert(b2nd_exec_execute_arrays(schedule, inputs, 2, (me_mut_buffer){actual, bytes},
+                0, decode_budget, gather_budget, &report, &error) == ME_ERR_UNSUPPORTED);
+            assert(!report.decodes && !report.read_spans);
+            assert(actual[0] == UINT64_C(0x5555555555555555));
+            *filter = saved_filter;
             b2nd_array_t wrong_shape = *arrays[1];
             wrong_shape.shape[0]++;
             const b2nd_array_t *wrong_inputs[] = {arrays[0], &wrong_shape};

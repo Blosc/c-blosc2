@@ -42,6 +42,21 @@ struct b2nd_exec_schedule {
     b2nd_exec_partition_layout partition;
 };
 
+const me_kernel *b2nd_exec_plan_borrow_map_kernel(const b2nd_exec_plan *plan) {
+    if (!plan || !plan->kernel || plan->cast_kernel || plan->info.has_where || plan->appended_mask) {
+        return NULL;
+    }
+    me_kernel_info info = ME_KERNEL_INFO_INITIALIZER;
+    size_t ninputs = 0;
+    if (me_describe(plan->kernel, &info) != ME_SUCCESS ||
+        me_describe_input_count(plan->kernel, &ninputs) != ME_SUCCESS ||
+        ninputs != plan->info.ninputs || info.cardinality != ME_ELEMENTWISE ||
+        info.context_ndim || info.output_dtype != plan->info.map_dtype) {
+        return NULL;
+    }
+    return plan->kernel;
+}
+
 static me_status exec_error(me_error *error, me_status status, const char *message) {
     if (error) {
         *error = (me_error){0};

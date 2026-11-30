@@ -39,6 +39,18 @@ BLOSC_EXPORT b2nd_exec_status_t b2nd_plan_from_kernel(
     b2nd_plan_t **out,
     b2nd_exec_error_t *error);
 
+/**
+ * @brief Borrow a single-region plan's context-free elementwise map kernel.
+ *
+ * No preparation, compilation, allocation or evaluation is performed. Returns
+ * NULL for staged plans, participation masks, separate map conversions, or
+ * other maps that cannot be executed independently with the plan's input slots.
+ * The immutable kernel includes its captures and compiler/math/FP policy.
+ * The caller must keep the plan alive throughout every use of the kernel.
+ */
+#define B2ND_PLAN_BORROW_MAP_KERNEL_API 1
+BLOSC_EXPORT const me_kernel *b2nd_plan_borrow_map_kernel(const b2nd_plan_t *plan);
+
 #ifdef __cplusplus
 }
 #endif

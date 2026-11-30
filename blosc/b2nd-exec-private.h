@@ -3,6 +3,8 @@
 #define B2ND_EXEC_PRIVATE_H
 #include "b2nd-exec.h"
 
+const me_kernel *b2nd_exec_plan_borrow_map_kernel(const b2nd_exec_plan *plan);
+
 /* Shared descriptor validation; staged admission additionally validates its
  * supported region topology before preparing any child kernels. */
 me_status b2nd_exec_validate_descriptor(const b2nd_exec_descriptor *descriptor,

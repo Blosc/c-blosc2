@@ -3,6 +3,25 @@
 #define B2ND_EXEC_STORAGE_H
 #include "b2nd-exec.h"
 #include "b2nd.h"
+#include "blosc2/filters-registry.h"
+
+/* Input decoding capabilities, not a numeric filter-ID range. BYTEDELTA is a
+ * bundled, lossless block-local filter; its decoder needs no mutable schunk
+ * state. Unreviewed filters still decline before any payload is decoded.
+ * Compressed sinks have a separate admission contract. */
+static inline bool b2nd_exec_storage_input_filter_supported(uint8_t filter) {
+    switch (filter) {
+        case BLOSC_NOFILTER:
+        case BLOSC_SHUFFLE:
+        case BLOSC_BITSHUFFLE:
+        case BLOSC_DELTA:
+        case BLOSC_TRUNC_PREC:
+        case BLOSC_FILTER_BYTEDELTA:
+            return true;
+        default:
+            return false;
+    }
+}
 
 typedef struct {
     b2nd_exec_report execution;

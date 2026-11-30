@@ -5,7 +5,20 @@ schedule. It does not prepare child graphs or introduce another map/reducer
 loop. Numeric inputs support frame-backed arrays, mixed resident bindings,
 right-aligned broadcasting, partial-axis reductions and admitted parallel jobs.
 Elementwise compressed sinks use a separate compression-prefilter binding.
-Postfilters and plugin codecs/filters are not admitted by native storage.
+Postfilters and plugin codecs are not admitted by native storage. Input filters
+use an explicit capability set: no filter, shuffle, bitshuffle, delta, truncation
+precision, and the bundled BYTEDELTA filter. Truncation-precision input values
+are already rounded at compression; execution sees those stored values.
+BYTEDELTA decoding is lossless and block-local and needs no mutable schunk
+state, despite its plugin-range ID. Unknown/unreviewed
+filters still decline in metadata/header preflight before any payload decode.
+Compressed sinks retain their separate, more restrictive filter admission.
+
+The optional `b2nd_exec_kernel.h` companion API can borrow a context-free
+single-region map kernel without preparing or compiling it again. The borrowing
+caller must retain its plan owner. Staged/masked maps and separate conversion
+kernels decline rather than exporting an incomplete map. The map-kernel fixture
+checks reuse, borrowed-wrapper destruction, and staged/conversion rejection.
 
 Each resident-output worker owns a private single-thread decoder and a bounded
 LRU of up to eight decoded physical chunks per operand. Task admission first
