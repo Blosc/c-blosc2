@@ -125,32 +125,6 @@ static blosc2_ds_storage_type s_get_storage_type_from_extension(const uint8_t* u
     return -1;
 }
 
-/* Base directory where the keys of this dict_store live on disk: the temporary
-   directory for b2z, the store's own directory for b2d. */
-static const uint8_t* s_storage_prefix(const dict_store* ds) {
-    return (ds->storage_type == BLOSC2_DS_B2Z) ? ds->tmpdir : ds->urlpath;
-}
-
-/* Resolve `relative` against the store's base directory. The caller owns *out. */
-static int s_storage_path(const dict_store* ds, const char* relative, char** out) {
-    return fs_path_join((const char*)s_storage_prefix(ds), relative, out);
-}
-
-static int s_inode_exists(const uint8_t* path) {
-    struct stat st;
-    if (stat((const char*)path, &st) == 0) {
-        return BLOSC2_ERROR_SUCCESS;
-    }
-    switch (errno) {
-        case ENOENT:
-        case ENOTDIR:
-            return BLOSC2_ERROR_NOT_FOUND;
-        default:
-            BLOSC_TRACE_ERROR("Something went wrong in s_inode_exists");
-            return BLOSC2_ERROR_FAILURE;
-    }
-}
-
 static int s_persist_embed_store(blosc2_embed_store* estore, const uint8_t* urlpath, size_t urlpath_length);
 
 static int s_zip_write_all_pairs(const dict_store *ds, zip_archive *za) {
@@ -837,7 +811,7 @@ static int s_open(dict_store** ds, const uint8_t* urlpath, blosc2_ds_storage_typ
 
     // The existence policy depends on the mode: RDONLY/RDWR require the path to
     // exist, while WRONLY requires it not to.
-    int inode = s_inode_exists(urlpath);
+    int inode = fs_file_exists(urlpath);
     switch (mode) {
         case BLOSC2_STORE_OPEN_MODE_RDONLY:
         case BLOSC2_STORE_OPEN_MODE_RDWR:
@@ -910,7 +884,8 @@ static int s_get_b2x(dict_store *ds, b2_ds_value* value, blosc2_store_value* ite
         /* Intentional fallthrough */
     case BLOSC2_STORE_OPEN_MODE_RDWR:{
         char* concat = NULL;
-        int rc = s_storage_path(ds, (const char*)value->f_dir.localpath, &concat);
+        const uint8_t* base = (ds->storage_type == BLOSC2_DS_B2Z) ? ds->tmpdir : ds->urlpath;
+        int rc = fs_path_join((const char*)base, (const char*)value->f_dir.localpath, &concat);
         if (rc < 0) {
             BLOSC_TRACE_ERROR("Could not build path for the requested key");
             return rc;
@@ -988,7 +963,8 @@ static int s_set_b2x(dict_store* ds, uint8_t* key, blosc2_schunk* schunk, bool* 
 
     // Build full path
     char* full_path = NULL;
-    rc = s_storage_path(ds, (const char*)localpath, &full_path);
+    const uint8_t* base = (ds->storage_type == BLOSC2_DS_B2Z) ? ds->tmpdir : ds->urlpath;
+    rc = fs_path_join((const char*)base, (const char*)localpath, &full_path);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not allocate memory for path concatenation");
         goto cleanup;
@@ -1113,7 +1089,7 @@ static int s_to_b2d_from_memory(dict_store *ds, const uint8_t* destination_urlpa
     }
     if (rc < 0) {
         BLOSC_TRACE_ERROR("There was an error creating a b2d from memory");
-        if (s_inode_exists(destination_urlpath) == BLOSC2_ERROR_SUCCESS) {
+        if (fs_file_exists(destination_urlpath) == BLOSC2_ERROR_SUCCESS) {
             fs_remove_dir_recursive((const char*)destination_urlpath);
         }
     }
@@ -1195,7 +1171,7 @@ static int s_to_b2d_from_b2z(dict_store *ds, const uint8_t* destination_urlpath)
 
     if (error_code != 0) {
         BLOSC_TRACE_ERROR("Could not convert the b2z dictionary to a b2d directory");
-        if (s_inode_exists(destination_urlpath) == BLOSC2_ERROR_SUCCESS) {
+        if (fs_file_exists(destination_urlpath) == BLOSC2_ERROR_SUCCESS) {
             fs_remove_dir_recursive((const char*)destination_urlpath);
         }
     }
@@ -1217,7 +1193,8 @@ static int s_remove_b2x(dict_store* ds, const uint8_t* key) {
     uint8_t* localpath = value->f_dir.localpath;
 
     char* full_path = NULL;
-    int error_code = s_storage_path(ds, (const char*)localpath, &full_path);
+    const uint8_t* base = (ds->storage_type == BLOSC2_DS_B2Z) ? ds->tmpdir : ds->urlpath;
+    int error_code = fs_path_join((const char*)base, (const char*)localpath, &full_path);
     if (error_code != BLOSC2_ERROR_SUCCESS) {
         BLOSC_TRACE_ERROR("Could not allocate memory to create path");
         return error_code;
@@ -1406,7 +1383,7 @@ int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, bl
             BLOSC_TRACE_ERROR("urlpath must contain an extension, either b2z or b2d");
             return BLOSC2_ERROR_INVALID_PARAM;
         }
-        if (urlpath[0] == '\0' || s_inode_exists(urlpath) == BLOSC2_ERROR_SUCCESS) {
+        if (urlpath[0] == '\0' || fs_file_exists(urlpath) == BLOSC2_ERROR_SUCCESS) {
             BLOSC_TRACE_ERROR("urlpath cannot be equal to the empty string");
             return BLOSC2_ERROR_INVALID_PARAM;
         }
@@ -1583,7 +1560,7 @@ int blosc2_dict_store_to_b2z(blosc2_dict_store *dstore, const uint8_t* destinati
         BLOSC_TRACE_ERROR("destination_urlpath does not contain b2z as an extension");
         return BLOSC2_ERROR_INVALID_PARAM;
     }
-    if (s_inode_exists(destination_urlpath) == 0) {
+    if (fs_file_exists(destination_urlpath) == 0) {
         BLOSC_TRACE_ERROR("%s already exists in the filesystem, aborting...", (const char*)destination_urlpath);
         return BLOSC2_ERROR_FILE_WRITE;
     }
@@ -1622,7 +1599,7 @@ int blosc2_dict_store_to_b2d(blosc2_dict_store *dstore, const uint8_t* destinati
         BLOSC_TRACE_ERROR("destination_urlpath does not contain b2d as an extension");
         return BLOSC2_ERROR_INVALID_PARAM;
     }
-    if (s_inode_exists(destination_urlpath) == 0) {
+    if (fs_file_exists(destination_urlpath) == 0) {
         BLOSC_TRACE_ERROR("%s already exists in the filesystem, aborting...", (const char*)destination_urlpath);
         return BLOSC2_ERROR_FILE_WRITE;
     }

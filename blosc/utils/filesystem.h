@@ -48,6 +48,7 @@ int fs_remove_dir_recursive(const char* dir_path);
 int fs_create_dir_recursive(const char* dir_path);
 int fs_create_dir_recursive_check_extension_paths(const char* dir_path);
 int fs_atomic_file_rename(const char* from, const char* to);
+int fs_file_exists(const char* path);
 
 int fs_sync_parent_dir(const char* path);
 int fs_sync_file(const char* path);

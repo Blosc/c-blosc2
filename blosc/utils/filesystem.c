@@ -844,6 +844,22 @@ int fs_atomic_file_rename(const char* from, const char* to) {
     return BLOSC2_ERROR_SUCCESS;
 }
 
+int fs_file_exists(const char* path) {
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        return BLOSC2_ERROR_SUCCESS;
+    }
+    int err = errno;
+    switch (err) {
+    case ENOENT:
+    case ENOTDIR:
+        return BLOSC2_ERROR_NOT_FOUND;
+    default:
+        BLOSC_TRACE_ERROR("Something went wrong in fs_file_exists");
+        return BLOSC2_ERROR_FAILURE;
+    }
+}
+
 int fs_realpath(const char* path, char** out_path) {
     assert(path != NULL && out_path != NULL);
     *out_path = NULL;
