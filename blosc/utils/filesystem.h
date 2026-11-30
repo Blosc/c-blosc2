@@ -32,11 +32,12 @@
 #include <dirent.h>
 #include <libgen.h>
 #define MKDIR(path) mkdir(path, 0700)
+#define RMDIR(path) rmdir(path)
 #define STAT(filename, buf) stat(filename, buf)
 #define GETPID() getpid()
 #define OPEN(path) open((path), O_RDWR | O_CREAT | O_EXCL )
 #define FSYNC(fd) fsync(fd)
-#define CLOSE(fd) close(fd);
+#define CLOSE(fd) close(fd)
 #endif
 
 int fs_mkdir(const char* dir_path);
