@@ -92,9 +92,26 @@ static bool add_dir(mz_zip_archive *za, const uint8_t* dir_path, size_t path_off
             result = add_dir(za, (const uint8_t*)full, path_offset);
         } else if (!(find_data.dwFileAttributes & FILE_ATTRIBUTE_DEVICE)) {
             if (!(find_data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-                result = mz_zip_writer_add_file(
-                    za, full + path_offset, full, "", 0, MZ_NO_COMPRESSION
-                );
+                /* ZIP entry names must always use '/' as separator.  Windows
+                   paths built above use '\\', and the dict store turns entry
+                   names into keys, which are canonicalized with '/'. */
+                const char* native_name = full + path_offset;
+                size_t name_len = strlen(native_name);
+                char* zip_name = malloc(name_len + 1);
+                if (zip_name == NULL) {
+                    result = false;
+                } else {
+                    memcpy(zip_name, native_name, name_len + 1);
+                    for (char* c = zip_name; *c != '\0'; c+=1) {
+                        if (*c == '\\') {
+                            *c = '/';
+                        }
+                    }
+                    result = mz_zip_writer_add_file(
+                        za, zip_name, full, "", 0, MZ_NO_COMPRESSION
+                    );
+                    free(zip_name);
+                }
             }
         }
 

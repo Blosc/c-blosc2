@@ -521,7 +521,7 @@ static int s_open_rdonly_b2z(dict_store **ds, const uint8_t* urlpath) {
         // Filename comes with extension, we need an extensionless version
         error_code = string_remove_extension_inplace(filename);
         if (error_code != 0) {
-            BLOSC_TRACE_ERROR("Could not allocate memory to remoev extension");
+            BLOSC_TRACE_ERROR("Could not allocate memory to remove extension");
             break;
         }
 

@@ -798,7 +798,7 @@ static char* test_dict_store_embed_basic(void) {
 
     mu_assert("ERROR: DictStore should be empty", blosc2_dict_store_get_length(ds) == 0);
 
-    return NULL;
+    return EXIT_SUCCESS;
 }
 
 static char* test_dict_store_embed_b2z(void) {
@@ -841,7 +841,7 @@ static char* test_dict_store_embed_b2z(void) {
     mu_assert("ERROR: urlbase is wrong", strcmp((const char*)urlbase, (const char*)item.remote.urlbase) == 0);
     mu_assert("ERROR: path is wrong", strcmp((const char*)path, (const char*)item.remote.path) == 0);
 
-    return NULL;
+    return EXIT_SUCCESS;
 }
 
 static char* test_dict_store_embed_b2d(void) {
@@ -895,7 +895,7 @@ static char* test_dict_store_embed_b2d(void) {
         blosc2_dict_store_free(ds);
     }
     ds = NULL; // Put this, so teardown does not attempt to free ds
-    return NULL;
+    return EXIT_SUCCESS;
 }
 
 static char* test_dict_store_introspection_memory(void) {
