@@ -12,6 +12,9 @@
 
 #include <errno.h>
 #include <sys/stat.h>
+#if !defined(_WIN32)
+#include <dirent.h>
+#endif
 
 int tests_run = 0;
 
@@ -1312,6 +1315,430 @@ static char* test_dict_store_remove_b2d(void) {
     return EXIT_SUCCESS;
 }
 
+static int s_remove_last_embedded(const uint8_t* urlpath) {
+    const uint8_t* embedded_key = (const uint8_t*)"/embedded/key";
+    const uint8_t* urlbase = (const uint8_t*)"urlbase";
+    const uint8_t* remote_path = (const uint8_t*)"remote/path";
+
+    blosc2_store_value remote = {0};
+    remote.tag = BLOSC2_STORE_VALUE_REMOTE;
+    remote.remote.urlbase = (uint8_t*)urlbase;
+    remote.remote.path = (uint8_t*)remote_path;
+
+    blosc2_dict_store* store = NULL;
+    if (blosc2_dict_store_new(&store, urlpath, NULL, threshold) != 0) return -1;
+    if (blosc2_dict_store_set(store, embedded_key, &remote) != 0) return -2;
+    if (blosc2_dict_store_set(store, (const uint8_t*)paths[0],
+            &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) != 0) return -3;
+    if (blosc2_dict_store_get_length(store) != 2) return -4;
+    if (blosc2_dict_store_close(store) != 0) return -5;
+    blosc2_dict_store_free(store);
+
+    store = NULL;
+    if (blosc2_dict_store_open(&store, urlpath, BLOSC2_STORE_OPEN_MODE_RDWR) != 0) return -6;
+    if (blosc2_dict_store_get_length(store) != 2) return -7;
+    if (blosc2_dict_store_remove(store, embedded_key) != 0) return -8;
+    if (blosc2_dict_store_get_length(store) != 1) return -9;
+    if (blosc2_dict_store_close(store) != 0) return -10;
+    blosc2_dict_store_free(store);
+
+    store = NULL;
+    if (blosc2_dict_store_open(&store, urlpath, BLOSC2_STORE_OPEN_MODE_RDONLY) != 0) return -11;
+    if (blosc2_dict_store_contains_key(store, embedded_key)) return -12;
+    if (blosc2_dict_store_get_length(store) != 1) return -13;
+    if (!blosc2_dict_store_contains_key(store, (const uint8_t*)paths[0])) return -14;
+    if (blosc2_dict_store_close(store) != 0) return -15;
+    blosc2_dict_store_free(store);
+
+    return 0;
+}
+
+static char* test_dict_store_remove_last_embedded_b2z(void) {
+    remove((const char*)archive_path);
+    mu_assert("ERROR: Removing the last embedded key is undone after reopening the b2z dict_store",
+        s_remove_last_embedded(archive_path) == 0);
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_remove_last_embedded_b2d(void) {
+    remove_dir_recursive(dir_path);
+    mu_assert("ERROR: Removing the last embedded key is undone after reopening the b2d dict_store",
+        s_remove_last_embedded(dir_path) == 0);
+    remove_dir_recursive(dir_path);
+    return EXIT_SUCCESS;
+}
+
+static bool s_embed_file_exists(const uint8_t* dir) {
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/embed.b2e", (const char*)dir);
+    return s_exists_inode((const uint8_t*)path);
+}
+
+static char* test_dict_store_embed_b2d_ops(void) {
+    remove_dir_recursive(dir_path);
+
+    const uint8_t* key = (const uint8_t*)"/key";
+    const uint8_t* urlbase = (const uint8_t*)"urlbase";
+    const uint8_t* remote_path = (const uint8_t*)"remote/path";
+
+    blosc2_store_value remote = {0};
+    remote.tag = BLOSC2_STORE_VALUE_REMOTE;
+    remote.remote.urlbase = (uint8_t*)urlbase;
+    remote.remote.path = (uint8_t*)remote_path;
+
+    mu_assert("ERROR: Could not create a b2d dict_store",
+        blosc2_dict_store_new(&ds, dir_path, NULL, threshold) == 0);
+    mu_assert("ERROR: embed.b2e must not exist before closing",
+        !s_embed_file_exists(dir_path));
+
+    mu_assert("ERROR: Could not set an embedded value",
+        blosc2_dict_store_set(ds, key, &remote) == 0);
+    mu_assert("ERROR: contains_key() must find the embedded key",
+        blosc2_dict_store_contains_key(ds, key));
+    mu_assert("ERROR: Unexpected length after setting the embedded key",
+        blosc2_dict_store_get_length(ds) == 1);
+
+    blosc2_store_value item = {0};
+    mu_assert("ERROR: Could not get the embedded value",
+        blosc2_dict_store_get(ds, key, &item) == 0);
+    mu_assert("ERROR: The embedded value has a wrong tag", item.tag == BLOSC2_STORE_VALUE_REMOTE);
+    mu_assert("ERROR: The embedded value has a wrong urlbase",
+        strcmp((const char*)item.remote.urlbase, (const char*)urlbase) == 0);
+    mu_assert("ERROR: The embedded value has a wrong path",
+        strcmp((const char*)item.remote.path, (const char*)remote_path) == 0);
+
+    mu_assert("ERROR: Could not close the b2d dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    mu_assert("ERROR: embed.b2e was not written to the b2d directory",
+        s_embed_file_exists(dir_path));
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not reopen the b2d dict_store",
+        blosc2_dict_store_open(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: The embedded key is missing after reopening",
+        blosc2_dict_store_contains_key(ds, key));
+    item = (blosc2_store_value){0};
+    mu_assert("ERROR: Could not get the embedded value after reopening",
+        blosc2_dict_store_get(ds, key, &item) == 0);
+    mu_assert("ERROR: The embedded value is invalid after reopening",
+        item.tag == BLOSC2_STORE_VALUE_REMOTE);
+    mu_assert("ERROR: Could not close the reopened b2d dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not reopen the b2d dict_store in RDWR mode",
+        blosc2_dict_store_open(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+    mu_assert("ERROR: Could not remove the embedded key",
+        blosc2_dict_store_remove(ds, key) == 0);
+    mu_assert("ERROR: The embedded key is still present after removal",
+        !blosc2_dict_store_contains_key(ds, key));
+    mu_assert("ERROR: Could not close the b2d dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not reopen the b2d dict_store",
+        blosc2_dict_store_open(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: The removed embedded key came back after reopening",
+        !blosc2_dict_store_contains_key(ds, key));
+    mu_assert("ERROR: The length is wrong after removing the embedded key",
+        blosc2_dict_store_get_length(ds) == 0);
+    mu_assert("ERROR: Could not close the reopened b2d dict_store",
+        blosc2_dict_store_close(ds) == 0);
+
+    remove_dir_recursive(dir_path);
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_embed_b2z_ops(void) {
+    remove((const char*)archive_path);
+
+    const uint8_t* key = (const uint8_t*)"/key";
+    const uint8_t* urlbase = (const uint8_t*)"urlbase";
+    const uint8_t* remote_path = (const uint8_t*)"remote/path";
+
+    blosc2_store_value remote = {0};
+    remote.tag = BLOSC2_STORE_VALUE_REMOTE;
+    remote.remote.urlbase = (uint8_t*)urlbase;
+    remote.remote.path = (uint8_t*)remote_path;
+
+    mu_assert("ERROR: Could not create a b2z dict_store",
+        blosc2_dict_store_new(&ds, archive_path, NULL, threshold) == 0);
+    mu_assert("ERROR: The b2z archive must not exist before closing",
+        !s_exists_inode(archive_path));
+
+    mu_assert("ERROR: Could not set an embedded value",
+        blosc2_dict_store_set(ds, key, &remote) == 0);
+    mu_assert("ERROR: contains_key() must find the embedded key",
+        blosc2_dict_store_contains_key(ds, key));
+
+    mu_assert("ERROR: Could not close the b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    mu_assert("ERROR: The b2z archive was not created",
+        s_exists_inode(archive_path));
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not reopen the b2z dict_store in RDONLY mode",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: The embedded key is missing after reopening",
+        blosc2_dict_store_contains_key(ds, key));
+    mu_assert("ERROR: Unexpected length after reopening",
+        blosc2_dict_store_get_length(ds) == 1);
+    mu_assert("ERROR: Could not close the reopened b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not reopen the b2z dict_store in RDWR mode",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+    mu_assert("ERROR: The inner EmbedStore was exposed as a bogus 'embed' key",
+        !blosc2_dict_store_contains_key(ds, (const uint8_t*)"embed"));
+    mu_assert("ERROR: The embedded key is missing after reopening in RDWR mode",
+        blosc2_dict_store_contains_key(ds, key));
+    mu_assert("ERROR: Could not remove the embedded key",
+        blosc2_dict_store_remove(ds, key) == 0);
+    mu_assert("ERROR: The embedded key is still present after removal",
+        !blosc2_dict_store_contains_key(ds, key));
+    mu_assert("ERROR: Could not close the b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not reopen the b2z dict_store in RDONLY mode",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: The removed embedded key came back after reopening",
+        !blosc2_dict_store_contains_key(ds, key));
+    mu_assert("ERROR: The length is wrong after removing the embedded key",
+        blosc2_dict_store_get_length(ds) == 0);
+    mu_assert("ERROR: Could not close the reopened b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_embed_overwrite(void) {
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, threshold) == 0);
+
+    const uint8_t* key = (const uint8_t*)"/key";
+    const uint8_t* urlbase = (const uint8_t*)"urlbase";
+    const uint8_t* remote_path = (const uint8_t*)"path";
+
+    blosc2_store_value remote = {0};
+    remote.tag = BLOSC2_STORE_VALUE_REMOTE;
+    remote.remote.urlbase = (uint8_t*)urlbase;
+    remote.remote.path = (uint8_t*)remote_path;
+
+    mu_assert("ERROR: Could not set an embedded value",
+        blosc2_dict_store_set(ds, key, &remote) == 0);
+    mu_assert("ERROR: Could not overwrite it with a schunk in the map",
+        blosc2_dict_store_set(ds, key, &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
+    mu_assert("ERROR: The length changed after overwriting across tiers",
+        blosc2_dict_store_get_length(ds) == 1);
+
+    blosc2_store_value item = {0};
+    mu_assert("ERROR: Could not get the overwritten value",
+        blosc2_dict_store_get(ds, key, &item) == 0);
+    mu_assert("ERROR: The embedded copy shadowed the map value",
+        item.tag == BLOSC2_STORE_VALUE_SCHUNK && item.schunk == b2_schunks[0]);
+
+    mu_assert("ERROR: Could not overwrite it back with an embedded value",
+        blosc2_dict_store_set(ds, key, &remote) == 0);
+    mu_assert("ERROR: The length changed after the second overwrite",
+        blosc2_dict_store_get_length(ds) == 1);
+
+    item = (blosc2_store_value){0};
+    mu_assert("ERROR: Could not get the value after the second overwrite",
+        blosc2_dict_store_get(ds, key, &item) == 0);
+    mu_assert("ERROR: The map copy shadowed the embedded value",
+        item.tag == BLOSC2_STORE_VALUE_REMOTE);
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_embed_empty_persist(void) {
+    remove_dir_recursive(dir_path);
+
+    mu_assert("ERROR: Could not create a b2d dict_store",
+        blosc2_dict_store_new(&ds, dir_path, NULL, threshold) == 0);
+    mu_assert("ERROR: Could not set a schunk in the map",
+        blosc2_dict_store_set(ds, (const uint8_t*)paths[0],
+            &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
+    mu_assert("ERROR: Could not close the b2d dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not reopen the b2d dict_store with an empty EmbedStore",
+        blosc2_dict_store_open(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: The map key is missing after reopening the b2d dict_store",
+        blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[0]));
+    mu_assert("ERROR: The length is wrong after reopening the b2d dict_store",
+        blosc2_dict_store_get_length(ds) == 1);
+    mu_assert("ERROR: Could not close the reopened b2d dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    remove_dir_recursive(dir_path);
+
+    remove((const char*)archive_path);
+    mu_assert("ERROR: Could not create a b2z dict_store",
+        blosc2_dict_store_new(&ds, archive_path, NULL, threshold) == 0);
+    mu_assert("ERROR: Could not set a schunk in the map",
+        blosc2_dict_store_set(ds, (const uint8_t*)paths[0],
+            &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
+    mu_assert("ERROR: Could not close the b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not reopen the b2z dict_store with an empty EmbedStore",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: The map key is missing after reopening the b2z dict_store",
+        blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[0]));
+    mu_assert("ERROR: The length is wrong after reopening the b2z dict_store",
+        blosc2_dict_store_get_length(ds) == 1);
+    mu_assert("ERROR: Could not close the reopened b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_embed_buffer_roundtrip(void) {
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, threshold) == 0);
+
+    const uint8_t* urlbase = (const uint8_t*)"urlbase";
+    const uint8_t* remote_path = (const uint8_t*)"path";
+
+    blosc2_store_value remote = {0};
+    remote.tag = BLOSC2_STORE_VALUE_REMOTE;
+    remote.remote.urlbase = (uint8_t*)urlbase;
+    remote.remote.path = (uint8_t*)remote_path;
+
+    mu_assert("ERROR: Could not set an embedded value",
+        blosc2_dict_store_set(ds, (const uint8_t*)"/key", &remote) == 0);
+    mu_assert("ERROR: Could not set a schunk in the map",
+        blosc2_dict_store_set(ds, (const uint8_t*)paths[0],
+            &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
+    mu_assert("ERROR: Unexpected length before serializing",
+        blosc2_dict_store_get_length(ds) == 2);
+
+    void* buffer = NULL;
+    size_t buffer_size = 0;
+    mu_assert("ERROR: Could not serialize the dict_store",
+        blosc2_dict_store_to_buffer(ds, &buffer, &buffer_size) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    blosc2_dict_store* decoded = NULL;
+    mu_assert("ERROR: Could not decode the dict_store",
+        blosc2_dict_store_from_buffer(&decoded, buffer, buffer_size) == 0);
+    mu_assert("ERROR: The decoded dict_store lost the embedded entries",
+        blosc2_dict_store_get_length(decoded) == 2);
+
+    blosc2_store_value item = {0};
+    mu_assert("ERROR: Could not get the embedded value from the decoded dict_store",
+        blosc2_dict_store_get(decoded, (const uint8_t*)"/key", &item) == 0);
+    mu_assert("ERROR: The decoded embedded value has a wrong tag",
+        item.tag == BLOSC2_STORE_VALUE_REMOTE);
+
+    blosc2_store_value item2 = {0};
+    mu_assert("ERROR: Could not get the map value from the decoded dict_store",
+        blosc2_dict_store_get(decoded, (const uint8_t*)paths[0], &item2) == 0);
+    mu_assert("ERROR: The decoded map value is invalid",
+        item2.tag == BLOSC2_STORE_VALUE_SCHUNK && item2.schunk != NULL);
+    blosc2_schunk_free(item2.schunk);
+
+    blosc2_dict_store_close(decoded);
+    blosc2_dict_store_free(decoded);
+    free(buffer);
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_to_buffer_null_size(void) {
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+
+    void* buffer = NULL;
+    mu_assert("ERROR: to_buffer() must fail with a NULL psize instead of dereferencing it",
+        blosc2_dict_store_to_buffer(ds, &buffer, NULL) == BLOSC2_ERROR_NULL_POINTER);
+
+    return EXIT_SUCCESS;
+}
+
+#if !defined(_WIN32)
+static int s_remove_tmpdirs_in_cwd(void) {
+    int removed = 0;
+    DIR* dir = opendir(".");
+    if (dir == NULL) {
+        return 0;
+    }
+    struct dirent* entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strncmp(entry->d_name, ".b2.", 4) == 0) {
+            remove_dir_recursive((const uint8_t*)entry->d_name);
+            removed += 1;
+        }
+    }
+    closedir(dir);
+    return removed;
+}
+#endif
+
+static char* test_dict_store_close_b2z_preserves_original(void) {
+#if defined(_WIN32)
+    return EXIT_SUCCESS;
+#else
+    s_remove_tmpdirs_in_cwd();
+    remove((const char*)archive_path);
+
+    mu_assert("ERROR: Could not create a b2z dict_store",
+        blosc2_dict_store_new(&ds, archive_path, NULL, -1) == 0);
+    for (size_t i = 0; i < 3; i+=1) {
+        mu_assert("ERROR: Could not set a schunk in the dict_store",
+            blosc2_dict_store_set(ds, (const uint8_t*)paths[i],
+                &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[i]}) == 0);
+    }
+    mu_assert("ERROR: Could not close the b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    /* Reopen RDWR: the added key lives only in the store's temporal directory */
+    mu_assert("ERROR: Could not reopen the b2z dict_store in RDWR mode",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+    mu_assert("ERROR: Could not set a schunk in the reopened dict_store",
+        blosc2_dict_store_set(ds, (const uint8_t*)paths[3],
+            &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[3]}) == 0);
+
+    /* Sabotage the archive step by removing the store's temporal directory */
+    mu_assert("ERROR: Could not find the dict_store's temporal directory",
+        s_remove_tmpdirs_in_cwd() >= 1);
+
+    mu_assert("ERROR: close() must fail when the archive cannot be written",
+        blosc2_dict_store_close(ds) != 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    /* The original archive must survive and keep its original keys */
+    mu_assert("ERROR: The original b2z archive was destroyed by a failed close",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    for (size_t i = 0; i < 3; i+=1) {
+        mu_assert("ERROR: An original key is missing after a failed close",
+            blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[i]));
+    }
+    mu_assert("ERROR: A key written before the failed close leaked into the archive",
+        !blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[3]));
+    mu_assert("ERROR: Could not close the reopened b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+
+    return EXIT_SUCCESS;
+#endif
+}
+
 static char* all_tests(void) {
     /* Tests when the dict_store data structure only stores data in memory */
     RUN_TEST(test_dict_store_new_memory);
@@ -1356,6 +1783,10 @@ static char* all_tests(void) {
 
     RUN_TEST(test_dict_store_remove_b2d);
 
+    RUN_TEST(test_dict_store_remove_last_embedded_b2z);
+
+    RUN_TEST(test_dict_store_remove_last_embedded_b2d);
+
     RUN_TEST(test_dict_store_to_b2z);
 
     RUN_TEST(test_dict_store_to_b2d);
@@ -1365,6 +1796,20 @@ static char* all_tests(void) {
     RUN_TEST(test_dict_store_embed_b2z);
 
     RUN_TEST(test_dict_store_embed_b2d);
+
+    RUN_TEST(test_dict_store_embed_b2d_ops);
+
+    RUN_TEST(test_dict_store_embed_b2z_ops);
+
+    RUN_TEST(test_dict_store_embed_overwrite);
+
+    RUN_TEST(test_dict_store_embed_empty_persist);
+
+    RUN_TEST(test_dict_store_embed_buffer_roundtrip);
+
+    RUN_TEST(test_dict_store_to_buffer_null_size);
+
+    RUN_TEST(test_dict_store_close_b2z_preserves_original);
 
     return EXIT_SUCCESS;
 }

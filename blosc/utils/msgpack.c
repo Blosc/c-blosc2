@@ -653,12 +653,11 @@ int msgpack_embed_store_deserialize(const uint8_t* packed_buffer, size_t packed_
         return rc;
     }
 
-    if (index >= packed_buffer_size) {
-        BLOSC_TRACE_ERROR("The msgpack deserializer exceeded the buffer size, which is %zu bytes long", packed_buffer_size);
-        return BLOSC2_ERROR_INVALID_PARAM;
-    }
-
     for (size_t i = 0; i < map_length; i+=1) {
+        if (index >= packed_buffer_size) {
+            BLOSC_TRACE_ERROR("The msgpack deserializer exceeded the buffer size, which is %zu bytes long", packed_buffer_size);
+            return BLOSC2_ERROR_INVALID_PARAM;
+        }
         // Iterate though the map and put elements
         uint8_t* str = NULL;
         rc = s_try_deserialize_string(packed_buffer, &index, &str);

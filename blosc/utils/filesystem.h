@@ -47,8 +47,10 @@ int fs_create_tmp_dir(char** ptmpdir_path);
 int fs_remove_dir_recursive(const char* dir_path);
 int fs_create_dir_recursive(const char* dir_path);
 int fs_create_dir_recursive_check_extension_paths(const char* dir_path);
+int fs_atomic_file_rename(const char* from, const char* to);
 
 int fs_sync_parent_dir(const char* path);
+int fs_sync_file(const char* path);
 int fs_atomic_schunk_write(const char* path, blosc2_schunk* schunk);
 
 int fs_realpath(const char* path, char** out_path);

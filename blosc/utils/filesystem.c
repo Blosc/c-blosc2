@@ -687,6 +687,51 @@ int fs_sync_parent_dir(const char* path) {
     return error_code;
 }
 
+int fs_sync_file(const char* path) {
+    assert(path != NULL);
+
+#ifdef _WIN32
+    int fd = _open(path, _O_RDWR | _O_BINARY);
+#else
+    int fd = open(path, O_RDWR);
+#endif
+    if (fd < 0) {
+        BLOSC_TRACE_ERROR("Could not reopen %s", path);
+        return BLOSC2_ERROR_FILE_OPEN;
+    }
+
+    bool retry_fsync = true;
+    int error_code = BLOSC2_ERROR_SUCCESS;
+    while (retry_fsync) {
+        retry_fsync = false;
+        if (FSYNC(fd) < 0) {
+            int err = errno;
+            switch (err) {
+            case EINTR:
+                BLOSC_TRACE_ERROR("A signal has interrupted the fsync operation, retrying at file %s ...", path);
+                retry_fsync = true;
+                break;
+            case EIO:
+                BLOSC_TRACE_ERROR("Error during synchronization in file %s", path);
+                error_code = BLOSC2_ERROR_FILE_WRITE;
+                break;
+            case ENOSPC:
+                BLOSC_TRACE_ERROR("Disk space was exhausted while syncing %s", path);
+                error_code = BLOSC2_ERROR_FILE_WRITE;
+                break;
+            default:
+                error_code = BLOSC2_ERROR_FILE_WRITE;
+                break;
+            }
+        }
+    }
+
+    if (CLOSE(fd) < 0) {
+        error_code = BLOSC2_ERROR_FILE_WRITE;
+    }
+    return error_code;
+}
+
 int fs_atomic_schunk_write(const char* path, blosc2_schunk* schunk) {
     assert(path != NULL && schunk != NULL);
 
@@ -758,25 +803,11 @@ int fs_atomic_schunk_write(const char* path, blosc2_schunk* schunk) {
     }
     fd = -1;
 
-#ifdef _WIN32
-    if (!MoveFileExA(tmp_file_path, path, MOVEFILE_REPLACE_EXISTING)) {
-        DWORD err = GetLastError();
-
-        BLOSC_TRACE_ERROR(
-            "Could not atomically replace %s with %s. Windows error: %lu",
-            path, tmp_file_path, (unsigned long)err
-        );
-
-        error_code = BLOSC2_ERROR_FILE_WRITE;
+    error_code = fs_atomic_file_rename(tmp_file_path, path);
+    if (error_code < 0) {
+        BLOSC_TRACE_ERROR("Could not atomically rename file");
         goto cleanup;
     }
-#else
-    if (rename(tmp_file_path, path) < 0) {
-        BLOSC_TRACE_ERROR("Could not atomically replace file");
-        error_code = BLOSC2_ERROR_FILE_WRITE;
-        goto cleanup;
-    }
-#endif
 
     tmp_exists = false;
 #ifndef _WIN32
@@ -787,6 +818,30 @@ cleanup:
     if (tmp_exists && tmp_file_path != NULL) blosc2_remove_urlpath(tmp_file_path);
     free((void*)tmp_file_path);
     return error_code;
+}
+
+int fs_atomic_file_rename(const char* from, const char* to) {
+    assert(from != NULL);
+    assert(to != NULL);
+
+#ifdef _WIN32
+    if (!MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING)) {
+        DWORD err = GetLastError();
+
+        BLOSC_TRACE_ERROR(
+            "Could not atomically replace %s with %s. Windows error: %lu",
+            to, from, (unsigned long)err
+        );
+
+        return BLOSC2_ERROR_FILE_WRITE;
+    }
+#else
+    if (rename(from, to) < 0) {
+        BLOSC_TRACE_ERROR("Could not atomically replace %s with %s", from, to);
+        return BLOSC2_ERROR_FILE_WRITE;
+    }
+#endif
+    return BLOSC2_ERROR_SUCCESS;
 }
 
 int fs_realpath(const char* path, char** out_path) {

@@ -166,15 +166,18 @@ bool ziputils_archive_directory(const uint8_t* dir_path, const uint8_t* dest_pat
 
     mz_zip_archive za;
     mz_zip_zero_struct(&za);
-    mz_zip_writer_init_file(&za, (const char*)dest_path, 0);
+    if (!mz_zip_writer_init_file(&za, (const char*)dest_path, 0)) {
+        return false;
+    }
 
     size_t path_offset = strlen((const char*)dir_path) + 1;
     // Traverse directory and add entries in it recursively
     bool ok = add_dir(&za, dir_path, path_offset);
-    if (!ok) { return false; }
-    if (!mz_zip_writer_finalize_archive(&za)) { return false; }
+    if (ok) {
+        ok = mz_zip_writer_finalize_archive(&za);
+    }
     mz_zip_writer_end(&za);
-    return true;
+    return ok;
 }
 
 bool ziputils_validate_file(const uint8_t* archive_path) {

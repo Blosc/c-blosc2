@@ -1,5 +1,5 @@
 /*********************************************************************
-Blosc - Blocked Shuffling and Compression Library
+  Blosc - Blocked Shuffling and Compression Library
 
   Copyright (c) 2026  Blosc Development Team <blosc@blosc.org>
   https://blosc.org

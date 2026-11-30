@@ -1285,25 +1285,64 @@ static int s_close_b2z( dict_store *ds ) {
         case BLOSC2_STORE_OPEN_MODE_WRONLY:
         case BLOSC2_STORE_OPEN_MODE_RDWR: {
             // Compress temporal directory
-            if (ds->estore != NULL && blosc2_embed_store_get_length(ds->estore) > 0) {
+            if (ds->estore != NULL) {
                 error_code = s_persist_embed_store(ds->estore, ds->tmpdir, ds->tmpdir_length);
                 if (error_code < 0) {
                     BLOSC_TRACE_ERROR("Could not persist EmbedStore when closing B2Z");
                     break;
                 }
             }
-            if (s_inode_exists(ds->urlpath) == BLOSC2_ERROR_SUCCESS) {
-                if (blosc2_remove_urlpath((const char*)ds->urlpath) != 0) {
-                    BLOSC_TRACE_ERROR("Could not remove file at %s", (const char*)ds->urlpath);
-                    return BLOSC2_ERROR_FILE_REMOVE;
-                }
+            uint8_t* tmp_file_path = NULL;
+            int fd = fs_create_tmp_file((const char*)ds->urlpath, (char**)&tmp_file_path);
+            if (fd < 0) {
+                BLOSC_TRACE_ERROR("Could not create a temporal file to persist the B2Z");
+                error_code = fd;
+                break;
             }
-            if(!ziputils_archive_directory(ds->tmpdir, ds->urlpath)) {
+            CLOSE(fd);
+
+            if (!ziputils_archive_directory(ds->tmpdir, tmp_file_path)) {
                 BLOSC_TRACE_ERROR("Could not archive directory");
-                return BLOSC2_ERROR_FILE_WRITE;
+                blosc2_remove_urlpath((const char*)tmp_file_path);
+                free(tmp_file_path);
+                error_code = BLOSC2_ERROR_FILE_WRITE;
+                break;
             }
+
+#ifndef _WIN32
+            // Make sure the new archive is on disk before replacing the original
+            error_code = fs_sync_file((const char*)tmp_file_path);
+            if (error_code < 0) {
+                BLOSC_TRACE_ERROR("Could not synchronize the temporal archive");
+                blosc2_remove_urlpath((const char*)tmp_file_path);
+                free(tmp_file_path);
+                break;
+            }
+#endif
+
+            // Atomic rename
+            error_code = fs_atomic_file_rename((const char*)tmp_file_path, (const char*)ds->urlpath);
+            if (error_code < 0) {
+                BLOSC_TRACE_ERROR("Could not atomically rename file when closing B2Z");
+                blosc2_remove_urlpath((const char*)tmp_file_path);
+                free(tmp_file_path);
+                break;
+            }
+
+#ifndef _WIN32
+            (void)fs_sync_parent_dir((const char*)ds->urlpath);
+#endif
+
             // Remove temporal directory
             error_code = fs_remove_dir_recursive((const char*)ds->tmpdir);
+            if (error_code < 0) {
+                BLOSC_TRACE_ERROR("Could not remove directory recursively");
+                free(tmp_file_path);
+                break;
+            }
+
+            free(tmp_file_path);
+
             break;
         }
         default: return BLOSC2_ERROR_INVALID_PARAM;
@@ -1318,7 +1357,7 @@ static int s_close_b2d(dict_store* ds) {
     assert(ds != NULL);
     int rc = BLOSC2_ERROR_SUCCESS;
     if ((ds->mode == BLOSC2_STORE_OPEN_MODE_WRONLY || ds->mode == BLOSC2_STORE_OPEN_MODE_RDWR) &&
-        ds->estore != NULL && blosc2_embed_store_get_length(ds->estore) > 0) {
+        ds->estore != NULL) {
         rc = s_persist_embed_store(ds->estore, ds->urlpath, ds->urlpath_length);
         if (rc < 0) {
             BLOSC_TRACE_ERROR("Could not persist EmbedStore while closing B2D");
