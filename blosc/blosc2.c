@@ -5529,7 +5529,12 @@ static int getitem_with_header(blosc2_context* context, blosc_header* header,
   }
 
   /* Call the actual getitem function */
-  return _blosc_getitem(context, header, src, srcsize, start, nitems, dest, destsize);
+  result = _blosc_getitem(context, header, src, srcsize, start, nitems, dest, destsize);
+  if (context->bspans != NULL) {
+    free(context->bspans);
+    context->bspans = NULL;
+  }
+  return result;
 }
 
 int blosc2_getitem_ctx(blosc2_context* context, const void* src, int32_t srcsize,
@@ -7801,6 +7806,9 @@ void blosc2_free_ctx(blosc2_context* context) {
   }
   if (context->blockcbytes != NULL) {
     free(context->blockcbytes);
+  }
+  if (context->bspans != NULL) {
+    free(context->bspans);
   }
   my_free(context);
 }
