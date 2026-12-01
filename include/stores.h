@@ -23,16 +23,22 @@
 
 typedef enum {
     BLOSC2_STORE_VALUE_SCHUNK,
+    //!< Indicates that the union in blosc2_store_value contains a valid SChunk pointer
     BLOSC2_STORE_VALUE_REMOTE,
+    //!< Indicates that the union in blosc2_store_value contains a valid remote struct
 }blosc2_store_value_tag;
 
 typedef struct {
     union {
         blosc2_schunk* schunk;
+        //!< The SChunk pointer used then tag equals `BLOSC2_STORE_VALUE_SCHUNK`
         struct {
             uint8_t* urlbase;
+            //!< A string typically containing the server URL
             uint8_t* path;
+            //!< A string containing the resource path with respect to the server
         }remote;
+        //!< The remote struct used then tag equals `BLOSC2_STORE_VALUE_REMOTE`
     };
     blosc2_store_value_tag tag;
     bool needs_free;  //!< If true, the caller owns the contents of the blosc2_store_value
@@ -43,9 +49,11 @@ typedef struct {
 /**
  * @brief Releases a value produced by any get()/iterator.
  *
- * It frees the SChunk when the result owns it, and is a no-op for borrowed results
+ * It frees the SChunk when the value owns it, and is a no-op for borrowed results
  * (remote urlbase/path are always borrowed). Inspect @p value->tag (not @p value->schunk,
  * which overlaps @p remote.urlbase). Safe to call on a zero-initialized value.
+ *
+ * @param value Value to release. If NULL, this function does nothing.
  */
 BLOSC_EXPORT void blosc2_store_value_free(blosc2_store_value* value);
 
@@ -62,12 +70,20 @@ typedef enum {
   EmbedStore.
 *********************************************************************/
 
+/** @brief Default version of a new EmbedStore. */
 #define BLOSC2_EMBED_STORE_DEFAULT_VERSION 2
+
+/** @brief Default chunk size of a new EmbedStore. */
 #define BLOSC2_EMBED_STORE_DEFAULT_CHUNKSIZE 256
+
+/** @brief Default block size of a new EmbedStore. */
 #define BLOSC2_EMBED_STORE_DEFAULT_BLOCKSIZE 64
 
-typedef struct blosc2_embed_store blosc2_embed_store; /* Opaque type */
-typedef struct blosc2_embed_store_iter blosc2_embed_store_iter; /* Opaque type */
+/** @brief Opaque handle to an EmbedStore. */
+typedef struct blosc2_embed_store blosc2_embed_store;
+
+/** @brief Opaque handle to an EmbedStore iterator. */
+typedef struct blosc2_embed_store_iter blosc2_embed_store_iter;
 
 /* Keys are opaque strings, stored verbatim: no validation or normalization is applied. */
 
@@ -80,6 +96,8 @@ typedef struct blosc2_embed_store_iter blosc2_embed_store_iter; /* Opaque type *
  * @param storage Backing SChunk storage. If NULL, an in-memory contiguous storage with
  * typesize 1 is used; otherwise typesize must be 1 and, if urlpath is set, the target must
  * not exist yet.
+ * @param chunksize Chunk size of the backing SChunk. Must be greater than 0.
+ * @param blocksize Block size of the backing SChunk. Must be greater than 0.
  * @return BLOSC2_ERROR_SUCCESS on success, a negative error code on failure.
  */
 BLOSC_EXPORT int blosc2_embed_store_new(blosc2_embed_store** estore, blosc2_storage* storage, int32_t chunksize, int32_t blocksize);
@@ -106,6 +124,15 @@ BLOSC_EXPORT void blosc2_embed_store_free(blosc2_embed_store* estore);
  */
 BLOSC_EXPORT int blosc2_embed_store_open(blosc2_embed_store** estore, const uint8_t* urlpath, blosc2_store_open_mode mode);
 
+/**
+ * @brief Same as blosc2_embed_store_open, starting at @p offset in the backing SChunk.
+ *
+ * @param estore Receives the opened store. Must not be NULL.
+ * @param urlpath Path to the backing SChunk. Must not be NULL.
+ * @param mode Requested blosc2_store_open_mode.
+ * @param offset Byte offset where the backing SChunk starts within @p urlpath. Must be >= 0.
+ * @return BLOSC2_ERROR_SUCCESS on success, a negative error code on failure.
+ */
 BLOSC_EXPORT int blosc2_embed_store_open_offset(blosc2_embed_store** estore, const uint8_t* urlpath, blosc2_store_open_mode mode, int64_t offset);
 
 /**
@@ -121,6 +148,18 @@ BLOSC_EXPORT int blosc2_embed_store_open_offset(blosc2_embed_store** estore, con
  */
 BLOSC_EXPORT int blosc2_embed_store_open_udio(blosc2_embed_store** estore, const uint8_t* urlpath, blosc2_store_open_mode mode, blosc2_io* io);
 
+/**
+ * @brief Same as blosc2_embed_store_open_offset, with a custom blosc2_io.
+ *
+ * The blosc2_io is copied when the SChunk is opened.
+ *
+ * @param estore Receives the opened store. Must not be NULL.
+ * @param urlpath Path to the backing SChunk. Must not be NULL.
+ * @param mode Requested blosc2_store_open_mode.
+ * @param offset Byte offset where the backing SChunk starts within @p urlpath. Must be >= 0.
+ * @param io blosc2_io structure pointer.
+ * @return BLOSC2_ERROR_SUCCESS on success, a negative error code on failure.
+ */
 BLOSC_EXPORT int blosc2_embed_store_open_offset_udio(blosc2_embed_store** estore, const uint8_t* urlpath, blosc2_store_open_mode mode, int64_t offset, blosc2_io* io);
 
 /**
@@ -194,11 +233,17 @@ BLOSC_EXPORT int blosc2_embed_store_remove(blosc2_embed_store* estore, const uin
 
 /**
  * @brief Returns the number of keys in the store.
+ *
+ * @param estore Valid store.
+ * @return The number of keys.
  */
 BLOSC_EXPORT size_t blosc2_embed_store_get_length(blosc2_embed_store* estore);
 
 /**
  * @brief Returns the store's open mode.
+ *
+ * @param estore Valid store.
+ * @return The open mode.
  */
 BLOSC_EXPORT blosc2_store_open_mode blosc2_embed_store_get_open_mode(blosc2_embed_store* estore);
 
@@ -286,6 +331,9 @@ BLOSC_EXPORT bool blosc2_embed_store_iter_next( blosc2_embed_store_iter* iter );
  * @brief Returns the key at the current position.
  *
  * Valid only after iter_next() returned true.
+ *
+ * @param iter Iterator.
+ * @return The key.
  */
 BLOSC_EXPORT const uint8_t* blosc2_embed_store_iter_get_key( blosc2_embed_store_iter* iter );
 
@@ -293,6 +341,10 @@ BLOSC_EXPORT const uint8_t* blosc2_embed_store_iter_get_key( blosc2_embed_store_
  * @brief Loads the value at the current position.
  *
  * Release it with blosc2_store_value_free().
+ *
+ * @param iter Iterator.
+ * @param item Receives the value. Must not be NULL.
+ * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
  */
 BLOSC_EXPORT int blosc2_embed_store_iter_get_container( blosc2_embed_store_iter* iter, blosc2_store_value* item );
 
@@ -319,6 +371,9 @@ typedef struct blosc2_dict_store_iter blosc2_dict_store_iter;
  * @param dstore Receives the new dictionary. Must not be NULL (set to NULL on failure).
  * @param urlpath Destination. If NULL the dictionary lives in memory (sparse storage);
  * otherwise it must end in `.b2z` or `.b2d` and must NOT already exist.
+ * @param estore Inner EmbedStore to use. If NULL, a new one is created when @p threshold is
+ * non-negative; a negative @p threshold means the dictionary has no inner EmbedStore.
+ * @param threshold Size (in bytes) below which values are stored in the inner EmbedStore.
  * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
  *
  * @note The caller owns the dictionary and must free it with blosc2_dict_store_free(); for
@@ -441,6 +496,7 @@ BLOSC_EXPORT int blosc2_dict_store_from_buffer(blosc2_dict_store** dstore, void*
  * @brief Returns the number of keys currently stored.
  *
  * @param dstore Dictionary. Must not be NULL.
+ * @return The number of keys.
  */
 BLOSC_EXPORT size_t blosc2_dict_store_get_length(blosc2_dict_store* dstore);
 
@@ -452,6 +508,7 @@ BLOSC_EXPORT size_t blosc2_dict_store_get_length(blosc2_dict_store* dstore);
  * currently uses.
  *
  * @param dstore Dictionary. Must not be NULL.
+ * @return The number of slots.
  */
 BLOSC_EXPORT size_t blosc2_dict_store_get_capacity(blosc2_dict_store* dstore);
 
@@ -459,6 +516,7 @@ BLOSC_EXPORT size_t blosc2_dict_store_get_capacity(blosc2_dict_store* dstore);
  * @brief Returns the access mode the dictionary was created/opened with.
  *
  * @param dstore Dictionary. Must not be NULL.
+ * @return The access mode.
  */
 BLOSC_EXPORT blosc2_store_open_mode blosc2_dict_store_get_open_mode(blosc2_dict_store* dstore);
 
@@ -512,8 +570,24 @@ BLOSC_EXPORT int blosc2_dict_store_get(blosc2_dict_store* dstore, const uint8_t*
  */
 BLOSC_EXPORT int blosc2_dict_store_set(blosc2_dict_store* dstore, const uint8_t* key, blosc2_store_value* value);
 
+/**
+ * @brief Returns the current EmbedStore threshold of the dictionary.
+ *
+ * @param dstore Dictionary. Must not be NULL.
+ * @return The threshold.
+ */
 BLOSC_EXPORT int64_t blosc2_dict_store_get_threshold(blosc2_dict_store* dstore);
 
+/**
+ * @brief Sets the EmbedStore threshold of the dictionary.
+ *
+ * Super-chunks smaller than @p threshold are stored in the inner EmbedStore; with a
+ * threshold of 0 or less, the inner EmbedStore is no longer used.
+ *
+ * @param dstore Dictionary. Must not be NULL.
+ * @param threshold New threshold.
+ * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
+ */
 BLOSC_EXPORT int blosc2_dict_store_set_threshold(blosc2_dict_store* dstore, int64_t threshold);
 
 /**
