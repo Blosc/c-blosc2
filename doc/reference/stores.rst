@@ -1,0 +1,141 @@
+Stores
+======
+
+C-Blosc2 general purpose data stores.  The ``EmbedStore`` is a compact key/value
+store built on top of a super-chunk; the ``DictStore`` is a dictionary that can
+live in memory or on disk (a ``.b2z`` archive or a ``.b2d`` directory) and can
+embed an ``EmbedStore``.
+
+Values
+------
+
+.. doxygenstruct:: blosc2_store_value
+   :members:
+
+.. doxygenfunction:: blosc2_store_value_free
+
+.. doxygenenumvalue:: BLOSC2_STORE_VALUE_SCHUNK
+
+.. doxygenenumvalue:: BLOSC2_STORE_VALUE_REMOTE
+
+.. doxygenenumvalue:: BLOSC2_STORE_OPEN_MODE_RDONLY
+
+.. doxygenenumvalue:: BLOSC2_STORE_OPEN_MODE_WRONLY
+
+.. doxygenenumvalue:: BLOSC2_STORE_OPEN_MODE_RDWR
+
+
+EmbedStore
+----------
+
+.. doxygentypedef:: blosc2_embed_store
+
+.. doxygentypedef:: blosc2_embed_store_iter
+
+.. doxygendefine:: BLOSC2_EMBED_STORE_DEFAULT_VERSION
+
+.. doxygendefine:: BLOSC2_EMBED_STORE_DEFAULT_CHUNKSIZE
+
+.. doxygendefine:: BLOSC2_EMBED_STORE_DEFAULT_BLOCKSIZE
+
+.. doxygenfunction:: blosc2_embed_store_new
+
+.. doxygenfunction:: blosc2_embed_store_free
+
+.. doxygenfunction:: blosc2_embed_store_open
+
+.. doxygenfunction:: blosc2_embed_store_open_offset
+
+.. doxygenfunction:: blosc2_embed_store_open_udio
+
+.. doxygenfunction:: blosc2_embed_store_open_offset_udio
+
+.. doxygenfunction:: blosc2_embed_store_close
+
+.. doxygenfunction:: blosc2_embed_store_to_file
+
+.. doxygenfunction:: blosc2_embed_store_contains_key
+
+.. doxygenfunction:: blosc2_embed_store_get
+
+.. doxygenfunction:: blosc2_embed_store_set
+
+.. doxygenfunction:: blosc2_embed_store_remove
+
+.. doxygenfunction:: blosc2_embed_store_get_length
+
+.. doxygenfunction:: blosc2_embed_store_get_open_mode
+
+.. doxygenfunction:: blosc2_embed_store_get_version
+
+.. doxygenfunction:: blosc2_embed_store_from_schunk
+
+.. doxygenfunction:: blosc2_embed_store_to_buffer
+
+.. doxygenfunction:: blosc2_embed_store_get_cparams
+
+.. doxygenfunction:: blosc2_embed_store_get_dparams
+
+.. doxygenfunction:: blosc2_embed_store_get_mmap_mode
+
+.. doxygenfunction:: blosc2_embed_store_iter_new
+
+.. doxygenfunction:: blosc2_embed_store_iter_next
+
+.. doxygenfunction:: blosc2_embed_store_iter_get_key
+
+.. doxygenfunction:: blosc2_embed_store_iter_get_container
+
+.. doxygenfunction:: blosc2_embed_store_iter_free
+
+
+DictStore
+---------
+
+.. doxygentypedef:: blosc2_dict_store
+
+.. doxygentypedef:: blosc2_dict_store_iter
+
+.. doxygenfunction:: blosc2_dict_store_new
+
+.. doxygenfunction:: blosc2_dict_store_open
+
+.. doxygenfunction:: blosc2_dict_store_close
+
+.. doxygenfunction:: blosc2_dict_store_free
+
+.. doxygenfunction:: blosc2_dict_store_to_b2z
+
+.. doxygenfunction:: blosc2_dict_store_to_b2d
+
+.. doxygenfunction:: blosc2_dict_store_to_buffer
+
+.. doxygenfunction:: blosc2_dict_store_from_buffer
+
+.. doxygenfunction:: blosc2_dict_store_get_length
+
+.. doxygenfunction:: blosc2_dict_store_get_capacity
+
+.. doxygenfunction:: blosc2_dict_store_get_open_mode
+
+.. doxygenfunction:: blosc2_dict_store_contains_key
+
+.. doxygenfunction:: blosc2_dict_store_get
+
+.. doxygenfunction:: blosc2_dict_store_set
+
+.. doxygenfunction:: blosc2_dict_store_get_threshold
+
+.. doxygenfunction:: blosc2_dict_store_set_threshold
+
+.. doxygenfunction:: blosc2_dict_store_remove
+
+.. doxygenfunction:: blosc2_dict_store_iter_new
+
+.. doxygenfunction:: blosc2_dict_store_iter_free
+
+.. doxygenfunction:: blosc2_dict_store_iter_next
+
+.. doxygenfunction:: blosc2_dict_store_iter_get_key
+
+.. doxygenfunction:: blosc2_dict_store_iter_get_container
