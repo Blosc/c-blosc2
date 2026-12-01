@@ -1054,6 +1054,64 @@ static int s_to_b2z_from_mem(dict_store *ds, const uint8_t* destination_urlpath)
     return error_code;
 }
 
+static int s_to_b2z_from_contiguous(const dict_store* dstore, const uint8_t* destination_urlpath) {
+    assert(dstore != NULL);
+    assert(destination_urlpath != NULL);
+
+    const char* destination = (const char*)destination_urlpath;
+    char* tmp_file_path = NULL;
+    int fd = fs_create_tmp_file(destination, &tmp_file_path);
+    if (fd < 0) {
+        BLOSC_TRACE_ERROR("Could not create a temporal file to dump the contiguous DictStore");
+        return fd;
+    }
+    CLOSE(fd);
+
+    int error_code = BLOSC2_ERROR_SUCCESS;
+    FILE* f = fopen(tmp_file_path, "wb");
+    if (f == NULL) {
+        BLOSC_TRACE_ERROR("Could not open file located at %s", tmp_file_path);
+        error_code = BLOSC2_ERROR_FILE_OPEN;
+        goto cleanup;
+    }
+
+    const uint8_t* buffer = dstore->urlpath;
+    size_t buffer_size = dstore->urlpath_length;
+    if (fwrite(buffer, 1, buffer_size, f) != buffer_size) {
+        BLOSC_TRACE_ERROR("Could not write buffer to file at %s", tmp_file_path);
+        fclose(f);
+        error_code = BLOSC2_ERROR_FILE_WRITE;
+        goto cleanup;
+    }
+    if (fclose(f) != 0) {
+        BLOSC_TRACE_ERROR("Could not close file at %s", tmp_file_path);
+        error_code = BLOSC2_ERROR_FILE_WRITE;
+        goto cleanup;
+    }
+
+#ifndef _WIN32
+    // Make sure the new archive is on disk before replacing the destination
+    error_code = fs_sync_file(tmp_file_path);
+    if (error_code < 0) {
+        BLOSC_TRACE_ERROR("Could not synchronize the temporal archive");
+        goto cleanup;
+    }
+#endif
+
+    error_code = fs_atomic_file_rename(tmp_file_path, destination);
+    if (error_code < 0) {
+        BLOSC_TRACE_ERROR("Could not atomically rename file from %s to %s", tmp_file_path, destination);
+        goto cleanup;
+    }
+
+cleanup:
+    if (error_code < 0) {
+        blosc2_remove_urlpath(tmp_file_path);
+    }
+    free(tmp_file_path);
+    return error_code;
+}
+
 static int s_persist_embed_store( blosc2_embed_store* estore, const uint8_t* urlpath, size_t urlpath_length ) {
     assert(estore != NULL);
     assert(urlpath != NULL);
@@ -1610,6 +1668,10 @@ int blosc2_dict_store_to_b2z(blosc2_dict_store *dstore, const uint8_t* destinati
             error_code = s_to_b2z_from_mem(dstore, destination_urlpath);
             break;
         }
+        case BLOSC2_DS_MEMORY_CONTIGUOUS:{
+            error_code = s_to_b2z_from_contiguous(dstore, destination_urlpath);
+            break;
+        }
         case BLOSC2_DS_B2Z: {
             BLOSC_TRACE_ERROR("Cannot make a to_b2z from a b2z");
             return BLOSC2_ERROR_FAILURE;
@@ -1738,6 +1800,7 @@ int blosc2_dict_store_from_buffer(blosc2_dict_store** dstore, void* buffer, size
     ds->storage_type = BLOSC2_DS_MEMORY_CONTIGUOUS;
     ds->mode = BLOSC2_STORE_OPEN_MODE_RDONLY;
     ds->urlpath = buffer;
+    ds->urlpath_length = size;
 
     b2z_load_ctx ctx = { .ds = ds, .embed_found = false };
     error_code = ziputils_reader_foreach(za, &ctx, s_b2z_heap_entry);

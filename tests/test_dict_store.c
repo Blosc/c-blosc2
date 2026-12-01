@@ -1653,6 +1653,27 @@ static char* test_dict_store_embed_buffer_roundtrip(void) {
         item2.tag == BLOSC2_STORE_VALUE_SCHUNK && item2.schunk != NULL);
     blosc2_store_value_free(&item2);
 
+    /* A B2_DS_MEMORY_CONTIGUOUS store (as produced by from_buffer()) can also be
+       dumped straight to a b2z file, keeping the inner EmbedStore entry. */
+    remove((const char*)archive_path);
+    mu_assert("ERROR: Could not dump the decoded contiguous dict_store to b2z",
+        blosc2_dict_store_to_b2z(decoded, archive_path) == 0);
+
+    blosc2_dict_store* reopened = NULL;
+    mu_assert("ERROR: Could not reopen the b2z built from a contiguous dict_store",
+        blosc2_dict_store_open(&reopened, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: The b2z built from a contiguous dict_store has a wrong length",
+        blosc2_dict_store_get_length(reopened) == 2);
+    blosc2_store_value embedded = {0};
+    mu_assert("ERROR: The b2z built from a contiguous dict_store lost the embedded entry",
+        blosc2_dict_store_get(reopened, (const uint8_t*)"/key", &embedded) == 0);
+    mu_assert("ERROR: The embedded entry has a wrong tag",
+        embedded.tag == BLOSC2_STORE_VALUE_REMOTE);
+    blosc2_store_value_free(&embedded);
+    mu_assert("ERROR: Could not close the reopened b2z dict_store",
+        blosc2_dict_store_close(reopened) == 0);
+    blosc2_dict_store_free(reopened);
+
     blosc2_dict_store_close(decoded);
     blosc2_dict_store_free(decoded);
     free(buffer);

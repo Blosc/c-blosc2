@@ -39,7 +39,7 @@ struct blosc2_dict_store {
     hash_map map;
 
     uint8_t* urlpath; // When storage_type is B2_DS_MEMORY_CONTIGUOUS this field stores the pointer to the buffer
-    size_t urlpath_length;
+    size_t urlpath_length; // When storage_type is B2_DS_MEMORY_CONTIGUOUS this field stores the buffer's length
     uint8_t* tmpdir;
     size_t tmpdir_length;
 
