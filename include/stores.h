@@ -171,9 +171,7 @@ BLOSC_EXPORT int blosc2_embed_store_open_offset_udio(blosc2_embed_store** estore
  * @param estore Store to flush.
  * @return BLOSC2_ERROR_SUCCESS on success, a negative error code on failure.
  */
-// TODO: See if the name `close` is the most adequate. This question is made due to the fact
-// that this function only serializes the inner hash_map with msgpack.
-BLOSC_EXPORT int blosc2_embed_store_close(blosc2_embed_store* estore);
+BLOSC_EXPORT int blosc2_embed_store_flush(blosc2_embed_store* estore);
 
 /**
  * @brief Persists the store to the file at @p urlpath.

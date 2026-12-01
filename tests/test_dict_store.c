@@ -1598,6 +1598,8 @@ static char* test_dict_store_embed_empty_persist(void) {
         blosc2_dict_store_get_length(ds) == 1);
     mu_assert("ERROR: Could not close the reopened b2d dict_store",
         blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
     remove_dir_recursive(dir_path);
 
     remove((const char*)archive_path);

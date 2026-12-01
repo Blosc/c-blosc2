@@ -168,7 +168,7 @@ static int s_create_persisted_store(const char* path, size_t nkeys, char** keys,
     blosc2_embed_store_free(es);
     return -1;
   }
-  int rc = blosc2_embed_store_close(es);
+  int rc = blosc2_embed_store_flush(es);
   // Freeing the writer flushes the backing frame to disk
   blosc2_embed_store_free(es);
   return rc;

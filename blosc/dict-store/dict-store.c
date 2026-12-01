@@ -172,7 +172,7 @@ static int s_zip_write_all_pairs(const dict_store *ds, zip_archive *za) {
     if (ds->estore != NULL && blosc2_embed_store_get_length(ds->estore) > 0) {
         uint8_t* estore_buffer = NULL;
         size_t estore_size = 0;
-        rc = blosc2_embed_store_close(ds->estore);
+        rc = blosc2_embed_store_flush(ds->estore);
         if (rc < 0) {
             BLOSC_TRACE_ERROR("Could not flush the EmbedStore index");
             return rc;
@@ -1129,7 +1129,7 @@ static int s_persist_embed_store( blosc2_embed_store* estore, const uint8_t* url
 
     (void)urlpath_length;  // no longer needed now that the path is built with fs_path_join
 
-    int rc = blosc2_embed_store_close(estore);
+    int rc = blosc2_embed_store_flush(estore);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not close EmbedStore");
         return rc;

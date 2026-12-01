@@ -607,7 +607,7 @@ int blosc2_embed_store_open(blosc2_embed_store** estore, const uint8_t* urlpath,
     return blosc2_embed_store_open_offset_udio(estore, urlpath, open_mode, 0, &io);
 }
 
-int blosc2_embed_store_close(blosc2_embed_store* estore) {
+int blosc2_embed_store_flush(blosc2_embed_store* estore) {
     if (estore == NULL) {
         BLOSC_TRACE_ERROR("es cannot be equal to NULL");
         return BLOSC2_ERROR_NULL_POINTER;

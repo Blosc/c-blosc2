@@ -163,7 +163,7 @@ static int s_create_persisted_v2_store(const char* urlpath) {
 
     rc = s_set_elements(writer);
     if (rc == 0) {
-        rc = blosc2_embed_store_close(writer);
+        rc = blosc2_embed_store_flush(writer);
     }
     // Freeing the writer flushes the backing frame to disk
     blosc2_embed_store_free(writer);
@@ -212,7 +212,7 @@ static char* test_embed_store_open_v2() {
     rc = blosc2_embed_store_set(es, (const uint8_t*)"/new_key", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]});
     mu_assert("ERROR: set must fail on a read-only embed store", rc != 0);
 
-    rc = blosc2_embed_store_close(es);
+    rc = blosc2_embed_store_flush(es);
     mu_assert("ERROR: Could not close the opened v2 embed store", rc == 0);
 
     remove(packed_file_v2);
@@ -234,7 +234,7 @@ static char* test_embed_store_open_v2_readwrite() {
     mu_assert("ERROR: Length was not increased after setting a new key",
               blosc2_embed_store_get_length(es) == KEYS_LENGTH + 1);
 
-    rc = blosc2_embed_store_close(es);
+    rc = blosc2_embed_store_flush(es);
     mu_assert("ERROR: Could not close the RDWR v2 embed store", rc == 0);
     blosc2_embed_store_free(es);
     es = NULL;
@@ -253,7 +253,7 @@ static char* test_embed_store_open_v2_readwrite() {
     mu_assert("ERROR: The newly added key's schunk is NULL", item.schunk != NULL);
     blosc2_schunk_free(item.schunk);
 
-    rc = blosc2_embed_store_close(es);
+    rc = blosc2_embed_store_flush(es);
     mu_assert("ERROR: Could not close the reopened v2 embed store", rc == 0);
     blosc2_embed_store_free(es);
     es = NULL;
@@ -305,7 +305,7 @@ static char* test_embed_store_open_wronly() {
     mu_assert("ERROR: set must be accepted on a WRONLY embed store", rc == 0);
     mu_assert("ERROR: The WRONLY embed store's length is not the expected",
               blosc2_embed_store_get_length(es) == 1);
-    rc = blosc2_embed_store_close(es);
+    rc = blosc2_embed_store_flush(es);
     mu_assert("ERROR: Could not close the WRONLY embed store", rc == 0);
     blosc2_embed_store_free(es);
     es = NULL;
@@ -363,7 +363,7 @@ static char* test_embed_store_set() {
     }
     blosc2_embed_store_iter_free(iter);
 
-    rc = blosc2_embed_store_close(es);
+    rc = blosc2_embed_store_flush(es);
     mu_assert("ERROR: Could not close EmbedStore", rc == 0);
     return NULL;
 }
@@ -386,7 +386,7 @@ static char* test_embed_store_get() {
         mu_assert("ERROR: Could not free schunk", rc == 0);
     }
 
-    rc = blosc2_embed_store_close(es);
+    rc = blosc2_embed_store_flush(es);
     mu_assert("ERROR: Could not close EmbedStore", rc == 0);
     return NULL;
 }
@@ -404,7 +404,7 @@ static char* test_embed_store_remove() {
         mu_assert("ERROR: The length of the embed store was not properly reduced", blosc2_embed_store_get_length(es) == KEYS_LENGTH - i - 1);
     }
 
-    rc = blosc2_embed_store_close(es);
+    rc = blosc2_embed_store_flush(es);
     mu_assert("ERROR: Could not close EmbedStore", rc == 0);
     return NULL;
 }
@@ -556,7 +556,7 @@ static blosc2_schunk* s_build_embed_store_schunk(void) {
 
     rc = s_set_elements(writer);
     if (rc == 0) {
-        rc = blosc2_embed_store_close(writer);
+        rc = blosc2_embed_store_flush(writer);
     }
     if (rc != 0) {
         blosc2_embed_store_free(writer);
