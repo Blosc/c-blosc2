@@ -50,6 +50,7 @@ int fs_mkdir(const char* dir_path);
 int fs_path_join(const char* base, const char* relative, char** out);
 int fs_create_tmp_file(const char* path, char** out);
 int fs_create_tmp_dir(char** ptmpdir_path);
+int fs_create_tmp_dir_alongside(const char* base, char** ptmpdir_path);
 int fs_remove_dir_recursive(const char* dir_path);
 int fs_create_dir_recursive(const char* dir_path);
 int fs_create_dir_recursive_check_extension_paths(const char* dir_path);

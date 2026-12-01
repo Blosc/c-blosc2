@@ -529,6 +529,38 @@ int fs_create_tmp_dir(char** ptmpdir_path) {
     return BLOSC2_ERROR_SUCCESS;
 }
 
+/* Create a unique temporary directory as a sibling of `base`, so that a later
+   rename onto `base` stays within the same filesystem. The caller owns the
+   returned path and must remove the directory when done. */
+int fs_create_tmp_dir_alongside(const char* base, char** ptmpdir_path) {
+    assert(base != NULL);
+    assert(ptmpdir_path != NULL);
+
+    *ptmpdir_path = NULL;
+    if (base[0] == '\0') {
+        BLOSC_TRACE_ERROR("Path cannot be the empty string");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+
+    size_t path_size = strlen(base) + sizeof(".XXXXXX");
+    char* path = malloc(path_size);
+    if (path == NULL) {
+        BLOSC_TRACE_ERROR("Could not allocate buffer for the creation of a temporal directory");
+        return BLOSC2_ERROR_MEMORY_ALLOC;
+    }
+    snprintf(path, path_size, "%s.XXXXXX", base);
+
+    int rc = mkdtemp_wrap(path);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not create temporary directory alongside %s", base);
+        free(path);
+        return rc;
+    }
+
+    *ptmpdir_path = path;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
 static int s_set_cloexec(int fd) {
 #if defined(_WIN32)
     intptr_t os_handle = _get_osfhandle(fd);
@@ -748,7 +780,10 @@ int fs_atomic_schunk_write(const char* path, blosc2_schunk* schunk) {
 
     CLOSE(fd);
     fd = -1;
-    if (schunk->storage->urlpath != NULL) {
+    // blosc2_schunk_to_file() only overwrites the target when the schunk is a
+    // contiguous in-memory one; for any other schunk it creates a fresh frame and
+    // refuses to write over an existing file, so drop the placeholder we just made.
+    if (!(schunk->storage->contiguous && schunk->storage->urlpath == NULL)) {
         error_code = blosc2_remove_urlpath(tmp_file_path); // Let blosc2_schunk_to_file create it
         if (error_code < 0) {
             BLOSC_TRACE_ERROR("Could not remove %s", tmp_file_path);

@@ -1674,6 +1674,28 @@ static char* test_dict_store_embed_buffer_roundtrip(void) {
         blosc2_dict_store_close(reopened) == 0);
     blosc2_dict_store_free(reopened);
 
+    /* The same contiguous store can be dumped to a b2d directory: map entries
+       become files and the inner EmbedStore is persisted as embed.b2e. */
+    remove_dir_recursive(dir_path);
+    mu_assert("ERROR: Could not dump the decoded contiguous dict_store to b2d",
+        blosc2_dict_store_to_b2d(decoded, dir_path) == 0);
+
+    blosc2_dict_store* reopened_dir = NULL;
+    mu_assert("ERROR: Could not reopen the b2d built from a contiguous dict_store",
+        blosc2_dict_store_open(&reopened_dir, dir_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: The b2d built from a contiguous dict_store has a wrong length",
+        blosc2_dict_store_get_length(reopened_dir) == 2);
+    blosc2_store_value dir_embedded = {0};
+    mu_assert("ERROR: The b2d built from a contiguous dict_store lost the embedded entry",
+        blosc2_dict_store_get(reopened_dir, (const uint8_t*)"/key", &dir_embedded) == 0);
+    mu_assert("ERROR: The embedded entry has a wrong tag",
+        dir_embedded.tag == BLOSC2_STORE_VALUE_REMOTE);
+    blosc2_store_value_free(&dir_embedded);
+    mu_assert("ERROR: Could not close the reopened b2d dict_store",
+        blosc2_dict_store_close(reopened_dir) == 0);
+    blosc2_dict_store_free(reopened_dir);
+    remove_dir_recursive(dir_path);
+
     blosc2_dict_store_close(decoded);
     blosc2_dict_store_free(decoded);
     free(buffer);

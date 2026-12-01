@@ -94,6 +94,17 @@ static void s_b2_ds_value_free_dir(void* ptr) {
     free(value->f_dir.localpath);
 }
 
+static void s_dict_store_iter_init(blosc2_dict_store_iter* iter, dict_store* dstore) {
+    if (dstore->estore != NULL) {
+        priv_embed_store_iter_init(&iter->embed_iter, dstore->estore);
+        iter->state = B2_DS_ITER_EMBED;
+    } else {
+        hash_map_iter_init(&iter->map_iter, &dstore->map),
+        iter->state = B2_DS_ITER_DICT;
+    }
+    iter->dstore = dstore;
+}
+
 // # END Dict functions
 
 static bool s_schunk_is_ndarray(blosc2_schunk *schunk) {
@@ -1027,7 +1038,7 @@ cleanup:
     return rc;
 }
 
-static int s_to_b2z_from_mem(dict_store *ds, const uint8_t* destination_urlpath) {
+static int s_to_b2z_from_sparse(dict_store *ds, const uint8_t* destination_urlpath) {
     assert(ds != NULL && destination_urlpath != NULL);
 
     zip_archive *za = ziputils_archive_new();
@@ -1158,7 +1169,7 @@ static int s_to_b2z_from_b2d(dict_store *ds, const uint8_t* destination_urlpath)
     return BLOSC2_ERROR_SUCCESS;
 }
 
-static int s_to_b2d_from_memory(dict_store *ds, const uint8_t* destination_urlpath) {
+static int s_to_b2d_from_sparse(dict_store *ds, const uint8_t* destination_urlpath) {
     assert(ds != NULL && destination_urlpath != NULL);
 
     int rc = BLOSC2_ERROR_SUCCESS;
@@ -1208,6 +1219,106 @@ static int s_to_b2d_from_memory(dict_store *ds, const uint8_t* destination_urlpa
             fs_remove_dir_recursive((const char*)destination_urlpath);
         }
     }
+    return rc;
+}
+
+static int s_to_b2d_from_contiguous(dict_store* ds, const uint8_t* destination_urlpath) {
+    assert(ds != NULL);
+    assert(destination_urlpath != NULL);
+
+    // A MEMORY_CONTIGUOUS store keeps the b2z image in memory: ds->map holds one
+    // entry per key and the inner EmbedStore travels as its own entry. Write every
+    // map entry as a file and persist the EmbedStore separately (exactly like
+    // s_to_b2d_from_sparse()), so a key never lands in both the files and embed.b2e.
+    //
+    // Everything is staged in a temporary directory next to the destination and
+    // renamed into place at the end, so a failed dump never leaves a partial b2d.
+    // fs_create_dir_recursive() only creates the parents, which is exactly what the
+    // staging directory needs to exist.
+    int rc = fs_create_dir_recursive((const char*)destination_urlpath);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not create the parent directory of %s", (const char*)destination_urlpath);
+        return rc;
+    }
+
+    char* tmp_dir_path = NULL;
+    rc = fs_create_tmp_dir_alongside((const char*)destination_urlpath, &tmp_dir_path);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not create a temporal directory to dump the contiguous DictStore");
+        return rc;
+    }
+    bool renamed = false;
+
+    hash_map_iter iter = {0};
+    hash_map_iter_init(&iter, &ds->map);
+    while (hash_map_iter_next(&iter)) {
+        const uint8_t* key = hash_map_iter_get_key(&iter);
+        b2_ds_value* value = hash_map_iter_get_value(&iter);
+
+        blosc2_store_value item = {0};
+        rc = s_get_mem_contiguous(ds, value, &item);
+        if (rc < 0) {
+            break;
+        }
+
+        uint8_t* key_with_extension = NULL;
+        rc = s_add_extension_to_key(key, item.schunk, &key_with_extension, NULL);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not add extension to key");
+            blosc2_store_value_free(&item);
+            break;
+        }
+
+        char* full_path = NULL;
+        rc = fs_path_join(tmp_dir_path, (const char*)key_with_extension, &full_path);
+        free(key_with_extension);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not build destination path");
+            blosc2_store_value_free(&item);
+            break;
+        }
+        rc = fs_create_dir_recursive((const char*)full_path);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not create directory at %s", (const char*)full_path);
+            free(full_path);
+            blosc2_store_value_free(&item);
+            break;
+        }
+        if (blosc2_schunk_to_file(item.schunk, (const char*)full_path) < 0) {
+            BLOSC_TRACE_ERROR("Could not write schunk to %s", (const char*)full_path);
+            free(full_path);
+            blosc2_store_value_free(&item);
+            rc = BLOSC2_ERROR_FILE_WRITE;
+            break;
+        }
+        free(full_path);
+        blosc2_store_value_free(&item);
+    }
+
+    if (rc == 0 && ds->estore != NULL && blosc2_embed_store_get_length(ds->estore) > 0) {
+        rc = s_persist_embed_store(ds->estore, (const uint8_t*)tmp_dir_path, 0);
+    }
+
+    if (rc == 0) {
+        // Atomically move the staged directory into place. The destination was
+        // checked to be absent by blosc2_dict_store_to_b2d().
+        rc = fs_atomic_file_rename(tmp_dir_path, (const char*)destination_urlpath);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not atomically rename %s to %s", tmp_dir_path, (const char*)destination_urlpath);
+        } else {
+            renamed = true;
+#ifndef _WIN32
+            // Make sure the rename is durable before reporting success
+            (void)fs_sync_parent_dir((const char*)destination_urlpath);
+#endif
+        }
+    }
+
+    if (!renamed) {
+        BLOSC_TRACE_ERROR("There was an error creating a b2d from a contiguous DictStore");
+        fs_remove_dir_recursive(tmp_dir_path);
+    }
+    free(tmp_dir_path);
     return rc;
 }
 
@@ -1665,7 +1776,7 @@ int blosc2_dict_store_to_b2z(blosc2_dict_store *dstore, const uint8_t* destinati
     int error_code = BLOSC2_ERROR_SUCCESS;
     switch (dstore->storage_type) {
         case BLOSC2_DS_MEMORY_SPARSE: {
-            error_code = s_to_b2z_from_mem(dstore, destination_urlpath);
+            error_code = s_to_b2z_from_sparse(dstore, destination_urlpath);
             break;
         }
         case BLOSC2_DS_MEMORY_CONTIGUOUS:{
@@ -1707,7 +1818,11 @@ int blosc2_dict_store_to_b2d(blosc2_dict_store *dstore, const uint8_t* destinati
     int error_code = BLOSC2_ERROR_SUCCESS;
     switch (dstore->storage_type) {
         case BLOSC2_DS_MEMORY_SPARSE: {
-            error_code = s_to_b2d_from_memory(dstore, destination_urlpath);
+            error_code = s_to_b2d_from_sparse(dstore, destination_urlpath);
+            break;
+        }
+        case BLOSC2_DS_MEMORY_CONTIGUOUS: {
+            error_code = s_to_b2d_from_contiguous(dstore, destination_urlpath);
             break;
         }
         case BLOSC2_DS_B2Z: {
@@ -2035,8 +2150,8 @@ int blosc2_dict_store_remove( blosc2_dict_store* ds, const uint8_t* key ) {
 }
 
 /* Iterator functions */
-blosc2_dict_store_iter* blosc2_dict_store_iter_new( blosc2_dict_store *ds ) {
-    if (ds == NULL) {
+blosc2_dict_store_iter* blosc2_dict_store_iter_new( blosc2_dict_store *dstore ) {
+    if (dstore == NULL) {
         BLOSC_TRACE_ERROR("ds must not be equal to NULL");
         return NULL;
     }
@@ -2047,14 +2162,7 @@ blosc2_dict_store_iter* blosc2_dict_store_iter_new( blosc2_dict_store *ds ) {
         return NULL;
     }
 
-    if (ds->estore != NULL) {
-        priv_embed_store_iter_init(&iter->embed_iter, ds->estore);
-        iter->state = B2_DS_ITER_EMBED;
-    } else {
-        hash_map_iter_init(&iter->map_iter, &ds->map),
-        iter->state = B2_DS_ITER_DICT;
-    }
-    iter->dstore = ds;
+    s_dict_store_iter_init(iter, dstore);
     return iter;
 }
 
