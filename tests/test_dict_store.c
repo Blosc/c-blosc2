@@ -939,7 +939,7 @@ static char* test_dict_store_introspection_memory(void) {
 
     /* A brand new in-memory dict_store has no inner EmbedStore and is empty */
     mu_assert("ERROR: A new in-memory dict_store must use B2_DS_MEMORY_SPARSE",
-        blosc2_dict_store_get_storage_type(ds) == BLOSC2_DS_MEMORY_SPARSE);
+        blosc2_dict_store_get_storage_type(ds) == BLOSC2_STORE_SPARSE);
     mu_assert("ERROR: A new in-memory dict_store must be opened in RDWR mode",
         blosc2_dict_store_get_open_mode(ds) == BLOSC2_STORE_OPEN_MODE_RDWR);
     mu_assert("ERROR: A new in-memory dict_store must be empty",
@@ -1195,7 +1195,7 @@ static char* test_dict_store_to_from_buffer(void) {
         blosc2_dict_store_from_buffer(&decoded, buffer, buffer_size) == 0);
     mu_assert("ERROR: decoded is NULL after a successful from_buffer()", decoded != NULL);
     mu_assert("ERROR: A decoded dict_store must use B2_DS_MEMORY_CONTIGUOUS",
-        blosc2_dict_store_get_storage_type(decoded) == BLOSC2_DS_MEMORY_CONTIGUOUS);
+        blosc2_dict_store_get_storage_type(decoded) == BLOSC2_STORE_CONTIGUOUS);
     mu_assert("ERROR: A decoded dict_store must be opened in RDONLY mode",
         blosc2_dict_store_get_open_mode(decoded) == BLOSC2_STORE_OPEN_MODE_RDONLY);
     mu_assert("ERROR: Unexpected length after decoding the buffer",

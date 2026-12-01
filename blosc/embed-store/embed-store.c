@@ -127,13 +127,13 @@ static int s_embed_load_value(embed_store* es, b2_es_value* value, blosc2_store_
         }
         item->tag = BLOSC2_STORE_VALUE_SCHUNK;
         item->schunk = schunk;
-        item->owned = true;
+        item->needs_free = true;
         break;
     case BLOSC2_STORE_VALUE_REMOTE:
         item->tag = BLOSC2_STORE_VALUE_REMOTE;
         item->remote.urlbase = value->f_remote.urlbase;
         item->remote.path = value->f_remote.path;
-        item->owned = false;  // borrowed from the store
+        item->needs_free = false;  // borrowed from the store
         break;
     default:
         BLOSC_TRACE_ERROR("Invalid value tag found");
