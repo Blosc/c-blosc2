@@ -5,4 +5,5 @@ build*
 cmake-build-*
 /doc/doxygen/xml/
 /doc/xml
+/doc/_build/
 .vs/
