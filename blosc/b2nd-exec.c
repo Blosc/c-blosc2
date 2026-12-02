@@ -1496,6 +1496,8 @@ typedef struct {
     bool entered; /* Written only by this job, inspected after synchronous drain. */
     me_argextrema_state arg_partial;
     double moments_partial[4];
+    me_pairwise_sum_state pw_partial;
+    bool pw_defer_finish;
     const uint8_t *mask;
 } exec_job;
 
@@ -1960,8 +1962,7 @@ static void exec_run(exec_job *job) {
         }
     } else {
         size_t domain_lanes = plan->info.reduction ? red_count : schedule->info.nitems;
-        me_pairwise_sum_state pw;
-        if (pairwise && me_pairwise_sum_init(&pw, plan->info.dtype) != ME_PAIRWISE_SUM_SUCCESS) {
+        if (pairwise && me_pairwise_sum_init(&job->pw_partial, plan->info.dtype) != ME_PAIRWISE_SUM_SUCCESS) {
             job->status = exec_error(&job->error, ME_ERR_EVAL, "Cannot initialize pairwise sum");
         }
         for (size_t t = job->start; t < job->end && job->status == ME_SUCCESS; t++) {
@@ -1976,7 +1977,7 @@ static void exec_run(exec_job *job) {
             }
             if (plan->info.reduction) {
                 if (pairwise) {
-                    if (me_pairwise_sum_update(&pw, values, count) != ME_PAIRWISE_SUM_SUCCESS) {
+                    if (me_pairwise_sum_update(&job->pw_partial, values, count) != ME_PAIRWISE_SUM_SUCCESS) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL, "Pairwise sum update failed");
                         break;
                     }
@@ -2002,8 +2003,8 @@ static void exec_run(exec_job *job) {
                 job->tiles++;
             }
         }
-        if (job->status == ME_SUCCESS && pairwise) {
-            job->partial = exec_pairwise_finish(plan->info.dtype, &pw, job->has_initial,
+        if (job->status == ME_SUCCESS && pairwise && !job->pw_defer_finish) {
+            job->partial = exec_pairwise_finish(plan->info.dtype, &job->pw_partial, job->has_initial,
                                                 job->initial_val, domain_lanes > 0);
         }
     }
@@ -2227,13 +2228,30 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
     if (ntasks > work_items) {
         ntasks = work_items ? work_items : 1;
     }
-    if (ntasks > 1 && (plan->info.reducer == ME_REDUCTION_SUM ||
+    bool parallel_pairwise = schedule->info.pairwise_sum && groups == 1 &&
+        !plan->cast_kernel && !plan->info.has_where &&
+        (plan->info.identity || (plan->kernel && me_kernel_is_partitionable(plan->kernel))) &&
+        schedule->info.tile_items &&
+        (schedule->info.tile_items % ME_PAIRWISE_SUM_LEAF_ITEMS == 0) &&
+        (((schedule->info.tile_items / ME_PAIRWISE_SUM_LEAF_ITEMS) &
+          ((schedule->info.tile_items / ME_PAIRWISE_SUM_LEAF_ITEMS) - 1)) == 0);
+    if (ntasks > 1 && parallel_pairwise && work_items > 1) {
+        /* Align worker boundaries to a power-of-2 tile step so each worker's
+         * pairwise carry tree merges bit-for-bit identically to serial order. */
+        size_t target = (work_items + ntasks - 1) / ntasks;
+        size_t step = 1;
+        while (step < target && step <= (SIZE_MAX >> 1)) {
+            step <<= 1;
+        }
+        ntasks = (work_items + step - 1) / step;
+    }
+    if (ntasks > 1 && ((plan->info.reducer == ME_REDUCTION_SUM && !parallel_pairwise) ||
                        plan->info.reducer == ME_REDUCTION_PROD)) {
         /* Partitioning would redefine strict serial leaves/combine order. */
         return exec_error(error, ME_ERR_UNSUPPORTED,
                           "Ordered reductions require serial execution");
     }
-    if (ntasks > 1 && !plan->info.partitionable) {
+    if (ntasks > 1 && !plan->info.partitionable && !parallel_pairwise) {
         return exec_error(error, ME_ERR_UNSUPPORTED,
                           "Execution plan is not proven partitionable");
     }
@@ -2352,14 +2370,23 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
         return exec_error(error, ME_ERR_OOM, "Cannot allocate execution jobs");
     }
     bool single_group_acc = plan->info.reduction && groups == 1 && ntasks == 1;
+    bool parallel_pw = ntasks > 1 && schedule->info.pairwise_sum && groups == 1;
     size_t grain = 1, units = work_items;
-    /* For an admitted parallel linear scan, keep chunks within one task when
-     * their boundaries coincide with logical tiles. This avoids duplicate
-     * boundary decodes without changing tile evaluation/reduction order.
-     * Ignore the hint if it would leave any admitted task empty. */
-    if (ntasks > 1 && ninputs == 1 && readers && readers[0].partition_items &&
+    if (parallel_pw) {
+        size_t target = (work_items + ntasks - 1) / ntasks;
+        size_t step = 1;
+        while (step < target && step <= (SIZE_MAX >> 1)) {
+            step <<= 1;
+        }
+        grain = step;
+        units = (work_items + step - 1) / step;
+    } else if (ntasks > 1 && ninputs == 1 && readers && readers[0].partition_items &&
         (!plan->info.reduction || groups == 1) && schedule->info.tile_items &&
         readers[0].partition_items % schedule->info.tile_items == 0) {
+        /* For an admitted parallel linear scan, keep chunks within one task when
+         * their boundaries coincide with logical tiles. This avoids duplicate
+         * boundary decodes without changing tile evaluation/reduction order.
+         * Ignore the hint if it would leave any admitted task empty. */
         size_t hint = readers[0].partition_items / schedule->info.tile_items;
         size_t chunks = work_items ? 1 + (work_items - 1) / hint : 0;
         if (chunks >= ntasks) {
@@ -2381,7 +2408,7 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                 (plan->info.reducer != ME_REDUCTION_MIN && plan->info.reducer != ME_REDUCTION_MAX)),
             single_group_acc ? initial_val : identity_val,
             0, 0, 0, 0, 0, 0, {0}, false, false, ME_SUCCESS, {0}, task_readers, false,
-            {0}, {0}, NULL};
+            {0}, {0}, {{0}}, parallel_pw, NULL};
         if (gather) {
             unsigned char *base = gather + i * per_job_gather;
             for (size_t s = 0; s < ninputs; s++) {
@@ -2431,6 +2458,7 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
             }
         } else {
             bool floating_extrema =
+                schedule->info.pairwise_sum ||
                 is_moments_op(plan->root_op) ||
                 ((plan->info.reducer == ME_REDUCTION_MIN || plan->info.reducer == ME_REDUCTION_MAX ||
                   is_argextrema_op(plan->root_op)) &&
@@ -2446,7 +2474,25 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                                         "Floating exception reporting is unavailable");
                 }
             }
-            if (status == ME_SUCCESS) {
+            if (status == ME_SUCCESS && schedule->info.pairwise_sum) {
+                me_pairwise_sum_state pw_acc;
+                if (me_pairwise_sum_init(&pw_acc, plan->info.dtype) != ME_PAIRWISE_SUM_SUCCESS) {
+                    status = exec_error(error, ME_ERR_EVAL, "Cannot initialize pairwise sum combine");
+                }
+                bool any_tiles = false;
+                for (size_t i = 0; status == ME_SUCCESS && i < ntasks; i++) {
+                    if (!parts[i].tiles) continue;
+                    any_tiles = true;
+                    if (me_pairwise_sum_merge(&pw_acc, &parts[i].pw_partial) != ME_PAIRWISE_SUM_SUCCESS) {
+                        status = exec_error(error, ME_ERR_EVAL, "Pairwise sum combination failed");
+                        break;
+                    }
+                }
+                if (status == ME_SUCCESS) {
+                    result = exec_pairwise_finish(plan->info.dtype, &pw_acc, plan->info.has_initial,
+                                                  initial_val, any_tiles);
+                }
+            } else if (status == ME_SUCCESS) {
                 bool initialized = plan->info.has_initial;
                 for (size_t i = 0; i < ntasks; i++) {
                     if (!parts[i].tiles) {

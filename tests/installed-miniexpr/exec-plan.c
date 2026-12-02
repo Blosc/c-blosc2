@@ -1133,6 +1133,42 @@ int main(int argc, char **argv) {
         }
         b2nd_exec_plan_free(plan);
 
+        /* Parallel pairwise_sum: workers=4 matches serial workers=1 bit-for-bit. */
+        b2nd_exec_node pw_par[2] = {node(0, B2ND_EXEC_INPUT), node(1, B2ND_EXEC_SUM)};
+        pw_par[0].dtype = ME_FLOAT64;
+        pw_par[0].itemsize = 8;
+        pw_par[1].nargs = 1;
+        pw_par[1].args[0] = 0;
+        b2nd_exec_descriptor pw_par_d = {sizeof(pw_par_d), pw_par, 2, 1, 1};
+        assert(b2nd_exec_prepare(&pw_par_d, NULL, &plan, &error) == ME_SUCCESS);
+        b2nd_exec_input_meta m_pw_par = {ME_FLOAT64, 8, 1, {1003}};
+        double pw_par_data[1003];
+        for (size_t i = 0; i < 1003; i++) {
+            pw_par_data[i] = (double)(i + 1) * 0.13 + ((i & 1) ? -1e-6 : 1e-6);
+        }
+        size_t par_tiles[2] = {128, 256};
+        double pw_par_ref = 0.0;
+        for (size_t t = 0; t < 2; t++) {
+            assert(b2nd_exec_specialize_ex(plan, &m_pw_par, 1, par_tiles[t], par_tiles[t] * 8, true, &schedule, &error) == ME_SUCCESS);
+            me_buffer pw_buf = {pw_par_data, sizeof(pw_par_data)};
+            double got_ser = 0.0, got_par = 0.0;
+            b2nd_exec_jobs pw_jobs = {sizeof(pw_jobs), 1, 0, 0};
+            assert(b2nd_exec_execute(schedule, &pw_buf, 1, (me_mut_buffer){&got_ser, sizeof(got_ser)},
+                0, &pw_jobs, &report, &error) == ME_SUCCESS);
+            pw_jobs.workers = 4;
+            assert(b2nd_exec_execute(schedule, &pw_buf, 1, (me_mut_buffer){&got_par, sizeof(got_par)},
+                0, &pw_jobs, &report, &error) == ME_SUCCESS);
+            assert(report.tasks > 1);
+            assert(memcmp(&got_ser, &got_par, sizeof(got_par)) == 0);
+            if (t == 0) {
+                pw_par_ref = got_ser;
+            } else {
+                assert(memcmp(&got_ser, &pw_par_ref, sizeof(got_ser)) == 0);
+            }
+            b2nd_exec_schedule_free(schedule);
+        }
+        b2nd_exec_plan_free(plan);
+
         /* Aliasing staging adapter: exact reverse in-place, over-budget rejection, raise_mask unchanged. */
         b2nd_exec_node rev[2] = {node(0, B2ND_EXEC_INPUT), node(1, B2ND_EXEC_ADD)};
         rev[0].dtype = ME_FLOAT64;
