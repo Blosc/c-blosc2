@@ -3,7 +3,6 @@
 #include "b2nd-exec-private.h"
 #include "frame.h"
 #include "threading.h"
-#include "miniexpr_reduce.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +48,15 @@ static int storage_fetch_chunk(const b2nd_array_t *a, blosc2_pthread_mutex_t *lo
     }
     if (lock) blosc2_pthread_mutex_unlock(lock);
     return rc;
+}
+
+/* Single-thread decode context borrowing immutable schunk metadata (needed by
+ * BYTEDELTA metadata=0 for schunk->typesize) without mutating current_nchunk. */
+static blosc2_context *storage_create_dctx(blosc2_schunk *sc) {
+    blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
+    dp.nthreads = 1;
+    dp.schunk = sc;
+    return blosc2_create_dctx(dp);
 }
 
 static me_status storage_error(me_error *error, me_status status, const char *message) {
@@ -465,13 +473,13 @@ static me_status storage_read(void *context, size_t group, size_t pos, size_t co
     return ME_SUCCESS;
 }
 
-me_status b2nd_exec_execute_arrays_ex(const b2nd_exec_schedule *schedule,
-                                     const b2nd_array_t *const *arrays,
-                                     const b2nd_exec_view *views, size_t ninputs,
-                                     me_mut_buffer output, unsigned raise_mask,
-                                     size_t max_decode_bytes, size_t max_gather_bytes,
-                                     const b2nd_exec_jobs *jobs,
-                                     b2nd_exec_storage_report *report, me_error *error) {
+me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
+                                      const b2nd_array_t *const *arrays,
+                                      const b2nd_exec_view *views, size_t ninputs,
+                                      me_mut_buffer output, unsigned raise_mask,
+                                      size_t max_decode_bytes, size_t max_gather_bytes,
+                                      const b2nd_exec_jobs *jobs,
+                                      b2nd_exec_storage_report *report, me_error *error) {
     if (report) *report = (b2nd_exec_storage_report){0};
     if (error) *error = (me_error){0};
     if (!schedule || (!arrays && !views) || !report || !ninputs || ninputs > B2ND_EXEC_MAX_INPUTS ||
@@ -613,12 +621,7 @@ me_status b2nd_exec_execute_arrays_ex(const b2nd_exec_schedule *schedule,
             states[idx].chunk_cache = cache_bytes ? malloc(cache_bytes) : NULL;
             for (size_t s = 0; s < states[idx].nslots; s++) states[idx].cached_chunks[s] = -1;
             if (states[idx].chunk_cache) report->decode_bytes += cache_bytes;
-            blosc2_dparams params = BLOSC2_DPARAMS_DEFAULTS;
-            params.nthreads = 1;
-            /* BYTEDELTA metadata=0 reads only schunk->typesize. Borrow that
-             * immutable metadata; never change the shared current_nchunk. */
-            params.schunk = states[idx].array->sc;
-            states[idx].dctx = blosc2_create_dctx(params);
+            states[idx].dctx = storage_create_dctx(states[idx].array->sc);
             if ((cache_bytes && !states[idx].chunk_cache) || !states[idx].dctx) {
                 status = storage_error(error, ME_ERR_OOM, "Cannot allocate storage decode workspace");
                 break;
@@ -649,15 +652,6 @@ me_status b2nd_exec_execute_arrays_ex(const b2nd_exec_schedule *schedule,
     return status;
 }
 
-me_status b2nd_exec_execute_arrays(const b2nd_exec_schedule *schedule,
-                                  const b2nd_array_t *const *inputs, size_t ninputs,
-                                  me_mut_buffer output, unsigned raise_mask,
-                                  size_t max_decode_bytes, size_t max_gather_bytes,
-                                  b2nd_exec_storage_report *report, me_error *error) {
-    return b2nd_exec_execute_arrays_ex(schedule, inputs, NULL, ninputs, output, raise_mask,
-                                       max_decode_bytes, max_gather_bytes, NULL, report, error);
-}
-
 typedef struct {
     const b2nd_array_t *array;
     blosc2_context *dctx;
@@ -673,6 +667,73 @@ typedef struct {
     size_t decodes, decoded_bytes, cache_hits, read_spans;
 } storage_block_cache;
 
+static me_status storage_block_cache_init(storage_block_cache *bc, const storage_input *base,
+                                          blosc2_pthread_mutex_t *frame_mutex, size_t itemsize,
+                                          size_t nslots, size_t *decode_bytes, me_error *error) {
+    bc->array = base->array;
+    bc->frame_mutex = frame_mutex;
+    bc->itemsize = itemsize;
+    bc->block_items = base->block_items;
+    bc->block_bytes = base->block_items * itemsize;
+    bc->nslots = nslots;
+    memcpy(bc->chunk_grid, base->chunk_grid, sizeof(bc->chunk_grid));
+    memcpy(bc->block_grid, base->block_grid, sizeof(bc->block_grid));
+    bc->dctx = storage_create_dctx(bc->array->sc);
+    if (!bc->dctx) {
+        return storage_error(error, ME_ERR_OOM, "Cannot allocate storage decode context");
+    }
+    for (size_t s = 0; s < bc->nslots; s++) {
+        bc->cached_chunk[s] = -1;
+        bc->cached_block[s] = -1;
+        bc->blocks[s] = bc->block_bytes ? malloc(bc->block_bytes) : NULL;
+        if (bc->block_bytes && !bc->blocks[s]) {
+            return storage_error(error, ME_ERR_OOM, "Cannot allocate storage block cache slot");
+        }
+        *decode_bytes += bc->block_bytes;
+    }
+    return ME_SUCCESS;
+}
+
+static void storage_block_cache_destroy(storage_block_cache *bc, b2nd_exec_storage_report *report) {
+    report->decodes += bc->decodes;
+    report->decoded_bytes += bc->decoded_bytes;
+    report->cache_hits += bc->cache_hits;
+    report->read_spans += bc->read_spans;
+    if (bc->dctx) blosc2_free_ctx(bc->dctx);
+    for (size_t s = 0; s < STORAGE_BLOCK_CACHE_SLOTS; s++) {
+        free(bc->blocks[s]);
+    }
+}
+
+static me_status storage_decode_block(storage_block_cache *cache, int64_t chunk, size_t block,
+                                      size_t slot, me_error *error) {
+    const uint8_t *encoded = NULL;
+    bool needs_free = false;
+    int fetch_rc = storage_fetch_chunk(cache->array, cache->frame_mutex, chunk, &encoded, &needs_free);
+    int32_t nbytes = 0, cbytes = 0, blocksize = 0;
+    int got = -1;
+    if (fetch_rc >= 0 && encoded &&
+        blosc2_cbuffer_sizes(encoded, &nbytes, &cbytes, &blocksize) == 0) {
+        size_t ts = encoded[BLOSC2_CHUNK_TYPESIZE];
+        size_t start_units = ts ? (block * cache->block_bytes) / ts : 0;
+        size_t nunits = ts ? cache->block_bytes / ts : 0;
+        if (ts && cache->block_bytes % ts == 0 &&
+            start_units <= (size_t)INT_MAX && nunits <= (size_t)INT_MAX) {
+            got = blosc2_getitem_ctx(cache->dctx, encoded, cbytes, (int)start_units,
+                                     (int)nunits, cache->blocks[slot], (int32_t)cache->block_bytes);
+        }
+    }
+    if (needs_free) free((void *)encoded);
+    if (got != (int)cache->block_bytes) {
+        return storage_error(error, ME_ERR_EVAL, "Storage block decode failed");
+    }
+    cache->cached_chunk[slot] = chunk;
+    cache->cached_block[slot] = (int64_t)block;
+    cache->decodes++;
+    cache->decoded_bytes += cache->block_bytes;
+    return ME_SUCCESS;
+}
+
 static me_status storage_read_box_cached(storage_block_cache *cache, size_t dom_ndim,
                                          const size_t *origin, const size_t *extent,
                                          unsigned char *dst, me_error *error) {
@@ -687,29 +748,8 @@ static me_status storage_read_box_cached(storage_block_cache *cache, size_t dom_
     if (!total) return ME_SUCCESS;
     if (!ndim || !dom_ndim) {
         if (cache->cached_chunk[0] != 0 || cache->cached_block[0] != 0) {
-            const uint8_t *encoded = NULL;
-            bool needs_free = false;
-            int fetch_rc = storage_fetch_chunk(a, cache->frame_mutex, 0, &encoded, &needs_free);
-            int32_t nbytes = 0, cbytes = 0, blocksize = 0;
-            int got = -1;
-            if (fetch_rc >= 0 && encoded &&
-                blosc2_cbuffer_sizes(encoded, &nbytes, &cbytes, &blocksize) == 0) {
-                size_t ts = encoded[BLOSC2_CHUNK_TYPESIZE];
-                size_t nunits = ts ? cache->block_bytes / ts : 0;
-                if (ts && cache->block_bytes % ts == 0 && nunits <= (size_t)INT_MAX) {
-                    got = blosc2_getitem_ctx(cache->dctx, encoded, cbytes, 0,
-                                             (int)nunits, cache->blocks[0],
-                                             (int32_t)cache->block_bytes);
-                }
-            }
-            if (needs_free) free((void *)encoded);
-            if (got != (int)cache->block_bytes) {
-                return storage_error(error, ME_ERR_EVAL, "Storage block decode failed");
-            }
-            cache->cached_chunk[0] = 0;
-            cache->cached_block[0] = 0;
-            cache->decodes++;
-            cache->decoded_bytes += cache->block_bytes;
+            me_status st = storage_decode_block(cache, 0, 0, 0, error);
+            if (st != ME_SUCCESS) return st;
             if (total > 1) cache->cache_hits += total - 1;
         } else {
             cache->cache_hits += total;
@@ -771,33 +811,8 @@ static me_status storage_read_box_cached(storage_block_cache *cache, size_t dom_
                     slot = s;
                 }
             }
-            const uint8_t *encoded = NULL;
-            bool needs_free = false;
-            int fetch_rc = storage_fetch_chunk(a, cache->frame_mutex, (int64_t)chunk,
-                                               &encoded, &needs_free);
-            int32_t nbytes = 0, cbytes = 0, blocksize = 0;
-            int got = -1;
-            if (fetch_rc >= 0 && encoded &&
-                blosc2_cbuffer_sizes(encoded, &nbytes, &cbytes, &blocksize) == 0) {
-                size_t ts = encoded[BLOSC2_CHUNK_TYPESIZE];
-                size_t start_units = ts ? (block * cache->block_bytes) / ts : 0;
-                size_t nunits = ts ? cache->block_bytes / ts : 0;
-                if (ts && cache->block_bytes % ts == 0 &&
-                    start_units <= (size_t)INT_MAX && nunits <= (size_t)INT_MAX) {
-                    got = blosc2_getitem_ctx(cache->dctx, encoded, cbytes,
-                                             (int)start_units,
-                                             (int)nunits, cache->blocks[slot],
-                                             (int32_t)cache->block_bytes);
-                }
-            }
-            if (needs_free) free((void *)encoded);
-            if (got != (int)cache->block_bytes) {
-                return storage_error(error, ME_ERR_EVAL, "Storage block decode failed");
-            }
-            cache->cached_chunk[slot] = (int64_t)chunk;
-            cache->cached_block[slot] = (int64_t)block;
-            cache->decodes++;
-            cache->decoded_bytes += cache->block_bytes;
+            me_status st = storage_decode_block(cache, (int64_t)chunk, block, slot, error);
+            if (st != ME_SUCCESS) return st;
             if (run > 1) cache->cache_hits += run - 1;
         } else {
             cache->cache_hits += run;
@@ -903,9 +918,6 @@ typedef struct {
     int64_t current_chunk;
     sink_worker *workers;
     size_t nworkers;
-    me_mut_buffer *raw_output;
-    uint64_t *partials;
-    uint8_t *seen;
 } sink_context;
 
 static int sink_prefilter(blosc2_prefilter_params *p) {
@@ -943,12 +955,10 @@ static int sink_prefilter(blosc2_prefilter_params *p) {
         valid_nitems *= v;
     }
     if (!valid_nitems) {
-        if (sink->raw_output) return 1;
         memset(p->output, 0, (size_t)p->output_size);
         return 0;
     }
-    bool raw_reduce = sink->raw_output && sink->plan_info.reduction;
-    bool padded = !sink->raw_output && valid_nitems != sink->out_block_items;
+    bool padded = valid_nitems != sink->out_block_items;
     if (padded && !w->map_buf) {
         w->status = storage_error(&w->error, ME_ERR_INVALID_ARG, "Missing padded sink map buffer");
         return -1;
@@ -1001,11 +1011,9 @@ static int sink_prefilter(blosc2_prefilter_params *p) {
         spans[i] = (me_buffer){w->in_buf[i], live_bytes};
     }
 
-    void *eval_dst = raw_reduce || padded ? w->map_buf :
-        sink->raw_output ? (unsigned char *)sink->raw_output->data + origin[0] * out_width : p->output;
+    void *eval_dst = padded ? w->map_buf : p->output;
     if (sink->plan_info.identity) {
-        if (raw_reduce) eval_dst = (void *)spans[sink->direct_slot].data;
-        else memcpy(eval_dst, spans[sink->direct_slot].data, valid_nitems * out_width);
+        memcpy(eval_dst, spans[sink->direct_slot].data, valid_nitems * out_width);
         w->direct_tiles++;
     } else {
         me_block block = ME_BLOCK_INITIALIZER;
@@ -1030,43 +1038,22 @@ static int sink_prefilter(blosc2_prefilter_params *p) {
         }
         w->map_calls++;
     }
-    if (raw_reduce) {
-        me_fp_scope scope;
-        me_fp_status fp = {0};
-        me_status st = me_fp_scope_begin(&scope, &fp, &w->error);
-        if (st != ME_SUCCESS) {
-            w->status = st;
-            return -1;
-        }
-        bool ok = me_extrema_span(sink->plan_info.dtype, eval_dst, valid_nitems, 0, false,
-                                 sink->plan_info.reducer == ME_REDUCTION_MIN,
-                                 &sink->partials[p->nblock]);
-        st = me_fp_scope_end(&scope, &w->error);
-        w->fp.flags |= fp.flags;
-        w->fp.supported = w->fp_seen ? w->fp.supported && fp.supported : fp.supported;
-        w->fp_seen = true;
-        if (!ok || st != ME_SUCCESS) {
-            w->status = st != ME_SUCCESS ? st : ME_ERR_EVAL;
-            return -1;
-        }
-        sink->seen[p->nblock] = 1;
-    }
     if (padded) {
         memset(p->output, 0, (size_t)p->output_size);
         block_compact_or_scatter(ndim, out->blockshape, valid, out_width,
                                  p->output, eval_dst, false);
     }
     w->tiles++;
-    return sink->raw_output ? 1 : 0;
+    return 0;
 }
 
-static me_status storage_execute_prefilter(const b2nd_exec_schedule *schedule,
-                                     const b2nd_array_t *const *arrays,
-                                     const b2nd_exec_view *views, size_t ninputs,
-                                     b2nd_array_t *output, me_mut_buffer *raw_output, unsigned raise_mask,
-                                     size_t max_decode_bytes, size_t max_gather_bytes,
-                                     const b2nd_exec_jobs *jobs,
-                                     b2nd_exec_storage_report *report, me_error *error) {
+me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
+                                   const b2nd_array_t *const *arrays,
+                                   const b2nd_exec_view *views, size_t ninputs,
+                                   b2nd_array_t *output, unsigned raise_mask,
+                                   size_t max_decode_bytes, size_t max_gather_bytes,
+                                   const b2nd_exec_jobs *jobs,
+                                   b2nd_exec_storage_report *report, me_error *error) {
     if (report) *report = (b2nd_exec_storage_report){0};
     if (error) *error = (me_error){0};
     b2nd_exec_plan_info plan_info = {0};
@@ -1080,8 +1067,7 @@ static me_status storage_execute_prefilter(const b2nd_exec_schedule *schedule,
         (jobs && (jobs->struct_size != sizeof(*jobs) || !jobs->workers))) {
         return storage_error(error, ME_ERR_INVALID_ARG, "Invalid compressed sink bindings");
     }
-    bool raw_reduce = raw_output && plan_info.reduction;
-    if (plan_info.reduction && !raw_output) {
+    if (plan_info.reduction) {
         return storage_error(error, ME_ERR_UNSUPPORTED, "Compressed sinks require an elementwise map");
     }
     if (jobs && jobs->workers > 1 && !plan_info.partitionable) {
@@ -1089,18 +1075,17 @@ static me_status storage_execute_prefilter(const b2nd_exec_schedule *schedule,
     }
     size_t out_width = plan_info.itemsize;
     if (!output->sc || output->ndim < 1 || output->ndim > B2ND_EXEC_MAX_RANK ||
-        (size_t)output->ndim != (raw_reduce ? sched_info.ndim : sched_info.output_ndim) ||
-        !out_width || out_width > 8 ||
+        (size_t)output->ndim != sched_info.output_ndim || !out_width || out_width > 8 ||
         output->dtype_format != DTYPE_NUMPY_FORMAT ||
         !storage_dtype_matches(output->dtype, plan_info.dtype, out_width) ||
         output->sc->typesize != (int32_t)out_width ||
         (output->sc->frame && ((const blosc2_frame_s *)output->sc->frame)->schunk != output->sc) ||
-        (!raw_output && !output->sc->cctx)) {
+        !output->sc->cctx) {
         return storage_error(error, ME_ERR_UNSUPPORTED, "Unsupported compressed sink destination");
     }
-    blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
-    if (!raw_output && (blosc2_ctx_get_cparams(output->sc->cctx, &cparams) < 0 || cparams.prefilter != NULL ||
-        cparams.use_dict != 0 || cparams.compcode > BLOSC_ZSTD)) {
+    blosc2_cparams cparams;
+    if (blosc2_ctx_get_cparams(output->sc->cctx, &cparams) < 0 || cparams.prefilter != NULL ||
+        cparams.use_dict != 0 || cparams.compcode > BLOSC_ZSTD) {
         return storage_error(error, ME_ERR_UNSUPPORTED, "Unsupported compressed sink compression parameters");
     }
     for (size_t f = 0; f < BLOSC2_MAX_FILTERS; f++) {
@@ -1114,8 +1099,7 @@ static me_status storage_execute_prefilter(const b2nd_exec_schedule *schedule,
     size_t out_block_grid[B2ND_EXEC_MAX_RANK] = {0};
     bool has_padding = false;
     for (int d = 0; d < output->ndim; d++) {
-        if (output->shape[d] < 0 ||
-            output->shape[d] != (raw_reduce ? sched_info.shape[d] : sched_info.output_shape[d]) ||
+        if (output->shape[d] < 0 || output->shape[d] != sched_info.output_shape[d] ||
             (output->shape[d] ? (output->chunkshape[d] <= 0 || output->blockshape[d] <= 0) :
                                 (output->chunkshape[d] < 0 || output->blockshape[d] < 0 ||
                                  (output->chunkshape[d] == 0) != (output->blockshape[d] == 0)))) {
@@ -1149,7 +1133,7 @@ static me_status storage_execute_prefilter(const b2nd_exec_schedule *schedule,
     sink_context sink = {
         .schedule = schedule, .kernel = kernel, .plan_info = plan_info, .sched_info = sched_info,
         .direct_slot = direct_slot, .ninputs = ninputs, .arrays = arrays, .output = output,
-        .out_block_items = out_block_items, .raw_output = raw_output};
+        .out_block_items = out_block_items};
     memcpy(sink.out_chunk_grid, out_chunk_grid, sizeof(out_chunk_grid));
     memcpy(sink.out_block_grid, out_block_grid, sizeof(out_block_grid));
 
@@ -1178,7 +1162,7 @@ static me_status storage_execute_prefilter(const b2nd_exec_schedule *schedule,
             base_states[i].array = arr;
             status = storage_validate(&base_states[i], &meta, error);
             if (status != ME_SUCCESS) return status;
-            status = storage_validate_chunks(&base_states[i], raw_output, error);
+            status = storage_validate_chunks(&base_states[i], NULL, error);
             if (status != ME_SUCCESS) return status;
             bool match = (size_t)arr->ndim == (size_t)output->ndim;
             for (int d = 0; match && d < arr->ndim; d++) {
@@ -1242,9 +1226,7 @@ static me_status storage_execute_prefilter(const b2nd_exec_schedule *schedule,
         }
     }
 
-    size_t per_worker_mapped = (out_chunks &&
-        ((raw_reduce && !plan_info.identity) || (!raw_output && has_padding))) ?
-        out_block_items * out_width : 0;
+    size_t per_worker_mapped = (out_chunks && has_padding) ? out_block_items * out_width : 0;
     size_t per_worker_scratch = per_worker_mapped + per_worker_gather;
     if (per_worker_decode > max_decode_bytes) {
         return storage_error(error, ME_ERR_INVALID_ARG, "Storage decode budget exceeded");
@@ -1342,7 +1324,7 @@ static me_status storage_execute_prefilter(const b2nd_exec_schedule *schedule,
 
     for (size_t w = 0; status == ME_SUCCESS && w < nworkers; w++) {
         sink_worker *sw = &sink.workers[w];
-        if (per_worker_mapped) {
+        if (has_padding) {
             sw->map_buf = malloc(per_worker_mapped);
             if (!sw->map_buf) {
                 status = storage_error(error, ME_ERR_OOM, "Cannot allocate sink map workspace");
@@ -1359,51 +1341,22 @@ static me_status storage_execute_prefilter(const b2nd_exec_schedule *schedule,
                 break;
             }
             if (sink.is_reader[i] && sink.matched_layout[i]) {
-                blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
-                dp.nthreads = 1;
-                dp.schunk = base_states[i].array->sc;
-                sw->dctx[i] = blosc2_create_dctx(dp);
+                sw->dctx[i] = storage_create_dctx(base_states[i].array->sc);
                 if (!sw->dctx[i]) {
                     status = storage_error(error, ME_ERR_OOM, "Cannot allocate sink decode context");
                     break;
                 }
                 report->decode_bytes += in_buf_bytes;
             } else if (sink.is_reader[i]) {
-                storage_block_cache *bc = &sw->bcaches[i];
-                bc->array = base_states[i].array;
-                bc->frame_mutex = sink.frame_mutex[i];
-                bc->itemsize = in_width;
-                bc->block_items = base_states[i].block_items;
-                bc->block_bytes = base_states[i].block_items * in_width;
-                bc->nslots = cache_slots[i];
-                memcpy(bc->chunk_grid, base_states[i].chunk_grid, sizeof(bc->chunk_grid));
-                memcpy(bc->block_grid, base_states[i].block_grid, sizeof(bc->block_grid));
-                blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
-                dp.nthreads = 1;
-                dp.schunk = bc->array->sc;
-                bc->dctx = blosc2_create_dctx(dp);
-                if (!bc->dctx) {
-                    status = storage_error(error, ME_ERR_OOM, "Cannot allocate sink decode context");
-                    break;
-                }
-                for (size_t s = 0; s < bc->nslots; s++) {
-                    bc->cached_chunk[s] = -1;
-                    bc->cached_block[s] = -1;
-                    bc->blocks[s] = bc->block_bytes ? malloc(bc->block_bytes) : NULL;
-                    if (bc->block_bytes && !bc->blocks[s]) {
-                        status = storage_error(error, ME_ERR_OOM,
-                                               "Cannot allocate sink block cache slot");
-                        break;
-                    }
-                    report->decode_bytes += bc->block_bytes;
-                }
+                status = storage_block_cache_init(&sw->bcaches[i], &base_states[i],
+                                                  sink.frame_mutex[i], in_width, cache_slots[i],
+                                                  &report->decode_bytes, error);
                 if (status != ME_SUCCESS) break;
             }
         }
     }
 
     size_t chunk_bytes = (size_t)output->sc->chunksize;
-    if (raw_output) report->execution.staging_bytes = 2 * chunk_bytes + BLOSC2_MAX_OVERHEAD;
     uint8_t *dummy = NULL, *chunk_buf = NULL;
     blosc2_context *compressor = NULL;
     if (status == ME_SUCCESS) {
@@ -1415,13 +1368,7 @@ static me_status storage_execute_prefilter(const b2nd_exec_schedule *schedule,
     }
     if (status == ME_SUCCESS) {
         blosc2_cparams cp = cparams;
-        blosc2_prefilter_params pre = {.user_data = &sink, .output_is_disposable = raw_output != NULL};
-        if (raw_output) {
-            cp.clevel = 0;
-            cp.typesize = (int32_t)out_width;
-            cp.blocksize = (int32_t)(out_block_items * out_width);
-            memset(cp.filters, 0, sizeof(cp.filters));
-        }
+        blosc2_prefilter_params pre = {.user_data = &sink};
         cp.prefilter = sink_prefilter;
         cp.preparams = &pre;
         cp.schunk = NULL;
@@ -1430,13 +1377,6 @@ static me_status storage_execute_prefilter(const b2nd_exec_schedule *schedule,
         if (!compressor || blosc2_set_prefilter_full_write(compressor, true) < 0) {
             status = storage_error(error, ME_ERR_OOM, "Cannot create sink compression context");
         }
-    }
-    uint64_t accumulator = 0;
-    bool initialized = false;
-    if (raw_reduce && status == ME_SUCCESS) {
-        sink.partials = calloc((size_t)output->extchunknitems / out_block_items, sizeof(uint64_t));
-        sink.seen = calloc((size_t)output->extchunknitems / out_block_items, 1);
-        if (!sink.partials || !sink.seen) status = storage_error(error, ME_ERR_OOM, "Cannot allocate extrema partials");
     }
     for (int64_t c = 0; status == ME_SUCCESS && c < output->sc->nchunks; c++) {
         sink.current_chunk = c;
@@ -1455,34 +1395,7 @@ static me_status storage_execute_prefilter(const b2nd_exec_schedule *schedule,
             }
             break;
         }
-        /* Disposable callbacks signal errors through worker status, not the
-         * compressor return value. Never publish or retry a failed map. */
-        for (size_t w = 0; w < nworkers; w++) {
-            if (sink.workers[w].status != ME_SUCCESS) {
-                status = sink.workers[w].status;
-                if (error) *error = sink.workers[w].error;
-                break;
-            }
-        }
-        if (status != ME_SUCCESS) break;
-        if (raw_reduce) {
-            me_fp_scope scope;
-            me_fp_status fp = {0};
-            status = me_fp_scope_begin(&scope, &fp, error);
-            if (status != ME_SUCCESS) break;
-            size_t blocks = (size_t)output->extchunknitems / out_block_items;
-            for (size_t b = 0; b < blocks; b++) {
-                if (!sink.seen[b]) continue;
-                if (!me_extrema_span(plan_info.dtype, &sink.partials[b], 1, accumulator, initialized,
-                                     plan_info.reducer == ME_REDUCTION_MIN, &accumulator)) status = ME_ERR_EVAL;
-                initialized = true;
-            }
-            me_status end_status = me_fp_scope_end(&scope, error);
-            if (status == ME_SUCCESS) status = end_status;
-            report->execution.fp.flags |= fp.flags;
-            memset(sink.seen, 0, blocks);
-        }
-        if (!raw_output && blosc2_schunk_update_chunk(output->sc, c, chunk_buf, true) < 0) {
+        if (blosc2_schunk_update_chunk(output->sc, c, chunk_buf, true) < 0) {
             status = storage_error(error, ME_ERR_EVAL, "Compressed sink chunk update failed");
             break;
         }
@@ -1490,8 +1403,6 @@ static me_status storage_execute_prefilter(const b2nd_exec_schedule *schedule,
     if (compressor) blosc2_free_ctx(compressor);
     free(dummy);
     free(chunk_buf);
-    free(sink.partials);
-    free(sink.seen);
 
     bool any_fp = false;
     bool all_supported = true;
@@ -1514,16 +1425,8 @@ static me_status storage_execute_prefilter(const b2nd_exec_schedule *schedule,
             any_fp = true;
         }
         for (size_t i = 0; i < ninputs; i++) {
-            storage_block_cache *bc = &sw->bcaches[i];
-            report->decodes += bc->decodes;
-            report->decoded_bytes += bc->decoded_bytes;
-            report->cache_hits += bc->cache_hits;
-            report->read_spans += bc->read_spans;
+            storage_block_cache_destroy(&sw->bcaches[i], report);
             if (sw->dctx[i]) blosc2_free_ctx(sw->dctx[i]);
-            if (bc->dctx) blosc2_free_ctx(bc->dctx);
-            for (size_t s = 0; s < STORAGE_BLOCK_CACHE_SLOTS; s++) {
-                free(bc->blocks[s]);
-            }
             free(sw->in_buf[i]);
         }
         free(sw->map_buf);
@@ -1540,94 +1443,7 @@ static me_status storage_execute_prefilter(const b2nd_exec_schedule *schedule,
     if (status == ME_SUCCESS && (report->execution.fp.flags & raise_mask)) {
         return storage_error(error, ME_ERR_EVAL, "Execution raised floating-point status");
     }
-    if (status == ME_SUCCESS && raw_reduce) memcpy(raw_output->data, &accumulator, out_width);
     return status;
-}
-
-me_status b2nd_exec_execute_to_array(const b2nd_exec_schedule *schedule,
-                                     const b2nd_array_t *const *arrays,
-                                     const b2nd_exec_view *views, size_t ninputs,
-                                     b2nd_array_t *output, unsigned raise_mask,
-                                     size_t max_decode_bytes, size_t max_gather_bytes,
-                                     const b2nd_exec_jobs *jobs,
-                                     b2nd_exec_storage_report *report, me_error *error) {
-    return storage_execute_prefilter(schedule, arrays, views, ninputs, output, NULL, raise_mask,
-                                     max_decode_bytes, max_gather_bytes, jobs, report, error);
-}
-
-/* Consolidation candidate, not automatic production dispatch. Admission is
- * metadata-only, so callers can retain the reader without replaying failures.
- * The experiment deliberately exposes unsupported capabilities to build C. */
-bool b2nd_exec_prefilter_admitted(const b2nd_exec_schedule *schedule,
-                                 const b2nd_array_t *const *arrays, size_t ninputs) {
-    b2nd_exec_plan_info info = {0};
-    b2nd_exec_schedule_info si = {0};
-    b2nd_exec_schedule_kernel(schedule, &info, &si, NULL);
-    if (!schedule || !arrays || ninputs != info.ninputs || !ninputs || ninputs > B2ND_EXEC_MAX_INPUTS ||
-        si.ndim != 1 || !si.nitems || info.has_where || info.has_initial || info.has_axes ||
-        !info.partitionable || info.dtype != info.map_dtype || info.itemsize > 8 ||
-        info.dtype == ME_STRING || info.dtype == ME_COMPLEX64 || info.dtype == ME_COMPLEX128) return false;
-    if (info.reduction && (info.dtype != ME_FLOAT64 ||
-        (info.reducer != ME_REDUCTION_MIN && info.reducer != ME_REDUCTION_MAX))) return false;
-    for (size_t i = 0; i < ninputs; i++) {
-        if (arrays[i] && arrays[i]->sc && arrays[i]->ndim == 1 && arrays[i]->shape[0] == si.shape[0]) return true;
-    }
-    return false;
-}
-
-me_status b2nd_exec_execute_prefilter_arrays(const b2nd_exec_schedule *schedule,
-                                     const b2nd_array_t *const *arrays,
-                                     const b2nd_exec_view *views, size_t ninputs,
-                                     me_mut_buffer output, unsigned raise_mask,
-                                     size_t max_decode_bytes, size_t max_gather_bytes,
-                                     const b2nd_exec_jobs *jobs,
-                                     b2nd_exec_storage_report *report, me_error *error) {
-    if (report) *report = (b2nd_exec_storage_report){0};
-    if (!report || !b2nd_exec_prefilter_admitted(schedule, arrays, ninputs)) {
-        return storage_error(error, ME_ERR_UNSUPPORTED, "Unified prefilter capability not implemented");
-    }
-    b2nd_exec_plan_info info = {0};
-    b2nd_exec_schedule_info si = {0};
-    b2nd_exec_schedule_kernel(schedule, &info, &si, NULL);
-    size_t bytes = si.output_items * info.itemsize;
-    if (output.capacity < bytes || output.capacity > UINTPTR_MAX - (uintptr_t)output.data ||
-        !output.data || (uintptr_t)output.data % storage_required_align(info.dtype, info.itemsize)) {
-        return storage_error(error, ME_ERR_INVALID_ARG, "Invalid unified output extent");
-    }
-    const b2nd_array_t *first = NULL;
-    for (size_t i = 0; i < ninputs; i++) {
-        if (arrays[i] && arrays[i]->ndim == 1 && arrays[i]->shape[0] == si.shape[0]) {
-            first = arrays[i];
-            break;
-        }
-    }
-    for (size_t i = 0; views && i < ninputs; i++) {
-        if (!arrays[i] && views[i].capacity &&
-            (uintptr_t)views[i].base < (uintptr_t)output.data + output.capacity &&
-            (uintptr_t)output.data < (uintptr_t)views[i].base + views[i].capacity) {
-            return storage_error(error, ME_ERR_UNSUPPORTED, "Aliased unified output");
-        }
-    }
-    /* Only layout metadata is borrowed. No synthetic compressed array is
-     * allocated, mutated or published; the shared prefilter owns its driver. */
-    b2nd_array_t geometry = *first;
-    blosc2_schunk sc = {0};
-    geometry.sc = &sc;
-    char dtype[8];
-    char kind = info.dtype == ME_BOOL ? 'b' :
-        (info.dtype == ME_FLOAT32 || info.dtype == ME_FLOAT64) ? 'f' :
-        (info.dtype == ME_UINT8 || info.dtype == ME_UINT16 ||
-         info.dtype == ME_UINT32 || info.dtype == ME_UINT64) ? 'u' : 'i';
-    snprintf(dtype, sizeof(dtype), "=%c%zu", kind, info.itemsize);
-    geometry.dtype = dtype;
-    sc.typesize = (int32_t)info.itemsize;
-    sc.nchunks = first->sc->nchunks;
-    if ((size_t)geometry.extchunknitems > (INT32_MAX - BLOSC2_MAX_OVERHEAD) / info.itemsize) {
-        return storage_error(error, ME_ERR_UNSUPPORTED, "Unified chunk too large");
-    }
-    sc.chunksize = (int32_t)((size_t)geometry.extchunknitems * info.itemsize);
-    return storage_execute_prefilter(schedule, arrays, views, ninputs, &geometry, &output, raise_mask,
-                                     max_decode_bytes, max_gather_bytes, jobs, report, error);
 }
 
 typedef struct {
@@ -2410,32 +2226,9 @@ me_status b2nd_exec_execute_partitions(const b2nd_exec_schedule *schedule,
             break;
         }
         if (kinds[i] == KIND_ARRAY && cache_slots[i]) {
-            storage_block_cache *bc = &bcaches[i];
-            bc->array = base_arrays[i].array;
-            bc->itemsize = in_metas[i].itemsize;
-            bc->block_items = base_arrays[i].block_items;
-            bc->block_bytes = base_arrays[i].block_items * in_metas[i].itemsize;
-            bc->nslots = cache_slots[i];
-            memcpy(bc->chunk_grid, base_arrays[i].chunk_grid, sizeof(bc->chunk_grid));
-            memcpy(bc->block_grid, base_arrays[i].block_grid, sizeof(bc->block_grid));
-            blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
-            dp.nthreads = 1;
-            dp.schunk = bc->array->sc;
-            bc->dctx = blosc2_create_dctx(dp);
-            if (!bc->dctx) {
-                status = storage_error(error, ME_ERR_OOM, "Cannot allocate partition decode context");
-                break;
-            }
-            for (size_t s = 0; s < bc->nslots; s++) {
-                bc->cached_chunk[s] = -1;
-                bc->cached_block[s] = -1;
-                bc->blocks[s] = bc->block_bytes ? malloc(bc->block_bytes) : NULL;
-                if (bc->block_bytes && !bc->blocks[s]) {
-                    status = storage_error(error, ME_ERR_OOM, "Cannot allocate partition block slot");
-                    break;
-                }
-                local_rep.decode_bytes += bc->block_bytes;
-            }
+            status = storage_block_cache_init(&bcaches[i], &base_arrays[i], NULL,
+                                              in_metas[i].itemsize, cache_slots[i],
+                                              &local_rep.decode_bytes, error);
         }
     }
 
@@ -2550,12 +2343,7 @@ me_status b2nd_exec_execute_partitions(const b2nd_exec_schedule *schedule,
         status = storage_error(error, ME_ERR_EVAL, "Execution raised floating-point status");
     }
     for (size_t i = 0; i < ninputs; i++) {
-        local_rep.decodes += bcaches[i].decodes;
-        local_rep.decoded_bytes += bcaches[i].decoded_bytes;
-        local_rep.cache_hits += bcaches[i].cache_hits;
-        local_rep.read_spans += bcaches[i].read_spans;
-        if (bcaches[i].dctx) blosc2_free_ctx(bcaches[i].dctx);
-        for (size_t s = 0; s < STORAGE_BLOCK_CACHE_SLOTS; s++) free(bcaches[i].blocks[s]);
+        storage_block_cache_destroy(&bcaches[i], &local_rep);
         free(in_bufs[i]);
     }
     free(out_buf);

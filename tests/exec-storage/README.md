@@ -1,10 +1,10 @@
 # Native storage binding
 
-`b2nd_exec_execute_arrays` binds compressed inputs to the existing typed
+`b2nd_exec_sink_typed_reader` binds compressed inputs to the existing typed
 schedule. It does not prepare child graphs or introduce another map/reducer
 loop. Numeric inputs support frame-backed arrays, mixed resident bindings,
 right-aligned broadcasting, partial-axis reductions and admitted parallel jobs.
-Elementwise compressed sinks use a separate compression-prefilter binding.
+Elementwise compressed sinks use `b2nd_exec_sink_prefilter`.
 Postfilters and plugin codecs are not admitted by native storage. Input filters
 use an explicit capability set: no filter, shuffle, bitshuffle, delta, truncation
 precision, and the bundled BYTEDELTA filter. Truncation-precision input values

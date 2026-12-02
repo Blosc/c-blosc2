@@ -81,28 +81,14 @@ typedef struct {
  * broadcasting and optional mixed resident views when `arrays[i]` is NULL and
  * `views != NULL`). Admits maps, whole-domain/partial-axis reductions (including
  * moments and arg-extrema), and elementwise compressed sinks
- * (`b2nd_exec_execute_to_array`). Arrays/schunk metadata and contents must remain
+ * (`b2nd_exec_sink_prefilter`). Arrays/schunk metadata and contents must remain
  * unchanged for the call. Decode and gather/mapped budgets are independent; all
  * preflight precedes compressed reads or sink writes. Each worker owns single-thread
  * codec contexts and private decode caches without mutating shared `current_nchunk`.
  * Resident-output readers grow up to eight LRU chunk slots per operand/worker,
  * using only decode budget left after task admission. A one-slot budget preserves
  * the original reader footprint. Cache policy never changes logical reduction order. */
-me_status b2nd_exec_execute_arrays(const b2nd_exec_schedule *schedule,
-                                  const b2nd_array_t *const *inputs, size_t ninputs,
-                                  me_mut_buffer output, unsigned raise_mask,
-                                  size_t max_decode_bytes, size_t max_gather_bytes,
-                                  b2nd_exec_storage_report *report, me_error *error);
-me_status b2nd_exec_execute_arrays_ex(const b2nd_exec_schedule *schedule,
-                                     const b2nd_array_t *const *arrays,
-                                     const b2nd_exec_view *views, size_t ninputs,
-                                     me_mut_buffer output, unsigned raise_mask,
-                                     size_t max_decode_bytes, size_t max_gather_bytes,
-                                     const b2nd_exec_jobs *jobs,
-                                      b2nd_exec_storage_report *report, me_error *error);
-bool b2nd_exec_prefilter_admitted(const b2nd_exec_schedule *schedule,
-                                 const b2nd_array_t *const *arrays, size_t ninputs);
-me_status b2nd_exec_execute_prefilter_arrays(const b2nd_exec_schedule *schedule,
+me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
                                       const b2nd_array_t *const *arrays,
                                       const b2nd_exec_view *views, size_t ninputs,
                                       me_mut_buffer output, unsigned raise_mask,
@@ -112,13 +98,13 @@ me_status b2nd_exec_execute_prefilter_arrays(const b2nd_exec_schedule *schedule,
 /* Materialize an elementwise schedule directly into a compressed in-memory
  * b2nd_array_t destination using a block-level Blosc2 compression prefilter.
  * Validates all inputs/outputs/budgets before mutating `output`. */
-me_status b2nd_exec_execute_to_array(const b2nd_exec_schedule *schedule,
-                                     const b2nd_array_t *const *arrays,
-                                     const b2nd_exec_view *views, size_t ninputs,
-                                     b2nd_array_t *output, unsigned raise_mask,
-                                     size_t max_decode_bytes, size_t max_gather_bytes,
-                                     const b2nd_exec_jobs *jobs,
-                                     b2nd_exec_storage_report *report, me_error *error);
+me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
+                                   const b2nd_array_t *const *arrays,
+                                   const b2nd_exec_view *views, size_t ninputs,
+                                   b2nd_array_t *output, unsigned raise_mask,
+                                   size_t max_decode_bytes, size_t max_gather_bytes,
+                                   const b2nd_exec_jobs *jobs,
+                                   b2nd_exec_storage_report *report, me_error *error);
 /* Execute a schedule over synchronous metadata-only source and/or sink span
  * callbacks mixed with resident views. Validates all metadata and bounded
  * workspaces before the first callback; never mutates output budgets past

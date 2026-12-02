@@ -202,14 +202,6 @@ b2nd_exec_status_t b2nd_eval_into(const char *source, const char *const *names,
 
 #include "b2nd-exec-stages.h"
 #include "b2nd-exec-private.h"
-
-/* Benchmark-only transport hook. Not enabled by any shipping build option;
- * keeping this behind a compiler define avoids a production dispatch change. */
-#ifdef B2ND_BENCH_PREFILTER_MIN
-#define B2ND_PREFILTER_MIN_EMBEDDED
-#include "../bench/exec-prefilter-min/main.c"
-#undef B2ND_PREFILTER_MIN_EMBEDDED
-#endif
 #include "context.h"
 #include "frame.h"
 #include "blosc-checked.h"
@@ -2254,7 +2246,7 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
     }
     b2nd_exec_storage_report srep = {0};
     if (out_op.kind == B2ND_OUTPUT_ARRAY) {
-      mst = b2nd_exec_execute_to_array(
+      mst = b2nd_exec_sink_prefilter(
           schedule->single, arrays, has_view ? views : NULL, ninputs, out_op.as.array,
           ropts.raise_mask, ropts.max_decode_bytes, ropts.max_gather_bytes,
           jobs_ptr, &srep, &me_err);
@@ -2265,60 +2257,10 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
         return api_set_error(error, B2ND_EXEC_ERR_UNSUPPORTED, 0, 0, UINT32_MAX, SIZE_MAX,
                              "Storage array execution requires a contiguous output view");
       }
-#ifdef B2ND_BENCH_PREFILTER_MIN
-      const char *bench_prefilter = getenv("BLOSC2_BENCH_PREFILTER_MIN");
-      if (bench_prefilter && strcmp(bench_prefilter, "1") == 0) {
-        prefilter_min_report proto = {0};
-        if ((ninputs != 1 && ninputs != 2) || has_view) {
-          mst = ME_ERR_UNSUPPORTED;
-        } else {
-          mst = ninputs == 1 ?
-              run_prefilter(schedule->single, arrays[0], ropts.workers,
-                            ropts.raise_mask, SIZE_MAX, out_buf.data, &proto) :
-              run_prefilter_pair(schedule->single, arrays[0], arrays[1], ropts.workers,
-                                 ropts.raise_mask, SIZE_MAX, out_buf.data, &proto);
-        }
-        srep.execution.tiles = proto.evaluations;
-        srep.execution.map_calls = proto.map_calls;
-        srep.execution.direct_tiles = proto.map_calls ? 0 : proto.evaluations;
-        srep.execution.jit_calls = proto.jit_calls;
-        srep.execution.interpreter_calls = proto.interpreter_calls;
-        srep.execution.tasks = proto.tasks;
-        srep.execution.fp = (me_fp_status){proto.flags, proto.supported};
-        srep.execution.worker_bytes = proto.decode_bytes;
-        srep.execution.staging_bytes = proto.driver_bytes;
-        srep.decode_bytes = proto.decode_bytes;
-        srep.storage_metadata_bytes = proto.metadata_bytes;
-        srep.decodes = proto.block_decodes;
-        srep.decoded_bytes = proto.decoded_bytes;
-        srep.cache_hits = proto.cache_hits;
-        srep.execution.gather_bytes = proto.gather_bytes;
-        srep.execution.gathered_bytes = proto.gathered_bytes;
-        srep.read_spans = proto.block_decodes;
-        if (mst != ME_SUCCESS) {
-          me_err.status = mst;
-          snprintf(me_err.message, sizeof(me_err.message), "Experimental typed-prefilter execution failed");
-        }
-      } else
-#endif
-      {
-#ifdef B2ND_BENCH_PREFILTER_MIN
-        const char *unified = getenv("BLOSC2_BENCH_UNIFIED_PREFILTER");
-        if (unified && strcmp(unified, "1") == 0 &&
-            b2nd_exec_prefilter_admitted(schedule->single, arrays, ninputs)) {
-          mst = b2nd_exec_execute_prefilter_arrays(
-              schedule->single, arrays, has_view ? views : NULL, ninputs, out_buf,
-              ropts.raise_mask, ropts.max_decode_bytes, ropts.max_gather_bytes,
-              jobs_ptr, &srep, &me_err);
-        } else
-#endif
-        {
-        mst = b2nd_exec_execute_arrays_ex(
+      mst = b2nd_exec_sink_typed_reader(
           schedule->single, arrays, has_view ? views : NULL, ninputs, out_buf,
           ropts.raise_mask, ropts.max_decode_bytes, ropts.max_gather_bytes,
           jobs_ptr, &srep, &me_err);
-        }
-      }
     } else {
       return api_set_error(error, B2ND_EXEC_ERR_UNSUPPORTED, 0, 0, UINT32_MAX, SIZE_MAX,
                            "Unsupported output mode for compressed array inputs");
@@ -2369,7 +2311,7 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
   } else if (out_op.kind == B2ND_OUTPUT_ARRAY) {
     if (ninputs > 0) {
       b2nd_exec_storage_report srep = {0};
-      mst = b2nd_exec_execute_to_array(
+      mst = b2nd_exec_sink_prefilter(
           schedule->single, arrays, views, ninputs, out_op.as.array,
           ropts.raise_mask, ropts.max_decode_bytes, ropts.max_gather_bytes,
           jobs_ptr, &srep, &me_err);
