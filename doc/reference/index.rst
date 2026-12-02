@@ -24,3 +24,4 @@ metainfo to your datasets (metalayers).
    schunk
    metalayers
    b2nd
+   stores

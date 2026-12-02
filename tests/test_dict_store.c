@@ -1,0 +1,2010 @@
+/*
+  Copyright (c) 2026  Blosc Development Team <blosc@blosc.org>
+  https://blosc.org
+  License: BSD 3-Clause (see LICENSE.txt)
+*/
+
+#include "context.h"
+#include "test_common.h"
+#include <blosc2.h>
+#include <stores.h>
+#include "dict-store/dict-store-private.h"
+
+#include <errno.h>
+#include <sys/stat.h>
+#if !defined(_WIN32)
+#include <dirent.h>
+#endif
+
+int tests_run = 0;
+
+#define SCHUNKS_SIZE 40
+
+#define RUN_TEST(func) \
+    do { \
+        mu_run_test(func); \
+        s_teardown(); \
+        printf("FINISHED TEST: '" #func "'\n"); \
+    } while(0);
+
+static blosc2_dict_store *ds = NULL;
+
+static blosc2_cparams cparams;
+static blosc2_dparams dparams;
+static blosc2_io io;
+static blosc2_storage b2_storage = {0};
+
+static blosc2_schunk* b2_schunks[SCHUNKS_SIZE];
+
+/* By default, files created by a test are removed in the teardown. Tests that
+   need to preserve an archive for the next test set this flag to true. */
+static bool keep_file = false;
+
+static const char* paths[SCHUNKS_SIZE] = {
+    "archive/one/data0",
+    "archive/raw/data1",
+    "archive/raw/data2",
+    "archive/processed/chunk0",
+    "archive/processed/chunk1",
+    "archive/processed/chunk2",
+    "archive/public/arr0",
+    "archive/public/arr1",
+    "archive/public/arr3",
+    "archive/extra",
+    "archive_new/one/data0",
+    "archive_new/raw/data1",
+    "archive_new/raw/data2",
+    "archive_new/processed/chunk0",
+    "archive_new/processed/chunk1",
+    "archive_new/processed/chunk2",
+    "archive_new/public/arr0",
+    "archive_new/public/arr1",
+    "archive_new/public/arr3",
+    "archive_new/extra",
+    "archive_third/one/data0",
+    "archive_third/raw/data1",
+    "archive_third/raw/data2",
+    "archive_third/processed/chunk0",
+    "archive_third/processed/chunk1",
+    "archive_third/processed/chunk2",
+    "archive_third/public/arr0",
+    "archive_third/public/arr1",
+    "archive_third/public/arr3",
+    "archive_third/extra",
+    "archive_fourth/one/data0",
+    "archive_fourth/raw/data1",
+    "archive_fourth/raw/data2",
+    "archive_fourth/processed/chunk0",
+    "archive_fourth/processed/chunk1",
+    "archive_fourth/processed/chunk2",
+    "archive_fourth/public/arr0",
+    "archive_fourth/public/arr1",
+    "archive_fourth/public/arr3",
+    "archive_fourth/extra",
+};
+
+static const uint8_t* archive_path = (const uint8_t*)"archive.b2z";
+static const uint8_t* wrong_archive_path = (const uint8_t*)"archive.zip";
+
+static const uint8_t* dir_path = (const uint8_t*)"dir.b2d";
+static const uint8_t* wrong_dir_path = (const uint8_t*)"dir";
+static const int64_t threshold = 64;
+
+static uint8_t buffer[SCHUNKS_SIZE][SCHUNKS_SIZE * SCHUNKS_SIZE];
+
+/* == Static functions == */
+
+static bool s_exists_inode(const uint8_t* path) {
+    struct stat buf;
+    if (stat((const char*)path, &buf) == 0) {
+        return true;
+    }
+    return false;
+}
+
+static int remove_dir_recursive(const uint8_t* path) {
+#ifdef _WIN32
+    const char* format = "rmdir /s /q \"%s\"";
+#else
+    const char* format = "rm -rf -- \"%s\"";
+#endif
+
+    size_t size = strlen((const char*)path) + 32;
+    char* command = malloc(size);
+
+    if (command == NULL) {
+        return -1;
+    }
+
+    int len = snprintf(command, size, format, (const char*)path);
+
+    if (len < 0 || (size_t)len >= size) {
+        free(command);
+        return -1;
+    }
+
+    int rc = system(command);
+    free(command);
+
+    return rc == 0 ? 0 : -1;
+}
+
+static void s_setup_schunks(void) {
+
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        for (size_t j = 0; j < SCHUNKS_SIZE * SCHUNKS_SIZE; j+=1) {
+            buffer[i][j] = j;
+        }
+    }
+
+    cparams = blosc2_get_blosc2_cparams_defaults();
+    dparams = blosc2_get_blosc2_dparams_defaults();
+    io = blosc2_get_blosc2_io_defaults();
+
+    b2_storage.contiguous = true;
+    b2_storage.cparams = &cparams;
+    b2_storage.dparams = &dparams;
+    b2_storage.io = &io;
+
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        blosc2_schunk* pschunk = blosc2_schunk_new(&b2_storage);
+        blosc2_schunk_append_buffer(pschunk, buffer[i], SCHUNKS_SIZE * SCHUNKS_SIZE);
+        b2_schunks[i] = pschunk;
+    }
+}
+
+static void s_teardown(void) {
+    if (ds != NULL) {
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+    }
+    if (!keep_file) {
+        remove((const char*)archive_path);
+    }
+    keep_file = false;
+}
+
+/* Insert every global paths[i] -> b2_schunks[i] pair. Returns 0 or first error. */
+static int s_set_all_schunks(blosc2_dict_store* store) {
+    blosc2_store_value value = {0};
+    value.tag = BLOSC2_STORE_VALUE_SCHUNK;
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        value.schunk = b2_schunks[i];
+        int rc = blosc2_dict_store_set(store, (const uint8_t*)paths[i], &value);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    return 0;
+}
+
+/* Get every global path[i] (checking non-NULL); free_each releases each one. */
+static int s_get_all_schunks(blosc2_dict_store* store, bool free_each) {
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        blosc2_store_value item = {0};
+        int rc = blosc2_dict_store_get(store, (const uint8_t*)paths[i], &item);
+        if (rc != 0 || item.schunk == NULL) {
+            return rc != 0 ? rc : BLOSC2_ERROR_FAILURE;
+        }
+        if (free_each) {
+            blosc2_store_value_free(&item);
+        }
+    }
+    return 0;
+}
+
+/* Iterate, checking every key is non-NULL and present; writes the count. */
+static int s_count_iterated(blosc2_dict_store* store, size_t* count) {
+    blosc2_dict_store_iter* iter = blosc2_dict_store_iter_new(store);
+    if (iter == NULL) {
+        return BLOSC2_ERROR_FAILURE;
+    }
+    size_t n = 0;
+    while (blosc2_dict_store_iter_next(iter)) {
+        const uint8_t* key = blosc2_dict_store_iter_get_key(iter);
+        if (key == NULL || !blosc2_dict_store_contains_key(store, key)) {
+            blosc2_dict_store_iter_free(iter);
+            return BLOSC2_ERROR_FAILURE;
+        }
+        n += 1;
+    }
+    blosc2_dict_store_iter_free(iter);
+    *count = n;
+    return 0;
+}
+
+/* Iterate, getting and releasing every container. Returns 0 or first error. */
+static int s_get_all_containers_from_iter(blosc2_dict_store* store) {
+    blosc2_dict_store_iter* iter = blosc2_dict_store_iter_new(store);
+    if (iter == NULL) {
+        return BLOSC2_ERROR_FAILURE;
+    }
+    int rc = 0;
+    while (blosc2_dict_store_iter_next(iter)) {
+        blosc2_store_value item = {0};
+        rc = blosc2_dict_store_iter_get_container(iter, &item);
+        if (rc != 0) {
+            break;
+        }
+        if (item.schunk == NULL) {
+            rc = BLOSC2_ERROR_FAILURE;
+            break;
+        }
+        blosc2_store_value_free(&item);
+    }
+    blosc2_dict_store_iter_free(iter);
+    return rc;
+}
+
+static int s_generate_b2z(const uint8_t* destination_urlpath) {
+    int error_code = BLOSC2_ERROR_SUCCESS;
+    blosc2_dict_store *store = NULL;
+
+    remove_dir_recursive(dir_path);
+
+    error_code = blosc2_dict_store_new(&store, dir_path, NULL, -1);
+    if (error_code != 0) {
+        return error_code;
+    }
+
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        error_code = blosc2_dict_store_set(store, (const uint8_t*)paths[i], &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[i]});
+        if (error_code != 0) {
+            blosc2_dict_store_free(store);
+            remove_dir_recursive(dir_path);
+            return error_code;
+        }
+    }
+
+    error_code = blosc2_dict_store_to_b2z(store, destination_urlpath);
+    blosc2_dict_store_free(store);
+    remove_dir_recursive(dir_path);
+    return error_code;
+}
+
+static int s_generate_b2d(const uint8_t* urlpath) {
+    int error_code = BLOSC2_ERROR_SUCCESS;
+    blosc2_dict_store *store = NULL;
+
+    remove_dir_recursive(urlpath);
+
+    error_code = blosc2_dict_store_new(&store, urlpath, NULL, -1);
+    if (error_code != 0) {
+        return error_code;
+    }
+
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        error_code = blosc2_dict_store_set(store, (const uint8_t*)paths[i], &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[i]});
+        if (error_code != 0) {
+            blosc2_dict_store_free(store);
+            remove_dir_recursive(urlpath);
+            return error_code;
+        }
+    }
+
+    error_code = blosc2_dict_store_close(store);
+    blosc2_dict_store_free(store);
+    return error_code;
+}
+
+/* == END Static functions == */
+
+static char* test_dict_store_new_memory(void) {
+    mu_assert("ERROR: Returned success when error was expected",
+        blosc2_dict_store_new(NULL, NULL, NULL, -1) != 0);
+
+    mu_assert("ERROR: Returned failure when success was expected",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new",
+        ds != NULL);
+    mu_assert("ERROR: A new in-memory dict_store must be empty",
+        blosc2_dict_store_get_length(ds) == 0);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_set_memory(void) {
+    mu_assert("ERROR: Expected a NULL pointer error when ds is NULL",
+        blosc2_dict_store_set(ds, (const uint8_t*)paths[0], NULL) == BLOSC2_ERROR_NULL_POINTER);
+
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new",
+        ds != NULL);
+
+    mu_assert("ERROR: Expected an error when the container is NULL",
+        blosc2_dict_store_set(ds, (const uint8_t*)"/some/path", NULL) != 0);
+
+    mu_assert("ERROR: Could not set a schunk in the dict_store",
+        s_set_all_schunks(ds) == 0);
+
+    mu_assert("ERROR: Unexpected dict_store length after setting all the schunks",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    size_t iters = 0;
+    mu_assert("ERROR: Could not iterate the dict_store",
+        s_count_iterated(ds, &iters) == 0);
+    mu_assert("ERROR: The iterator did not yield all the inserted keys",
+        iters == SCHUNKS_SIZE);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_get_memory(void) {
+    mu_assert("ERROR: Expected an error when the output container is NULL",
+        blosc2_dict_store_get(ds, (const uint8_t*)paths[0], NULL) != 0);
+
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new",
+        ds != NULL);
+
+    mu_assert("ERROR: Could not set a schunk in the dict_store",
+        s_set_all_schunks(ds) == 0);
+
+    mu_assert("ERROR: Unexpected dict_store length after setting all the schunks",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    /* For the sparse in-memory storage the returned pointer is borrowed, so it
+       must be the very same schunk that was inserted. */
+    blosc2_store_value item = {0};
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        const uint8_t* key_to_get = (const uint8_t*)paths[i];
+        mu_assert("ERROR: Could not get a schunk from the dict_store",
+            blosc2_dict_store_get(ds, key_to_get, &item) == 0);
+        mu_assert("ERROR: The returned container is not the expected schunk",
+            item.schunk == b2_schunks[i]);
+    }
+
+    mu_assert("ERROR: The dict_store length changed after get operations",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_remove_memory(void) {
+    mu_assert("ERROR: Expected an error when ds is NULL",
+        blosc2_dict_store_remove(ds, (const uint8_t*)paths[0]) != 0);
+
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new",
+        ds != NULL);
+
+    mu_assert("ERROR: Could not set a schunk in the dict_store",
+        s_set_all_schunks(ds) == 0);
+
+    mu_assert("ERROR: Unexpected dict_store length after setting all the schunks",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        const uint8_t* key_to_remove = (const uint8_t*)paths[i];
+        blosc2_dict_store_remove(ds, key_to_remove);
+        size_t length = blosc2_dict_store_get_length(ds);
+        size_t expected_length = SCHUNKS_SIZE - i - 1;
+        mu_assert("ERROR: Unexpected dict_store length after removing a key",
+            length == expected_length);
+    }
+
+    mu_assert("ERROR: The dict_store must be empty after removing all the keys",
+        blosc2_dict_store_get_length(ds) == 0);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_to_b2z_memory(void) {
+    remove((const char*)archive_path);
+
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new",
+        ds != NULL);
+
+    mu_assert("ERROR: Could not set a schunk in the dict_store",
+        s_set_all_schunks(ds) == 0);
+    mu_assert("ERROR: Could not get a schunk from the dict_store",
+        s_get_all_schunks(ds, false) == 0);
+    mu_assert("ERROR: Unexpected dict_store length after setting all the schunks",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    mu_assert("ERROR: Expected a NULL pointer error when the destination is NULL",
+        blosc2_dict_store_to_b2z(ds, NULL) == BLOSC2_ERROR_NULL_POINTER);
+    mu_assert("ERROR: Expected an invalid parameter error with a non-b2z destination",
+        blosc2_dict_store_to_b2z(ds, wrong_archive_path) == BLOSC2_ERROR_INVALID_PARAM);
+    mu_assert("ERROR: Could not dump the in-memory dict_store to b2z",
+        blosc2_dict_store_to_b2z(ds, archive_path) == 0);
+    mu_assert("ERROR: The b2z archive was not created", s_exists_inode(archive_path));
+
+    /* The dumped archive must be a valid, reopenable b2z store. */
+    blosc2_dict_store* reopened = NULL;
+    mu_assert("ERROR: Could not reopen the dumped b2z archive",
+        blosc2_dict_store_open(&reopened, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: The dumped b2z archive has a wrong length",
+        blosc2_dict_store_get_length(reopened) == SCHUNKS_SIZE);
+    mu_assert("ERROR: Could not close the reopened b2z archive",
+        blosc2_dict_store_close(reopened) == 0);
+    blosc2_dict_store_free(reopened);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_new_b2z(void) {
+    remove((const char*)archive_path);
+
+    mu_assert("ERROR: Could not create a b2z dict_store",
+        blosc2_dict_store_new(&ds, archive_path, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new",
+        ds != NULL);
+    /* A b2z store is only materialised on disk when it is closed. */
+    mu_assert("ERROR: The b2z archive must not exist before closing",
+        !s_exists_inode(archive_path));
+
+    mu_assert("ERROR: Could not close the b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    mu_assert("ERROR: The b2z archive was not created on close",
+        s_exists_inode(archive_path));
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_set_b2z(void) {
+    remove((const char*)archive_path);
+
+    mu_assert("ERROR: Could not create a b2z dict_store",
+        blosc2_dict_store_new(&ds, archive_path, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new",
+        ds != NULL);
+
+    mu_assert("ERROR: Could not set a schunk in the b2z dict_store",
+        s_set_all_schunks(ds) == 0);
+    mu_assert("ERROR: Unexpected dict_store length after setting all the schunks",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+    /* Nothing is written to disk until the store is closed. */
+    mu_assert("ERROR: The b2z archive must not exist before closing",
+        !s_exists_inode(archive_path));
+
+    mu_assert("ERROR: Could not close the b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    mu_assert("ERROR: The b2z archive was not created on close",
+        s_exists_inode(archive_path));
+
+    /* Keep the archive for test_dict_store_open_b2z */
+    keep_file = true;
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_open_b2z(void) {
+    if (!s_exists_inode(archive_path)) {
+        mu_assert("ERROR: Could not generate the b2z archive",
+            s_generate_b2z(archive_path) == 0);
+    }
+
+    /* RDONLY */
+    mu_assert("ERROR: Could not open the b2z archive in RDONLY mode",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: Unexpected dict_store length after opening the archive",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    mu_assert("ERROR: Could not get the schunks from the b2z dict_store",
+        s_get_all_schunks(ds, true) == 0);
+
+    mu_assert("ERROR: set() must fail when the dict_store was opened in RDONLY mode",
+        blosc2_dict_store_set(ds, wrong_archive_path, &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) != 0);
+    mu_assert("ERROR: close() must succeed in RDONLY mode",
+        blosc2_dict_store_close(ds) == 0);
+
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    /* WRONLY */
+    mu_assert("ERROR: open() must fail when the archive already exists in WRONLY mode",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_WRONLY) != 0);
+    mu_assert("ERROR: ds must remain NULL after a failed open", ds == NULL);
+
+    remove((const char*)archive_path);
+
+    mu_assert("ERROR: Could not open a new archive in WRONLY mode",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_WRONLY) == 0);
+    mu_assert("ERROR: ds is NULL after a successful open", ds != NULL);
+    mu_assert("ERROR: A newly opened WRONLY dict_store must be empty",
+        blosc2_dict_store_get_length(ds) == 0);
+
+    /* The length must grow monotonically with each new key. */
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        mu_assert("ERROR: Could not set a schunk in a WRONLY dict_store",
+            blosc2_dict_store_set(ds, (const uint8_t*)paths[i], &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[i]}) == 0);
+        mu_assert("ERROR: Unexpected dict_store length after setting a schunk",
+            blosc2_dict_store_get_length(ds) == i+1);
+    }
+
+    blosc2_store_value item = {0};
+    mu_assert("ERROR: get() must fail when the dict_store was opened in WRONLY mode",
+        blosc2_dict_store_get(ds, (const uint8_t*)paths[0], &item) != 0);
+    mu_assert("ERROR: The returned container must be NULL in WRONLY mode", item.schunk == NULL);
+
+    mu_assert("ERROR: Could not close the WRONLY dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    mu_assert("ERROR: The b2z archive was not created", s_exists_inode(archive_path));
+
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    /* RDWR */
+    mu_assert("ERROR: open() must fail with a non-existing archive in RDWR mode",
+        blosc2_dict_store_open(&ds, wrong_archive_path, BLOSC2_STORE_OPEN_MODE_RDWR) != 0);
+
+    mu_assert("ERROR: Could not open the b2z archive in RDWR mode",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+    mu_assert("ERROR: ds is NULL after a successful open", ds != NULL);
+    mu_assert("ERROR: Unexpected dict_store length after opening the archive",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    mu_assert("ERROR: Could not iterate the b2z dict_store",
+        s_get_all_containers_from_iter(ds) == 0);
+
+    for (size_t i = SCHUNKS_SIZE; i > 0; i-=1) {
+        mu_assert("ERROR: Could not overwrite a schunk in a RDWR dict_store",
+            blosc2_dict_store_set(ds, (const uint8_t*)paths[SCHUNKS_SIZE - i], &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[i - 1]}) == 0);
+    }
+    mu_assert("ERROR: The dict_store length changed after overwriting entries",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    mu_assert("ERROR: Could not close the RDWR dict_store",
+        blosc2_dict_store_close(ds) == 0);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_new_b2d(void) {
+    remove_dir_recursive(dir_path);
+
+    mu_assert("ERROR: new() must fail when the path has no b2d extension",
+        blosc2_dict_store_new(&ds, wrong_dir_path, NULL, -1) != 0);
+
+    mu_assert("ERROR: Could not create a b2d dict_store",
+        blosc2_dict_store_new(&ds, dir_path, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new", ds != NULL);
+    /* A b2d store creates its backing directory right away. */
+    mu_assert("ERROR: The b2d directory was not created", s_exists_inode(dir_path));
+
+    mu_assert("ERROR: Could not set a schunk in the b2d dict_store",
+        s_set_all_schunks(ds) == 0);
+    mu_assert("ERROR: Unexpected dict_store length after setting all the schunks",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    mu_assert("ERROR: Could not get the schunks from the b2d dict_store",
+        s_get_all_schunks(ds, true) == 0);
+
+    mu_assert("ERROR: Could not close the b2d dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    mu_assert("ERROR: The b2d directory disappeared after closing", s_exists_inode(dir_path));
+    remove_dir_recursive(dir_path);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_open_b2d(void) {
+    mu_assert("ERROR: Could not generate the b2d archive",
+        s_generate_b2d(dir_path) == 0);
+    mu_assert("ERROR: The b2d directory was not created", s_exists_inode(dir_path));
+
+    mu_assert("ERROR: Could not open the b2d archive in RDONLY mode",
+        blosc2_dict_store_open(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: ds is NULL after a successful open", ds != NULL);
+
+    mu_assert("ERROR: Unexpected dict_store length after opening the archive",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+    mu_assert("ERROR: set() must fail when the dict_store was opened in RDONLY mode",
+        blosc2_dict_store_set(ds, (const uint8_t*)paths[0], &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) != 0);
+
+    mu_assert("ERROR: Could not iterate the b2d dict_store",
+        s_get_all_containers_from_iter(ds) == 0);
+
+    mu_assert("ERROR: Could not close the b2d dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: open() must fail when the directory already exists in WRONLY mode",
+        blosc2_dict_store_open(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_WRONLY) != 0);
+    mu_assert("ERROR: ds must remain NULL after a failed open", ds == NULL);
+
+    mu_assert("ERROR: Could not open the b2d archive in RDWR mode",
+        blosc2_dict_store_open(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+    mu_assert("ERROR: ds is NULL after a successful open", ds != NULL);
+    mu_assert("ERROR: Unexpected dict_store length after opening the archive",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    mu_assert("ERROR: Could not close the b2d dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    remove_dir_recursive(dir_path);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_to_b2z(void) {
+    /* In-memory storage -> b2z */
+    remove((const char*)archive_path);
+
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new", ds != NULL);
+
+    mu_assert("ERROR: Could not set a schunk in the dict_store",
+        s_set_all_schunks(ds) == 0);
+    mu_assert("ERROR: Unexpected dict_store length after setting all the schunks",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    mu_assert("ERROR: Expected an invalid parameter error with a non-b2z destination",
+        blosc2_dict_store_to_b2z(ds, wrong_archive_path) != 0);
+    mu_assert("ERROR: Could not dump the in-memory dict_store to b2z",
+        blosc2_dict_store_to_b2z(ds, archive_path) == 0);
+    mu_assert("ERROR: The b2z archive was not created", s_exists_inode(archive_path));
+
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+    remove((const char*)archive_path);
+
+    /* b2z storage -> b2z */
+    mu_assert("ERROR: Could not create a b2z dict_store",
+        blosc2_dict_store_new(&ds, archive_path, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new", ds != NULL);
+
+    mu_assert("ERROR: Could not set a schunk in the b2z dict_store",
+        s_set_all_schunks(ds) == 0);
+    mu_assert("ERROR: Unexpected dict_store length after setting all the schunks",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    mu_assert("ERROR: to_b2z() must fail when the source is already a b2z store",
+        blosc2_dict_store_to_b2z(ds, archive_path) != 0);
+    mu_assert("ERROR: to_b2z() must fail with a non-b2z destination",
+        blosc2_dict_store_to_b2z(ds, dir_path) != 0);
+
+    mu_assert("ERROR: Could not close the b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+    remove((const char*)archive_path);
+
+    /* b2d storage -> b2z */
+    remove_dir_recursive(dir_path);
+
+    mu_assert("ERROR: Could not create a b2d dict_store",
+        blosc2_dict_store_new(&ds, dir_path, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new", ds != NULL);
+
+    mu_assert("ERROR: Could not set a schunk in the b2d dict_store",
+        s_set_all_schunks(ds) == 0);
+    mu_assert("ERROR: Unexpected dict_store length after setting all the schunks",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    mu_assert("ERROR: to_b2z() must fail when the source is already a b2d store",
+        blosc2_dict_store_to_b2z(ds, dir_path) != 0);
+    mu_assert("ERROR: Could not dump the b2d dict_store to b2z",
+        blosc2_dict_store_to_b2z(ds, archive_path) == 0);
+    mu_assert("ERROR: The b2z archive was not created from the b2d store",
+        s_exists_inode(archive_path));
+
+    mu_assert("ERROR: Could not close the b2d dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    remove_dir_recursive(dir_path);
+    remove((const char*)archive_path);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_to_b2d(void) {
+    /* In-memory storage -> b2d */
+    remove_dir_recursive(dir_path);
+
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new", ds != NULL);
+
+    mu_assert("ERROR: Could not set a schunk in the dict_store",
+        s_set_all_schunks(ds) == 0);
+    mu_assert("ERROR: Unexpected dict_store length after setting all the schunks",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    mu_assert("ERROR: to_b2d() must fail with a non-b2d destination",
+        blosc2_dict_store_to_b2d(ds, wrong_archive_path) != 0);
+    mu_assert("ERROR: to_b2d() must fail with a b2z destination",
+        blosc2_dict_store_to_b2d(ds, archive_path) != 0);
+    mu_assert("ERROR: Could not dump the in-memory dict_store to b2d",
+        blosc2_dict_store_to_b2d(ds, dir_path) == 0);
+    mu_assert("ERROR: The b2d archive was not created", s_exists_inode(dir_path));
+
+    mu_assert("ERROR: Could not close the in-memory dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+    remove_dir_recursive(dir_path);
+
+    /* b2z storage -> b2d */
+    remove((const char*)archive_path);
+
+    mu_assert("ERROR: Could not create a b2z dict_store",
+        blosc2_dict_store_new(&ds, archive_path, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new", ds != NULL);
+
+    mu_assert("ERROR: Could not set a schunk in the b2z dict_store",
+        s_set_all_schunks(ds) == 0);
+    mu_assert("ERROR: Unexpected dict_store length after setting all the schunks",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    mu_assert("ERROR: to_b2d() must fail with a non-b2d destination",
+        blosc2_dict_store_to_b2d(ds, wrong_archive_path) != 0);
+    mu_assert("ERROR: to_b2d() must fail with a b2z destination",
+        blosc2_dict_store_to_b2d(ds, archive_path) != 0);
+    mu_assert("ERROR: Could not dump the b2z dict_store to b2d",
+        blosc2_dict_store_to_b2d(ds, dir_path) == 0);
+    mu_assert("ERROR: The b2d directory was not created from the b2z store",
+        s_exists_inode(dir_path));
+
+    mu_assert("ERROR: Could not close the b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    remove((const char*)archive_path);
+    remove_dir_recursive(dir_path);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_embed_basic(void) {
+
+    int rc = blosc2_dict_store_new(&ds, NULL, NULL, threshold);
+    mu_assert("ERROR: The DictStore should have been created", rc == 0);
+    mu_assert("ERROR: The DictStore's inner EmbedStore should have been created", ds->estore != NULL);
+    mu_assert("ERROR: THe DictStore's threshold should be equal to the specified threshold", ds->threshold == threshold);
+    mu_assert("ERROR: A newly created DictStore should have 0 length", blosc2_dict_store_get_length(ds) == 0);
+
+    const char* urlbase = "urlbase.com";
+    const char* path = "@some/path";
+
+    blosc2_store_value remote_value = {0};
+    remote_value.tag = BLOSC2_STORE_VALUE_REMOTE;
+    remote_value.remote.urlbase = (uint8_t*)urlbase;
+    remote_value.remote.path = (uint8_t*)path;
+
+    rc = blosc2_dict_store_set(ds, (const uint8_t*)"/key", &remote_value);
+    mu_assert("ERROR: The item should have been inserted", rc == 0);
+    mu_assert("ERROR: The DictStore's length should be 1", blosc2_dict_store_get_length(ds) == 1);
+
+    /* Every insertion is checked one by one: the length must grow with each key. */
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+= 1) {
+        rc = blosc2_dict_store_set(ds, (const uint8_t*)paths[i], &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[i]});
+        mu_assert("ERROR: Could not insert SChunk into DictStore", rc == 0);
+        mu_assert("ERROR: DictStore is returning a wrong length number", blosc2_dict_store_get_length(ds) == i + 2);
+    }
+
+    blosc2_store_value item = {0};
+    rc = blosc2_dict_store_get(ds, (const uint8_t*)"/key", &item);
+    mu_assert("ERROR: Could not get item from EmbedStore", rc == 0);
+    mu_assert("ERROR: Wrong item tag", item.tag == BLOSC2_STORE_VALUE_REMOTE);
+    mu_assert("ERROR: urlbase is wrong", strcmp(urlbase, (const char*)item.remote.urlbase) == 0);
+    mu_assert("ERROR: path is wrong", strcmp(path, (const char*)item.remote.path) == 0);
+    blosc2_store_value_free(&item);
+
+    /* The iterator mixes the inner EmbedStore entries with the DictStore ones. */
+    blosc2_dict_store_iter* iter = blosc2_dict_store_iter_new(ds);
+    size_t iters = 0;
+    while (blosc2_dict_store_iter_next(iter)) {
+        const uint8_t* key = blosc2_dict_store_iter_get_key(iter);
+        mu_assert("ERROR: Could not get key from iterator", key != NULL);
+        item = (blosc2_store_value){0};
+        rc = blosc2_dict_store_iter_get_container(iter, &item);
+        mu_assert("ERROR: Could not get container from iterator", rc == 0);
+        blosc2_store_value_free(&item);
+        iters += 1;
+    }
+    blosc2_dict_store_iter_free(iter);
+    mu_assert("ERROR: The blosc2_dict_store_iter did not iterate blosc2_dict_store_get_length times", blosc2_dict_store_get_length(ds) == iters);
+
+    rc = blosc2_dict_store_remove(ds, (const uint8_t*)"/key");
+    mu_assert("ERROR: There was an unexpected error while trying to remove key", rc == 0);
+    mu_assert("ERROR: The expected length was not matched", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    // Again, to show that the remove does nothing when the key was not found
+    rc = blosc2_dict_store_remove(ds, (const uint8_t*)"/key");
+    mu_assert("ERROR: There was an unexpected error while trying to remove key", rc == 0);
+    mu_assert("ERROR: The expected length was not matched", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        const uint8_t* some_path = (const uint8_t*)paths[i];
+        rc = blosc2_dict_store_remove(ds, some_path);
+        mu_assert("ERROR: Could not remove item from DictStore", rc == 0);
+    }
+
+    mu_assert("ERROR: DictStore should be empty", blosc2_dict_store_get_length(ds) == 0);
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_embed_b2z(void) {
+
+    int rc = blosc2_dict_store_new(&ds, archive_path, NULL, threshold);
+    mu_assert("ERROR: Could not create DictStore", rc == 0);
+    mu_assert("ERROR: DictStore is NULL when it shouldn't", ds != NULL);
+    mu_assert("ERROR: An EmbedStore should have been created", ds->estore != NULL);
+    mu_assert("ERROR: Threshold has a wrong value", threshold == ds->threshold);
+
+    const uint8_t* urlbase = (const uint8_t*)"urlbase";
+    const uint8_t* path = (const uint8_t*)"path";
+
+    blosc2_store_value remote_value = {0};
+    remote_value.tag = BLOSC2_STORE_VALUE_REMOTE;
+    remote_value.remote.urlbase = (uint8_t*)urlbase;
+    remote_value.remote.path = (uint8_t*)path;
+
+    rc = blosc2_dict_store_set(ds, (const uint8_t*)"/key", &remote_value);
+    mu_assert("ERROR: Could not insert remote value in DictStore", rc == 0);
+
+    mu_assert("ERROR: Could not set SChunk in DictStore", s_set_all_schunks(ds) == 0);
+
+    mu_assert("ERROR: DictStore's length is wrong", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE + 1);
+
+    rc = blosc2_dict_store_close(ds);
+    mu_assert("ERROR: The DictStore B2Z failed upon closing", rc == 0);
+    mu_assert("ERROR: The file was not created", s_exists_inode(archive_path));
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    rc = blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY);
+    mu_assert("ERROR: Could not open DictStore", rc == 0);
+    mu_assert("ERROR: Length is wrong", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE + 1);
+
+    blosc2_store_value item = {0};
+    rc = blosc2_dict_store_get(ds, (const uint8_t*)"/key", &item);
+    mu_assert("ERROR: Could not get EmbedStore's item", rc == 0);
+    mu_assert("ERROR: Wrong tag, it should be BLOSC2_STORE_VALUE_REMOTE", item.tag == BLOSC2_STORE_VALUE_REMOTE);
+    mu_assert("ERROR: urlbase is wrong", strcmp((const char*)urlbase, (const char*)item.remote.urlbase) == 0);
+    mu_assert("ERROR: path is wrong", strcmp((const char*)path, (const char*)item.remote.path) == 0);
+    blosc2_store_value_free(&item);
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_embed_b2d(void) {
+
+    const uint8_t* key = (const uint8_t*)"/key";
+    int rc = blosc2_dict_store_new(&ds, dir_path, NULL, threshold);
+    mu_assert("ERROR: Could not create DictStore", rc == 0);
+    mu_assert("ERROR: DictStore is NULL when it shouldn't", ds != NULL);
+    mu_assert("ERROR: An EmbedStore should have been created", ds->estore != NULL);
+    mu_assert("ERROR: Threshold has a wrong value", threshold == ds->threshold);
+
+    const uint8_t* urlbase = (const uint8_t*)"urlbase";
+    const uint8_t* path = (const uint8_t*)"path";
+
+    blosc2_store_value value = {0};
+    value.tag = BLOSC2_STORE_VALUE_REMOTE;
+    value.remote.urlbase = (uint8_t*)urlbase;
+    value.remote.path = (uint8_t*)path;
+
+    rc = blosc2_dict_store_set(ds, key, &value);
+    mu_assert("ERROR: Could not insert remote value in DictStore", rc == 0);
+
+    mu_assert("ERROR: Could not set SChunk in DictStore", s_set_all_schunks(ds) == 0);
+    mu_assert("ERROR: DictStore's length is wrong", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE + 1);
+
+    rc = blosc2_dict_store_close(ds);
+    mu_assert("ERROR: Could not close DicStore B2D with inner EmbedStore", rc == 0);
+    blosc2_dict_store_free(ds);
+
+    const blosc2_store_open_mode modes[] = {
+        BLOSC2_STORE_OPEN_MODE_RDONLY,
+        BLOSC2_STORE_OPEN_MODE_RDWR
+    };
+    size_t len = sizeof(modes) / sizeof(blosc2_store_open_mode);
+
+    for (size_t i = 0; i < len; i+=1) {
+        blosc2_store_open_mode mode = modes[i];
+        rc = blosc2_dict_store_open(&ds, dir_path, mode);
+        mu_assert("ERROR: Could not open DictStore B2D with inner EmbedStore", rc == 0);
+        mu_assert("ERROR: DictStore should have an inner EmbedStore", ds->estore != NULL);
+        mu_assert("ERROR: EmbedStore should have the same open mode as DictStore", ds->mode == ds->estore->mode);
+        mu_assert("ERROR: DictStore's threshold should be 0", ds->threshold == 0);
+        mu_assert("ERROR: DictStore's length is wrong", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE + 1);
+
+        memset(&value, 0, sizeof(value));
+        rc = blosc2_dict_store_get(ds, key, &value);
+        mu_assert("ERROR: Could not get SChunk from the inner EmbedStore", rc == 0);
+        mu_assert("ERROR: The value is invalid", value.tag == BLOSC2_STORE_VALUE_REMOTE);
+        blosc2_store_value_free(&value);
+        rc = blosc2_dict_store_close(ds);
+        mu_assert("ERROR: Couldn't close DictStore", rc == 0);
+        blosc2_dict_store_free(ds);
+    }
+    ds = NULL; // Put this, so teardown does not attempt to free ds
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_introspection_memory(void) {
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new",
+        ds != NULL);
+
+    mu_assert("ERROR: A new in-memory dict_store must be opened in RDWR mode",
+        blosc2_dict_store_get_open_mode(ds) == BLOSC2_STORE_OPEN_MODE_RDWR);
+    mu_assert("ERROR: A new in-memory dict_store must be empty",
+        blosc2_dict_store_get_length(ds) == 0);
+    mu_assert("ERROR: The capacity must be greater than or equal to the length",
+        blosc2_dict_store_get_capacity(ds) >= blosc2_dict_store_get_length(ds));
+    mu_assert("ERROR: The initial threshold must match the one requested",
+        blosc2_dict_store_get_threshold(ds) == -1);
+
+    mu_assert("ERROR: Could not set a schunk in the dict_store",
+        s_set_all_schunks(ds) == 0);
+    mu_assert("ERROR: Unexpected dict_store length after setting all the schunks",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+    mu_assert("ERROR: The capacity must be greater than or equal to the length",
+        blosc2_dict_store_get_capacity(ds) >= SCHUNKS_SIZE);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_threshold(void) {
+    mu_assert("ERROR: set_threshold() must fail when dstore is NULL",
+        blosc2_dict_store_set_threshold(NULL, 128) == BLOSC2_ERROR_NULL_POINTER);
+
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+
+    mu_assert("ERROR: The threshold should be the one requested",
+        blosc2_dict_store_get_threshold(ds) == -1);
+    mu_assert("ERROR: Could not update the threshold",
+        blosc2_dict_store_set_threshold(ds, 0) == 0);
+    mu_assert("ERROR: The threshold was not updated",
+        blosc2_dict_store_get_threshold(ds) == 0);
+    mu_assert("ERROR: Could not update the threshold",
+        blosc2_dict_store_set_threshold(ds, 4096) == 0);
+    mu_assert("ERROR: The threshold was not updated",
+        blosc2_dict_store_get_threshold(ds) == 4096);
+    /* A negative threshold disables the use of the inner EmbedStore */
+    mu_assert("ERROR: Could not update the threshold to a negative value",
+        blosc2_dict_store_set_threshold(ds, -5) == 0);
+    mu_assert("ERROR: The threshold was not updated",
+        blosc2_dict_store_get_threshold(ds) == -5);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_contains_key_memory(void) {
+    mu_assert("ERROR: contains_key() must return false for a NULL dstore",
+        !blosc2_dict_store_contains_key(NULL, (const uint8_t*)paths[0]));
+
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+
+    mu_assert("ERROR: contains_key() must return false for a NULL key",
+        !blosc2_dict_store_contains_key(ds, NULL));
+    mu_assert("ERROR: contains_key() must return false in an empty store",
+        !blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[0]));
+
+    mu_assert("ERROR: Could not set a schunk in the dict_store",
+        s_set_all_schunks(ds) == 0);
+
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        mu_assert("ERROR: contains_key() must find an inserted key",
+            blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[i]));
+    }
+    mu_assert("ERROR: contains_key() must return false for a missing key",
+        !blosc2_dict_store_contains_key(ds, (const uint8_t*)"/missing/key"));
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_key_normalization_memory(void) {
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+
+    mu_assert("ERROR: Could not set a schunk with a canonical key",
+        blosc2_dict_store_set(ds, (const uint8_t*)"a/b/c", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
+    mu_assert("ERROR: Could not set a schunk with another key",
+        blosc2_dict_store_set(ds, (const uint8_t*)"x/y", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[1]}) == 0);
+    mu_assert("ERROR: Unexpected length after inserting the schunks",
+        blosc2_dict_store_get_length(ds) == 2);
+
+    /* Equivalent spellings address the very same entry (they collide) */
+    static const uint8_t* equivalents[] = {
+        (const uint8_t*)"a/b/c",
+        (const uint8_t*)"/a/b/c",
+        (const uint8_t*)"a//b/c",
+        (const uint8_t*)"a/./b/c",
+        (const uint8_t*)"//a/b/c",
+    };
+    for (size_t i = 0; i < ARRAY_SIZE(equivalents); i+=1) {
+        mu_assert("ERROR: contains_key() failed for an equivalent key",
+            blosc2_dict_store_contains_key(ds, equivalents[i]));
+
+        blosc2_store_value item = {0};
+        mu_assert("ERROR: get() failed for an equivalent key",
+            blosc2_dict_store_get(ds, equivalents[i], &item) == 0);
+        mu_assert("ERROR: get() returned a wrong schunk for an equivalent key",
+            item.schunk == b2_schunks[0]);
+    }
+
+    mu_assert("ERROR: The length changed after the equivalent lookups",
+        blosc2_dict_store_get_length(ds) == 2);
+
+    /* Removing through an equivalent spelling removes the canonical entry */
+    mu_assert("ERROR: remove() failed for an equivalent key",
+        blosc2_dict_store_remove(ds, (const uint8_t*)"a/./b/./c") == 0);
+    mu_assert("ERROR: The key was not removed",
+        !blosc2_dict_store_contains_key(ds, (const uint8_t*)"a/b/c"));
+    mu_assert("ERROR: Unexpected length after removing a key",
+        blosc2_dict_store_get_length(ds) == 1);
+
+    /* Invalid keys are rejected */
+    mu_assert("ERROR: set() must reject an empty key",
+        blosc2_dict_store_set(ds, (const uint8_t*)"", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[2]}) == BLOSC2_ERROR_INVALID_PARAM);
+    mu_assert("ERROR: set() must reject a key that escapes the root",
+        blosc2_dict_store_set(ds, (const uint8_t*)"a/../../b", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[2]}) != 0);
+    mu_assert("ERROR: contains_key() must return false for an invalid key",
+        !blosc2_dict_store_contains_key(ds, (const uint8_t*)"a/../../b"));
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_overwrite_memory(void) {
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+
+    mu_assert("ERROR: Could not insert the first schunk",
+        blosc2_dict_store_set(ds, (const uint8_t*)paths[0], &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
+    mu_assert("ERROR: Unexpected length after the first insertion",
+        blosc2_dict_store_get_length(ds) == 1);
+
+    /* Overwriting must keep the length and replace the value */
+    mu_assert("ERROR: Could not overwrite an existing key",
+        blosc2_dict_store_set(ds, (const uint8_t*)paths[0], &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[1]}) == 0);
+    mu_assert("ERROR: The length changed after overwriting an entry",
+        blosc2_dict_store_get_length(ds) == 1);
+
+    blosc2_store_value item = {0};
+    mu_assert("ERROR: Could not get the overwritten entry",
+        blosc2_dict_store_get(ds, (const uint8_t*)paths[0], &item) == 0);
+    mu_assert("ERROR: The entry was not overwritten",
+        item.schunk == b2_schunks[1]);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_iter_count_memory(void) {
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+
+    /* An empty dict_store must yield no entries */
+    size_t iters = 0;
+    mu_assert("ERROR: The iterator of an empty dict_store must be exhausted",
+        s_count_iterated(ds, &iters) == 0);
+    mu_assert("ERROR: The empty dict_store iterator must yield 0 entries",
+        iters == 0);
+
+    mu_assert("ERROR: Could not set a schunk in the dict_store",
+        s_set_all_schunks(ds) == 0);
+
+    iters = 0;
+    mu_assert("ERROR: Could not iterate the dict_store",
+        s_count_iterated(ds, &iters) == 0);
+    mu_assert("ERROR: The iterator did not yield all the inserted keys",
+        iters == SCHUNKS_SIZE);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_invalid_params(void) {
+    /* new() */
+    mu_assert("ERROR: new() must fail when dstore is NULL",
+        blosc2_dict_store_new(NULL, NULL, NULL, -1) != 0);
+    mu_assert("ERROR: new() must fail with an empty urlpath",
+        blosc2_dict_store_new(&ds, (const uint8_t*)"", NULL, -1) != 0);
+    mu_assert("ERROR: ds must remain NULL after a failed new", ds == NULL);
+    mu_assert("ERROR: new() must fail with an unknown extension",
+        blosc2_dict_store_new(&ds, wrong_archive_path, NULL, -1) != 0);
+    mu_assert("ERROR: ds must remain NULL after a failed new", ds == NULL);
+
+    /* open() */
+    mu_assert("ERROR: open() must fail when dstore is NULL",
+        blosc2_dict_store_open(NULL, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) != 0);
+    mu_assert("ERROR: open() must fail when urlpath is NULL",
+        blosc2_dict_store_open(&ds, NULL, BLOSC2_STORE_OPEN_MODE_RDONLY) != 0);
+    mu_assert("ERROR: open() must fail with an empty urlpath",
+        blosc2_dict_store_open(&ds, (const uint8_t*)"", BLOSC2_STORE_OPEN_MODE_RDONLY) != 0);
+    mu_assert("ERROR: open() must fail with an unknown extension",
+        blosc2_dict_store_open(&ds, wrong_archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) != 0);
+    mu_assert("ERROR: open() must fail with an unknown open mode",
+        blosc2_dict_store_open(&ds, archive_path, (blosc2_store_open_mode)42) != 0);
+    mu_assert("ERROR: ds must remain NULL after a failed open", ds == NULL);
+
+    /* close() */
+    mu_assert("ERROR: close() must fail when dstore is NULL",
+        blosc2_dict_store_close(NULL) != 0);
+
+    /* NULL arguments for the serialization helpers */
+    mu_assert("ERROR: to_b2z() must fail when dstore is NULL",
+        blosc2_dict_store_to_b2z(NULL, archive_path) != 0);
+    mu_assert("ERROR: to_b2d() must fail when dstore is NULL",
+        blosc2_dict_store_to_b2d(NULL, dir_path) != 0);
+    void* dummy_buffer = NULL;
+    mu_assert("ERROR: to_buffer() must fail when dstore is NULL",
+        blosc2_dict_store_to_buffer(NULL, &dummy_buffer, NULL) != 0);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_to_from_buffer(void) {
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new", ds != NULL);
+
+    mu_assert("ERROR: Could not set a schunk in the dict_store",
+        s_set_all_schunks(ds) == 0);
+
+    void* buffer = NULL;
+    size_t buffer_size = 0;
+    mu_assert("ERROR: to_buffer() must fail with a NULL pbuffer",
+        blosc2_dict_store_to_buffer(ds, NULL, &buffer_size) == BLOSC2_ERROR_NULL_POINTER);
+    mu_assert("ERROR: to_buffer() must fail with a NULL dstore",
+        blosc2_dict_store_to_buffer(NULL, &buffer, &buffer_size) == BLOSC2_ERROR_NULL_POINTER);
+
+    mu_assert("ERROR: Could not serialize the in-memory dict_store",
+        blosc2_dict_store_to_buffer(ds, &buffer, &buffer_size) == 0);
+    mu_assert("ERROR: The buffer is NULL after a successful to_buffer()", buffer != NULL);
+    mu_assert("ERROR: The buffer size is 0 after a successful to_buffer()", buffer_size > 0);
+
+    blosc2_dict_store* decoded = NULL;
+    mu_assert("ERROR: from_buffer() must fail with a NULL dstore",
+        blosc2_dict_store_from_buffer(NULL, buffer, buffer_size) == BLOSC2_ERROR_NULL_POINTER);
+    mu_assert("ERROR: from_buffer() must fail with a NULL buffer",
+        blosc2_dict_store_from_buffer(&decoded, NULL, buffer_size) == BLOSC2_ERROR_NULL_POINTER);
+    mu_assert("ERROR: from_buffer() must fail with a size of 0",
+        blosc2_dict_store_from_buffer(&decoded, buffer, 0) == BLOSC2_ERROR_INVALID_PARAM);
+
+    uint8_t garbage[64];
+    memset(garbage, 0xff, sizeof(garbage));
+    decoded = NULL;
+    mu_assert("ERROR: from_buffer() must fail with an invalid buffer",
+        blosc2_dict_store_from_buffer(&decoded, garbage, sizeof(garbage)) != 0);
+    mu_assert("ERROR: decoded must be NULL after a failed from_buffer()",
+        decoded == NULL);
+
+    mu_assert("ERROR: Could not create a dict_store from the buffer",
+        blosc2_dict_store_from_buffer(&decoded, buffer, buffer_size) == 0);
+    mu_assert("ERROR: decoded is NULL after a successful from_buffer()", decoded != NULL);
+    mu_assert("ERROR: A decoded dict_store must be opened in RDONLY mode",
+        blosc2_dict_store_get_open_mode(decoded) == BLOSC2_STORE_OPEN_MODE_RDONLY);
+    mu_assert("ERROR: Unexpected length after decoding the buffer",
+        blosc2_dict_store_get_length(decoded) == SCHUNKS_SIZE);
+
+    mu_assert("ERROR: set() must fail on a RDONLY decoded dict_store",
+        blosc2_dict_store_set(decoded, (const uint8_t*)paths[0], &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == BLOSC2_ERROR_FAILURE);
+
+    /* The decoded store owns freshly opened schunks, so each one is checked and
+       released individually. */
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        mu_assert("ERROR: Could not find a key in the decoded dict_store",
+            blosc2_dict_store_contains_key(decoded, (const uint8_t*)paths[i]));
+
+        blosc2_store_value item = {0};
+        mu_assert("ERROR: Could not get a schunk from the decoded dict_store",
+            blosc2_dict_store_get(decoded, (const uint8_t*)paths[i], &item) == 0);
+        mu_assert("ERROR: The decoded container is NULL", item.schunk != NULL);
+        mu_assert("ERROR: The decoded container has a wrong tag",
+            item.tag == BLOSC2_STORE_VALUE_SCHUNK);
+        mu_assert("ERROR: The decoded container has a wrong size",
+            item.schunk->nbytes == (int64_t)(SCHUNKS_SIZE * SCHUNKS_SIZE));
+        blosc2_store_value_free(&item);
+    }
+
+    mu_assert("ERROR: Could not close the decoded dict_store",
+        blosc2_dict_store_close(decoded) == 0);
+    /* blosc2_dict_store_free() does not release the buffer for a
+       B2_DS_MEMORY_CONTIGUOUS dictionary: the buffer is owned by the caller and
+       must remain valid while the dictionary is alive. */
+    blosc2_dict_store_free(decoded);
+    free(buffer);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_remove_b2z(void) {
+    remove((const char*)archive_path);
+
+    mu_assert("ERROR: Could not create a b2z dict_store",
+        blosc2_dict_store_new(&ds, archive_path, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new", ds != NULL);
+
+    mu_assert("ERROR: Could not set a schunk in the b2z dict_store",
+        s_set_all_schunks(ds) == 0);
+
+    /* remove() must delete both the backing file and the in-memory index entry */
+    for (size_t i = 0; i < SCHUNKS_SIZE / 2; i+=1) {
+        mu_assert("ERROR: Could not remove a key from the b2z dict_store",
+            blosc2_dict_store_remove(ds, (const uint8_t*)paths[i]) == 0);
+        mu_assert("ERROR: The removed key is still reported as present in the b2z dict_store",
+            !blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[i]));
+        blosc2_store_value item = {0};
+        mu_assert("ERROR: get() must return NOT_FOUND after removing a key from the b2z dict_store",
+            blosc2_dict_store_get(ds, (const uint8_t*)paths[i], &item) == BLOSC2_ERROR_NOT_FOUND);
+    }
+    mu_assert("ERROR: The length was not updated after removing keys from the b2z dict_store",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE - SCHUNKS_SIZE / 2);
+
+    /* Removing a missing key must be a silent no-op */
+    mu_assert("ERROR: remove() of a missing key must succeed",
+        blosc2_dict_store_remove(ds, (const uint8_t*)"/does/not/exist") == 0);
+    mu_assert("ERROR: The length changed after removing a missing key",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE - SCHUNKS_SIZE / 2);
+
+    mu_assert("ERROR: Could not close the b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    /* Reopen and verify the removal survived a roundtrip to disk */
+    mu_assert("ERROR: Could not reopen the b2z dict_store",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: The length after reopening the b2z dict_store is wrong",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE - SCHUNKS_SIZE / 2);
+    for (size_t i = 0; i < SCHUNKS_SIZE / 2; i+=1) {
+        mu_assert("ERROR: A removed key is present after reopening the b2z dict_store",
+            !blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[i]));
+    }
+    for (size_t i = SCHUNKS_SIZE / 2; i < SCHUNKS_SIZE; i+=1) {
+        mu_assert("ERROR: A surviving key is missing after reopening the b2z dict_store",
+            blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[i]));
+    }
+    mu_assert("ERROR: Could not close the reopened b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_remove_b2d(void) {
+    remove_dir_recursive(dir_path);
+
+    mu_assert("ERROR: Could not create a b2d dict_store",
+        blosc2_dict_store_new(&ds, dir_path, NULL, -1) == 0);
+    mu_assert("ERROR: ds is NULL after a successful new", ds != NULL);
+
+    mu_assert("ERROR: Could not set a schunk in the b2d dict_store",
+        s_set_all_schunks(ds) == 0);
+
+    /* remove() must delete both the backing file and the in-memory index entry */
+    for (size_t i = 0; i < SCHUNKS_SIZE / 2; i+=1) {
+        mu_assert("ERROR: Could not remove a key from the b2d dict_store",
+            blosc2_dict_store_remove(ds, (const uint8_t*)paths[i]) == 0);
+        mu_assert("ERROR: The removed key is still reported as present in the b2d dict_store",
+            !blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[i]));
+        blosc2_store_value item = {0};
+        mu_assert("ERROR: get() must return NOT_FOUND after removing a key from the b2d dict_store",
+            blosc2_dict_store_get(ds, (const uint8_t*)paths[i], &item) == BLOSC2_ERROR_NOT_FOUND);
+    }
+    mu_assert("ERROR: The length was not updated after removing keys from the b2d dict_store",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE - SCHUNKS_SIZE / 2);
+
+    /* Removing a missing key must be a silent no-op */
+    mu_assert("ERROR: remove() of a missing key must succeed",
+        blosc2_dict_store_remove(ds, (const uint8_t*)"/does/not/exist") == 0);
+    mu_assert("ERROR: The length changed after removing a missing key",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE - SCHUNKS_SIZE / 2);
+
+    mu_assert("ERROR: Could not close the b2d dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    /* Reopen and verify the removal survived a roundtrip to disk */
+    mu_assert("ERROR: Could not reopen the b2d dict_store",
+        blosc2_dict_store_open(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: The length after reopening the b2d dict_store is wrong",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE - SCHUNKS_SIZE / 2);
+    for (size_t i = 0; i < SCHUNKS_SIZE / 2; i+=1) {
+        mu_assert("ERROR: A removed key is present after reopening the b2d dict_store",
+            !blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[i]));
+    }
+    for (size_t i = SCHUNKS_SIZE / 2; i < SCHUNKS_SIZE; i+=1) {
+        mu_assert("ERROR: A surviving key is missing after reopening the b2d dict_store",
+            blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[i]));
+    }
+    mu_assert("ERROR: Could not close the reopened b2d dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    remove_dir_recursive(dir_path);
+
+
+    return EXIT_SUCCESS;
+}
+
+static int s_remove_last_embedded(const uint8_t* urlpath) {
+    const uint8_t* embedded_key = (const uint8_t*)"/embedded/key";
+    const uint8_t* urlbase = (const uint8_t*)"urlbase";
+    const uint8_t* remote_path = (const uint8_t*)"remote/path";
+
+    blosc2_store_value remote = {0};
+    remote.tag = BLOSC2_STORE_VALUE_REMOTE;
+    remote.remote.urlbase = (uint8_t*)urlbase;
+    remote.remote.path = (uint8_t*)remote_path;
+
+    blosc2_dict_store* store = NULL;
+    if (blosc2_dict_store_new(&store, urlpath, NULL, threshold) != 0) return -1;
+    if (blosc2_dict_store_set(store, embedded_key, &remote) != 0) return -2;
+    if (blosc2_dict_store_set(store, (const uint8_t*)paths[0],
+            &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) != 0) return -3;
+    if (blosc2_dict_store_get_length(store) != 2) return -4;
+    if (blosc2_dict_store_close(store) != 0) return -5;
+    blosc2_dict_store_free(store);
+
+    store = NULL;
+    if (blosc2_dict_store_open(&store, urlpath, BLOSC2_STORE_OPEN_MODE_RDWR) != 0) return -6;
+    if (blosc2_dict_store_get_length(store) != 2) return -7;
+    if (blosc2_dict_store_remove(store, embedded_key) != 0) return -8;
+    if (blosc2_dict_store_get_length(store) != 1) return -9;
+    if (blosc2_dict_store_close(store) != 0) return -10;
+    blosc2_dict_store_free(store);
+
+    store = NULL;
+    if (blosc2_dict_store_open(&store, urlpath, BLOSC2_STORE_OPEN_MODE_RDONLY) != 0) return -11;
+    if (blosc2_dict_store_contains_key(store, embedded_key)) return -12;
+    if (blosc2_dict_store_get_length(store) != 1) return -13;
+    if (!blosc2_dict_store_contains_key(store, (const uint8_t*)paths[0])) return -14;
+    if (blosc2_dict_store_close(store) != 0) return -15;
+    blosc2_dict_store_free(store);
+
+    return 0;
+}
+
+static char* test_dict_store_remove_last_embedded(void) {
+    /* Removing the last embedded entry must survive reopening, both in b2z and b2d. */
+    remove((const char*)archive_path);
+    mu_assert("ERROR: Removing the last embedded key is undone after reopening the b2z dict_store",
+        s_remove_last_embedded(archive_path) == 0);
+
+    remove_dir_recursive(dir_path);
+    mu_assert("ERROR: Removing the last embedded key is undone after reopening the b2d dict_store",
+        s_remove_last_embedded(dir_path) == 0);
+    remove_dir_recursive(dir_path);
+
+    return EXIT_SUCCESS;
+}
+
+static bool s_embed_file_exists(const uint8_t* dir) {
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/embed.b2e", (const char*)dir);
+    return s_exists_inode((const uint8_t*)path);
+}
+
+/* Exercise a store with an inner EmbedStore that holds a single remote key:
+   create, persist, reopen (RDONLY/RDWR), remove the key and reopen again. When
+   `is_b2d` is true the backing storage is a b2d directory, otherwise a b2z
+   archive. Returns EXIT_SUCCESS, or an error message describing the failure. */
+static char* s_embed_ops(const uint8_t* urlpath, bool is_b2d) {
+    const uint8_t* key = (const uint8_t*)"/key";
+    const uint8_t* urlbase = (const uint8_t*)"urlbase";
+    const uint8_t* remote_path = (const uint8_t*)"remote/path";
+
+    blosc2_store_value remote = {0};
+    remote.tag = BLOSC2_STORE_VALUE_REMOTE;
+    remote.remote.urlbase = (uint8_t*)urlbase;
+    remote.remote.path = (uint8_t*)remote_path;
+
+    blosc2_dict_store* store = NULL;
+    if (blosc2_dict_store_new(&store, urlpath, NULL, threshold) != 0) {
+        return "ERROR: Could not create a dict_store with an inner EmbedStore";
+    }
+    /* Nothing must be persisted before closing the store. */
+    if (is_b2d) {
+        if (s_embed_file_exists(urlpath)) {
+            return "ERROR: embed.b2e must not exist before closing";
+        }
+    } else if (s_exists_inode(urlpath)) {
+        return "ERROR: The b2z archive must not exist before closing";
+    }
+
+    if (blosc2_dict_store_set(store, key, &remote) != 0) {
+        return "ERROR: Could not set an embedded value";
+    }
+    if (!blosc2_dict_store_contains_key(store, key)) {
+        return "ERROR: contains_key() must find the embedded key";
+    }
+    if (blosc2_dict_store_get_length(store) != 1) {
+        return "ERROR: Unexpected length after setting the embedded key";
+    }
+
+    blosc2_store_value item = {0};
+    if (blosc2_dict_store_get(store, key, &item) != 0) {
+        return "ERROR: Could not get the embedded value";
+    }
+    if (item.tag != BLOSC2_STORE_VALUE_REMOTE) {
+        return "ERROR: The embedded value has a wrong tag";
+    }
+    if (strcmp((const char*)item.remote.urlbase, (const char*)urlbase) != 0) {
+        return "ERROR: The embedded value has a wrong urlbase";
+    }
+    if (strcmp((const char*)item.remote.path, (const char*)remote_path) != 0) {
+        return "ERROR: The embedded value has a wrong path";
+    }
+    blosc2_store_value_free(&item);
+
+    if (blosc2_dict_store_close(store) != 0) {
+        return "ERROR: Could not close the dict_store";
+    }
+    if (is_b2d) {
+        if (!s_embed_file_exists(urlpath)) {
+            return "ERROR: embed.b2e was not written to the b2d directory";
+        }
+    } else if (!s_exists_inode(urlpath)) {
+        return "ERROR: The b2z archive was not created";
+    }
+    blosc2_dict_store_free(store);
+
+    /* RDONLY roundtrip: the embedded entry must survive a reopen. */
+    store = NULL;
+    if (blosc2_dict_store_open(&store, urlpath, BLOSC2_STORE_OPEN_MODE_RDONLY) != 0) {
+        return "ERROR: Could not reopen the dict_store in RDONLY mode";
+    }
+    if (!blosc2_dict_store_contains_key(store, key)) {
+        return "ERROR: The embedded key is missing after reopening";
+    }
+    if (blosc2_dict_store_get_length(store) != 1) {
+        return "ERROR: Unexpected length after reopening";
+    }
+    item = (blosc2_store_value){0};
+    if (blosc2_dict_store_get(store, key, &item) != 0) {
+        return "ERROR: Could not get the embedded value after reopening";
+    }
+    if (item.tag != BLOSC2_STORE_VALUE_REMOTE) {
+        return "ERROR: The embedded value is invalid after reopening";
+    }
+    blosc2_store_value_free(&item);
+    if (blosc2_dict_store_close(store) != 0) {
+        return "ERROR: Could not close the reopened dict_store";
+    }
+    blosc2_dict_store_free(store);
+
+    /* RDWR: the inner EmbedStore must not leak as a bogus key; then remove. */
+    store = NULL;
+    if (blosc2_dict_store_open(&store, urlpath, BLOSC2_STORE_OPEN_MODE_RDWR) != 0) {
+        return "ERROR: Could not reopen the dict_store in RDWR mode";
+    }
+    if (blosc2_dict_store_contains_key(store, (const uint8_t*)"embed")) {
+        return "ERROR: The inner EmbedStore was exposed as a bogus 'embed' key";
+    }
+    if (!blosc2_dict_store_contains_key(store, key)) {
+        return "ERROR: The embedded key is missing after reopening in RDWR mode";
+    }
+    if (blosc2_dict_store_remove(store, key) != 0) {
+        return "ERROR: Could not remove the embedded key";
+    }
+    if (blosc2_dict_store_contains_key(store, key)) {
+        return "ERROR: The embedded key is still present after removal";
+    }
+    if (blosc2_dict_store_close(store) != 0) {
+        return "ERROR: Could not close the dict_store";
+    }
+    blosc2_dict_store_free(store);
+
+    /* The removal must survive a reopen too. */
+    store = NULL;
+    if (blosc2_dict_store_open(&store, urlpath, BLOSC2_STORE_OPEN_MODE_RDONLY) != 0) {
+        return "ERROR: Could not reopen the dict_store in RDONLY mode";
+    }
+    if (blosc2_dict_store_contains_key(store, key)) {
+        return "ERROR: The removed embedded key came back after reopening";
+    }
+    if (blosc2_dict_store_get_length(store) != 0) {
+        return "ERROR: The length is wrong after removing the embedded key";
+    }
+    if (blosc2_dict_store_close(store) != 0) {
+        return "ERROR: Could not close the reopened dict_store";
+    }
+    blosc2_dict_store_free(store);
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_embed_b2d_ops(void) {
+    remove_dir_recursive(dir_path);
+    char* error = s_embed_ops(dir_path, true);
+    remove_dir_recursive(dir_path);
+    return error;
+}
+
+static char* test_dict_store_embed_b2z_ops(void) {
+    remove((const char*)archive_path);
+    return s_embed_ops(archive_path, false);
+}
+
+static char* test_dict_store_embed_overwrite(void) {
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, threshold) == 0);
+
+    const uint8_t* key = (const uint8_t*)"/key";
+    const uint8_t* urlbase = (const uint8_t*)"urlbase";
+    const uint8_t* remote_path = (const uint8_t*)"path";
+
+    blosc2_store_value remote = {0};
+    remote.tag = BLOSC2_STORE_VALUE_REMOTE;
+    remote.remote.urlbase = (uint8_t*)urlbase;
+    remote.remote.path = (uint8_t*)remote_path;
+
+    mu_assert("ERROR: Could not set an embedded value",
+        blosc2_dict_store_set(ds, key, &remote) == 0);
+    mu_assert("ERROR: Could not overwrite it with a schunk in the map",
+        blosc2_dict_store_set(ds, key, &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
+    mu_assert("ERROR: The length changed after overwriting across tiers",
+        blosc2_dict_store_get_length(ds) == 1);
+
+    blosc2_store_value item = {0};
+    mu_assert("ERROR: Could not get the overwritten value",
+        blosc2_dict_store_get(ds, key, &item) == 0);
+    mu_assert("ERROR: The embedded copy shadowed the map value",
+        item.tag == BLOSC2_STORE_VALUE_SCHUNK && item.schunk == b2_schunks[0]);
+
+    mu_assert("ERROR: Could not overwrite it back with an embedded value",
+        blosc2_dict_store_set(ds, key, &remote) == 0);
+    mu_assert("ERROR: The length changed after the second overwrite",
+        blosc2_dict_store_get_length(ds) == 1);
+
+    item = (blosc2_store_value){0};
+    mu_assert("ERROR: Could not get the value after the second overwrite",
+        blosc2_dict_store_get(ds, key, &item) == 0);
+    mu_assert("ERROR: The map copy shadowed the embedded value",
+        item.tag == BLOSC2_STORE_VALUE_REMOTE);
+    blosc2_store_value_free(&item);
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_embed_empty_persist(void) {
+    remove_dir_recursive(dir_path);
+
+    mu_assert("ERROR: Could not create a b2d dict_store",
+        blosc2_dict_store_new(&ds, dir_path, NULL, threshold) == 0);
+    mu_assert("ERROR: Could not set a schunk in the map",
+        blosc2_dict_store_set(ds, (const uint8_t*)paths[0],
+            &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
+    mu_assert("ERROR: Could not close the b2d dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not reopen the b2d dict_store with an empty EmbedStore",
+        blosc2_dict_store_open(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: The map key is missing after reopening the b2d dict_store",
+        blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[0]));
+    mu_assert("ERROR: The length is wrong after reopening the b2d dict_store",
+        blosc2_dict_store_get_length(ds) == 1);
+    mu_assert("ERROR: Could not close the reopened b2d dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+    remove_dir_recursive(dir_path);
+
+    remove((const char*)archive_path);
+    mu_assert("ERROR: Could not create a b2z dict_store",
+        blosc2_dict_store_new(&ds, archive_path, NULL, threshold) == 0);
+    mu_assert("ERROR: Could not set a schunk in the map",
+        blosc2_dict_store_set(ds, (const uint8_t*)paths[0],
+            &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
+    mu_assert("ERROR: Could not close the b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not reopen the b2z dict_store with an empty EmbedStore",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: The map key is missing after reopening the b2z dict_store",
+        blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[0]));
+    mu_assert("ERROR: The length is wrong after reopening the b2z dict_store",
+        blosc2_dict_store_get_length(ds) == 1);
+    mu_assert("ERROR: Could not close the reopened b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_embed_buffer_roundtrip(void) {
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, threshold) == 0);
+
+    const uint8_t* urlbase = (const uint8_t*)"urlbase";
+    const uint8_t* remote_path = (const uint8_t*)"path";
+
+    blosc2_store_value remote = {0};
+    remote.tag = BLOSC2_STORE_VALUE_REMOTE;
+    remote.remote.urlbase = (uint8_t*)urlbase;
+    remote.remote.path = (uint8_t*)remote_path;
+
+    mu_assert("ERROR: Could not set an embedded value",
+        blosc2_dict_store_set(ds, (const uint8_t*)"/key", &remote) == 0);
+    mu_assert("ERROR: Could not set a schunk in the map",
+        blosc2_dict_store_set(ds, (const uint8_t*)paths[0],
+            &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
+    mu_assert("ERROR: Unexpected length before serializing",
+        blosc2_dict_store_get_length(ds) == 2);
+
+    void* buffer = NULL;
+    size_t buffer_size = 0;
+    mu_assert("ERROR: Could not serialize the dict_store",
+        blosc2_dict_store_to_buffer(ds, &buffer, &buffer_size) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    blosc2_dict_store* decoded = NULL;
+    mu_assert("ERROR: Could not decode the dict_store",
+        blosc2_dict_store_from_buffer(&decoded, buffer, buffer_size) == 0);
+    mu_assert("ERROR: The decoded dict_store lost the embedded entries",
+        blosc2_dict_store_get_length(decoded) == 2);
+
+    blosc2_store_value item = {0};
+    mu_assert("ERROR: Could not get the embedded value from the decoded dict_store",
+        blosc2_dict_store_get(decoded, (const uint8_t*)"/key", &item) == 0);
+    mu_assert("ERROR: The decoded embedded value has a wrong tag",
+        item.tag == BLOSC2_STORE_VALUE_REMOTE);
+    blosc2_store_value_free(&item);
+
+    blosc2_store_value item2 = {0};
+    mu_assert("ERROR: Could not get the map value from the decoded dict_store",
+        blosc2_dict_store_get(decoded, (const uint8_t*)paths[0], &item2) == 0);
+    mu_assert("ERROR: The decoded map value is invalid",
+        item2.tag == BLOSC2_STORE_VALUE_SCHUNK && item2.schunk != NULL);
+    blosc2_store_value_free(&item2);
+
+    /* A B2_DS_MEMORY_CONTIGUOUS store (as produced by from_buffer()) can also be
+       dumped straight to a b2z file, keeping the inner EmbedStore entry. */
+    remove((const char*)archive_path);
+    mu_assert("ERROR: Could not dump the decoded contiguous dict_store to b2z",
+        blosc2_dict_store_to_b2z(decoded, archive_path) == 0);
+
+    blosc2_dict_store* reopened = NULL;
+    mu_assert("ERROR: Could not reopen the b2z built from a contiguous dict_store",
+        blosc2_dict_store_open(&reopened, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: The b2z built from a contiguous dict_store has a wrong length",
+        blosc2_dict_store_get_length(reopened) == 2);
+    blosc2_store_value embedded = {0};
+    mu_assert("ERROR: The b2z built from a contiguous dict_store lost the embedded entry",
+        blosc2_dict_store_get(reopened, (const uint8_t*)"/key", &embedded) == 0);
+    mu_assert("ERROR: The embedded entry has a wrong tag",
+        embedded.tag == BLOSC2_STORE_VALUE_REMOTE);
+    blosc2_store_value_free(&embedded);
+    mu_assert("ERROR: Could not close the reopened b2z dict_store",
+        blosc2_dict_store_close(reopened) == 0);
+    blosc2_dict_store_free(reopened);
+
+    /* The same contiguous store can be dumped to a b2d directory: map entries
+       become files and the inner EmbedStore is persisted as embed.b2e. */
+    remove_dir_recursive(dir_path);
+    mu_assert("ERROR: Could not dump the decoded contiguous dict_store to b2d",
+        blosc2_dict_store_to_b2d(decoded, dir_path) == 0);
+
+    blosc2_dict_store* reopened_dir = NULL;
+    mu_assert("ERROR: Could not reopen the b2d built from a contiguous dict_store",
+        blosc2_dict_store_open(&reopened_dir, dir_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: The b2d built from a contiguous dict_store has a wrong length",
+        blosc2_dict_store_get_length(reopened_dir) == 2);
+    blosc2_store_value dir_embedded = {0};
+    mu_assert("ERROR: The b2d built from a contiguous dict_store lost the embedded entry",
+        blosc2_dict_store_get(reopened_dir, (const uint8_t*)"/key", &dir_embedded) == 0);
+    mu_assert("ERROR: The embedded entry has a wrong tag",
+        dir_embedded.tag == BLOSC2_STORE_VALUE_REMOTE);
+    blosc2_store_value_free(&dir_embedded);
+    mu_assert("ERROR: Could not close the reopened b2d dict_store",
+        blosc2_dict_store_close(reopened_dir) == 0);
+    blosc2_dict_store_free(reopened_dir);
+    remove_dir_recursive(dir_path);
+
+    blosc2_dict_store_close(decoded);
+    blosc2_dict_store_free(decoded);
+    free(buffer);
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_to_buffer_null_size(void) {
+    mu_assert("ERROR: Could not create an in-memory dict_store",
+        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
+
+    void* buffer = NULL;
+    mu_assert("ERROR: to_buffer() must fail with a NULL psize instead of dereferencing it",
+        blosc2_dict_store_to_buffer(ds, &buffer, NULL) == BLOSC2_ERROR_NULL_POINTER);
+
+    return EXIT_SUCCESS;
+}
+
+#if !defined(_WIN32)
+static int s_remove_tmpdirs_in_cwd(void) {
+    int removed = 0;
+    DIR* dir = opendir(".");
+    if (dir == NULL) {
+        return 0;
+    }
+    struct dirent* entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strncmp(entry->d_name, ".b2.", 4) == 0) {
+            remove_dir_recursive((const uint8_t*)entry->d_name);
+            removed += 1;
+        }
+    }
+    closedir(dir);
+    return removed;
+}
+#endif
+
+static char* test_dict_store_close_b2z_preserves_original(void) {
+#if defined(_WIN32)
+    return EXIT_SUCCESS;
+#else
+    s_remove_tmpdirs_in_cwd();
+    remove((const char*)archive_path);
+
+    mu_assert("ERROR: Could not create a b2z dict_store",
+        blosc2_dict_store_new(&ds, archive_path, NULL, -1) == 0);
+    for (size_t i = 0; i < 3; i+=1) {
+        mu_assert("ERROR: Could not set a schunk in the dict_store",
+            blosc2_dict_store_set(ds, (const uint8_t*)paths[i],
+                &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[i]}) == 0);
+    }
+    mu_assert("ERROR: Could not close the b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    /* Reopen RDWR: the added key lives only in the store's temporal directory */
+    mu_assert("ERROR: Could not reopen the b2z dict_store in RDWR mode",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+    mu_assert("ERROR: Could not set a schunk in the reopened dict_store",
+        blosc2_dict_store_set(ds, (const uint8_t*)paths[3],
+            &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[3]}) == 0);
+
+    /* Sabotage the archive step by removing the store's temporal directory */
+    mu_assert("ERROR: Could not find the dict_store's temporal directory",
+        s_remove_tmpdirs_in_cwd() >= 1);
+
+    mu_assert("ERROR: close() must fail when the archive cannot be written",
+        blosc2_dict_store_close(ds) != 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    /* The original archive must survive and keep its original keys */
+    mu_assert("ERROR: The original b2z archive was destroyed by a failed close",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    for (size_t i = 0; i < 3; i+=1) {
+        mu_assert("ERROR: An original key is missing after a failed close",
+            blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[i]));
+    }
+    mu_assert("ERROR: A key written before the failed close leaked into the archive",
+        !blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[3]));
+    mu_assert("ERROR: Could not close the reopened b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+
+    return EXIT_SUCCESS;
+#endif
+}
+
+static char* test_dict_store_embed_threshold_key(void) {
+    blosc2_storage storage = {0};
+    storage.contiguous = true;
+    storage.cparams = &cparams;
+    storage.dparams = &dparams;
+    storage.io = &io;
+    blosc2_schunk* schunk_small = blosc2_schunk_new(&storage);
+    uint8_t small_data[16] = {0};
+    blosc2_schunk_append_buffer(schunk_small, small_data, sizeof(small_data));
+
+    mu_assert("ERROR: Could not create an in-memory dict_store with an EmbedStore",
+        blosc2_dict_store_new(&ds, NULL, NULL, threshold) == 0);
+
+    const uint8_t* key = (const uint8_t*)"sample";
+
+    /* Value >= threshold: it goes to the ordinary map */
+    mu_assert("ERROR: Could not set a big value under a relative key",
+        blosc2_dict_store_set(ds, key, &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
+    mu_assert("ERROR: contains_key() must find a key stored in the map",
+        blosc2_dict_store_contains_key(ds, key));
+    blosc2_store_value item = {0};
+    mu_assert("ERROR: get() must find the key that set() stored in the map",
+        blosc2_dict_store_get(ds, key, &item) == 0);
+    mu_assert("ERROR: get() returned a wrong schunk from the map", item.schunk == b2_schunks[0]);
+
+    /* Same key, value < threshold: it moves to the EmbedStore */
+    mu_assert("ERROR: Could not overwrite with a small value under the same key",
+        blosc2_dict_store_set(ds, key, &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunk_small}) == 0);
+    mu_assert("ERROR: The length changed when moving the key across the threshold",
+        blosc2_dict_store_get_length(ds) == 1);
+    item = (blosc2_store_value){0};
+    mu_assert("ERROR: get() must find the key that set() stored in the EmbedStore",
+        blosc2_dict_store_get(ds, key, &item) == 0);
+    mu_assert("ERROR: get() returned a wrong schunk from the EmbedStore",
+        item.tag == BLOSC2_STORE_VALUE_SCHUNK && item.schunk != NULL && item.schunk->nbytes == (int64_t)sizeof(small_data));
+    blosc2_store_value_free(&item);
+
+    /* And back to the map */
+    mu_assert("ERROR: Could not overwrite back with a big value",
+        blosc2_dict_store_set(ds, key, &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[1]}) == 0);
+    item = (blosc2_store_value){0};
+    mu_assert("ERROR: get() must find the key after moving it back to the map",
+        blosc2_dict_store_get(ds, key, &item) == 0);
+    mu_assert("ERROR: get() returned a wrong schunk after moving back", item.schunk == b2_schunks[1]);
+
+    blosc2_schunk_free(schunk_small);
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_no_leftover_tmpdirs(void) {
+#if defined(_WIN32)
+    return EXIT_SUCCESS;
+#else
+    /* A b2z store relies on a temporal directory internally; it must always be
+       cleaned up, so no ".b2.*" directory is left behind in the working dir. */
+    s_remove_tmpdirs_in_cwd();
+
+    remove((const char*)archive_path);
+    mu_assert("ERROR: Could not create a b2z dict_store",
+        blosc2_dict_store_new(&ds, archive_path, NULL, -1) == 0);
+    mu_assert("ERROR: Could not set a schunk in the b2z dict_store",
+        blosc2_dict_store_set(ds, (const uint8_t*)paths[0],
+            &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
+    mu_assert("ERROR: Could not close the newly created b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not open the b2z dict_store in RDONLY mode",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: Could not close the RDONLY b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not open the b2z dict_store in RDWR mode",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+    mu_assert("ERROR: Could not close the RDWR b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    remove((const char*)archive_path);
+    mu_assert("ERROR: Could not open a new b2z dict_store in WRONLY mode",
+        blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_WRONLY) == 0);
+    mu_assert("ERROR: Could not close the WRONLY b2z dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: A b2z dict_store left a temporal directory behind",
+        s_remove_tmpdirs_in_cwd() == 0);
+
+    return EXIT_SUCCESS;
+#endif
+}
+
+static char* all_tests(void) {
+    /* Tests when the dict_store data structure only stores data in memory */
+    RUN_TEST(test_dict_store_new_memory);
+
+    RUN_TEST(test_dict_store_introspection_memory); // It also tests get_capacity/get_storage_type/get_open_mode
+
+    RUN_TEST(test_dict_store_threshold);
+
+    RUN_TEST(test_dict_store_set_memory); // It also tests the iterator
+
+    RUN_TEST(test_dict_store_get_memory);
+
+    RUN_TEST(test_dict_store_contains_key_memory);
+
+    RUN_TEST(test_dict_store_key_normalization_memory);
+
+    RUN_TEST(test_dict_store_overwrite_memory);
+
+    RUN_TEST(test_dict_store_iter_count_memory);
+
+    RUN_TEST(test_dict_store_remove_memory);
+
+    RUN_TEST(test_dict_store_to_b2z_memory);
+
+    RUN_TEST(test_dict_store_to_from_buffer); // It also tests to_buffer/from_buffer
+
+    RUN_TEST(test_dict_store_invalid_params);
+
+    /* b2z tests */
+    RUN_TEST(test_dict_store_new_b2z);
+
+    RUN_TEST(test_dict_store_set_b2z);
+
+    RUN_TEST(test_dict_store_open_b2z);
+
+    RUN_TEST(test_dict_store_remove_b2z);
+
+    /* b2d tests */
+    RUN_TEST(test_dict_store_new_b2d);
+
+    RUN_TEST(test_dict_store_open_b2d);
+
+    RUN_TEST(test_dict_store_remove_b2d);
+
+    RUN_TEST(test_dict_store_remove_last_embedded);
+
+    RUN_TEST(test_dict_store_to_b2z);
+
+    RUN_TEST(test_dict_store_to_b2d);
+
+    RUN_TEST(test_dict_store_embed_basic);
+
+    RUN_TEST(test_dict_store_embed_b2z);
+
+    RUN_TEST(test_dict_store_embed_b2d);
+
+    RUN_TEST(test_dict_store_embed_b2d_ops);
+
+    RUN_TEST(test_dict_store_embed_b2z_ops);
+
+    RUN_TEST(test_dict_store_embed_overwrite);
+
+    RUN_TEST(test_dict_store_embed_empty_persist);
+
+    RUN_TEST(test_dict_store_embed_buffer_roundtrip);
+
+    RUN_TEST(test_dict_store_to_buffer_null_size);
+
+    RUN_TEST(test_dict_store_close_b2z_preserves_original);
+
+    RUN_TEST(test_dict_store_no_leftover_tmpdirs);
+
+    RUN_TEST(test_dict_store_embed_threshold_key);
+
+    return EXIT_SUCCESS;
+}
+
+int main(void) {
+    blosc2_init();
+
+    remove((const char*)archive_path);
+    remove_dir_recursive(dir_path);
+
+    s_setup_schunks();
+
+    const char* result = all_tests();
+    if (result != EXIT_SUCCESS) {
+        printf("(%s)\n", result);
+    } else {
+        printf(" ALL TESTS PASSED");
+    }
+    printf("\tTests run: %d\n", tests_run);
+
+    if (ds != NULL) {
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+    }
+
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        blosc2_schunk_free(b2_schunks[i]);
+    }
+
+    remove((const char*)archive_path);
+    remove_dir_recursive(dir_path);
+
+    blosc2_destroy();
+    return result != EXIT_SUCCESS;
+}

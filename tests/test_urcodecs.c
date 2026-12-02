@@ -160,9 +160,10 @@ CUTEST_TEST_TEST(urcodecs) {
 
   int dsize;
 
-  blosc2_codec udcodec;
+  blosc2_codec udcodec = BLOSC2_CODEC_DEFAULTS;
   udcodec.compname = "arange";
   udcodec.version = 1;
+  udcodec.max_expansion = 0;
   udcodec.encoder = codec_encoder;
   if (correct_backward) {
     udcodec.compcode = 250;
