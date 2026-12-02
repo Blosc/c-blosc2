@@ -30,7 +30,7 @@ int main(void) {
   const b2nd_array_t *inputs[2] = {x, y};
   b2nd_exec_error_t err = B2ND_EXEC_ERROR_INITIALIZER;
   assert(b2nd_eval("sin(x) * 2.5 + y", names, inputs, 2,
-                   NULL, NULL, NULL, NULL, NULL, &out, NULL, &err) == B2ND_EXEC_SUCCESS);
+                   NULL, &out, &err) == B2ND_EXEC_SUCCESS);
   double got[6];
   assert(b2nd_to_cbuffer(out, got, sizeof(got)) == BLOSC2_ERROR_SUCCESS);
   for (int i = 0; i < 6; i++) {

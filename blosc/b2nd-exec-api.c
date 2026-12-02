@@ -155,22 +155,13 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
 
 b2nd_exec_status_t b2nd_eval(const char *source, const char *const *names,
                              const b2nd_array_t *const *inputs, size_t ninputs,
-                             const b2nd_exec_options_t *exec_opts,
-                             const b2nd_expr_options_t *expr_opts,
-                             const b2nd_schedule_options_t *sched_opts,
-                             const b2nd_run_options_t *run_opts,
-                             b2nd_context_t *out_ctx, b2nd_array_t **out,
-                             b2nd_exec_report_t *report, b2nd_exec_error_t *error) {
+                             const b2nd_eval_options_t *options,
+                             b2nd_array_t **out, b2nd_exec_error_t *error) {
   (void)source;
   (void)names;
   (void)inputs;
   (void)ninputs;
-  (void)exec_opts;
-  (void)expr_opts;
-  (void)sched_opts;
-  (void)run_opts;
-  (void)out_ctx;
-  (void)report;
+  (void)options;
   if (out) {
     *out = NULL;
   }
@@ -179,22 +170,15 @@ b2nd_exec_status_t b2nd_eval(const char *source, const char *const *names,
 
 b2nd_exec_status_t b2nd_eval_into(const char *source, const char *const *names,
                                   const b2nd_operand_t *inputs, size_t ninputs,
-                                  const b2nd_exec_options_t *exec_opts,
-                                  const b2nd_expr_options_t *expr_opts,
-                                  const b2nd_schedule_options_t *sched_opts,
-                                  const b2nd_run_options_t *run_opts,
+                                  const b2nd_eval_options_t *options,
                                   const b2nd_output_t *output,
-                                  b2nd_exec_report_t *report, b2nd_exec_error_t *error) {
+                                  b2nd_exec_error_t *error) {
   (void)source;
   (void)names;
   (void)inputs;
   (void)ninputs;
-  (void)exec_opts;
-  (void)expr_opts;
-  (void)sched_opts;
-  (void)run_opts;
+  (void)options;
   (void)output;
-  (void)report;
   return stub_unsupported(error, "C-Blosc2 was built without MiniExpr execution support");
 }
 
@@ -2503,12 +2487,8 @@ static b2nd_context_t *api_derive_out_ctx(const b2nd_array_t *const *inputs, siz
 
 b2nd_exec_status_t b2nd_eval(const char *source, const char *const *names,
                              const b2nd_array_t *const *inputs, size_t ninputs,
-                             const b2nd_exec_options_t *exec_opts,
-                             const b2nd_expr_options_t *expr_opts,
-                             const b2nd_schedule_options_t *sched_opts,
-                             const b2nd_run_options_t *run_opts,
-                             b2nd_context_t *out_ctx, b2nd_array_t **out,
-                             b2nd_exec_report_t *report, b2nd_exec_error_t *error) {
+                             const b2nd_eval_options_t *options,
+                             b2nd_array_t **out, b2nd_exec_error_t *error) {
   if (out) {
     *out = NULL;
   }
@@ -2517,9 +2497,17 @@ b2nd_exec_status_t b2nd_eval(const char *source, const char *const *names,
     return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                          "Invalid b2nd_eval arguments");
   }
+  b2nd_eval_options_t ev = B2ND_EVAL_OPTIONS_INITIALIZER;
+  if (options) {
+    if (!api_copy_in(options, options->struct_size, B2ND_EVAL_OPTIONS_V1_SIZE,
+                     &ev, sizeof(ev))) {
+      return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
+                           "Invalid eval options struct_size");
+    }
+  }
   b2nd_expr_options_t xopts = B2ND_EXPR_OPTIONS_INITIALIZER;
-  if (expr_opts) {
-    if (!api_copy_in(expr_opts, expr_opts->struct_size, B2ND_EXPR_OPTIONS_V1_SIZE,
+  if (ev.expr_opts) {
+    if (!api_copy_in(ev.expr_opts, ev.expr_opts->struct_size, B2ND_EXPR_OPTIONS_V1_SIZE,
                      &xopts, sizeof(xopts))) {
       return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                            "Invalid expression options struct_size");
@@ -2555,13 +2543,13 @@ b2nd_exec_status_t b2nd_eval(const char *source, const char *const *names,
   b2nd_plan_t *plan = NULL;
   b2nd_exec_status_t st = b2nd_plan_from_expr(
       source, expr_ninputs ? specs : NULL, expr_ninputs,
-      exec_opts, expr_opts, &plan, error);
+      ev.exec_opts, ev.expr_opts, &plan, error);
   if (st != B2ND_EXEC_SUCCESS) {
     return st;
   }
   b2nd_schedule_t *sched = NULL;
   st = b2nd_schedule_create(plan, ninputs ? metas : NULL, ninputs,
-                            sched_opts, &sched, error);
+                            ev.sched_opts, &sched, error);
   if (st != B2ND_EXEC_SUCCESS) {
     b2nd_plan_free(plan);
     return st;
@@ -2572,7 +2560,7 @@ b2nd_exec_status_t b2nd_eval(const char *source, const char *const *names,
   b2nd_schedule_describe(sched, &sinfo, NULL, 0);
 
   b2nd_context_t *owned_ctx = NULL;
-  b2nd_context_t *use_ctx = out_ctx;
+  b2nd_context_t *use_ctx = ev.out_ctx;
   if (!use_ctx) {
     owned_ctx = api_derive_out_ctx(inputs, ninputs, sinfo.output_ndim,
                                    sinfo.output_shape, pinfo.dtype, pinfo.itemsize);
@@ -2597,7 +2585,7 @@ b2nd_exec_status_t b2nd_eval(const char *source, const char *const *names,
     b2nd_output_t out_desc = B2ND_OUTPUT_INITIALIZER;
     out_desc.kind = B2ND_OUTPUT_ARRAY;
     out_desc.as.array = dst;
-    st = b2nd_execute(sched, operands, ninputs, &out_desc, run_opts, report, error);
+    st = b2nd_execute(sched, operands, ninputs, &out_desc, ev.run_opts, ev.report, error);
     if (st != B2ND_EXEC_SUCCESS) {
       b2nd_free(dst);
       dst = NULL;
@@ -2622,7 +2610,7 @@ b2nd_exec_status_t b2nd_eval(const char *source, const char *const *names,
       stride *= (size_t)sinfo.output_shape[d];
     }
     st = b2nd_execute(sched, ninputs ? operands : NULL, ninputs, &out_desc,
-                      run_opts, report, error);
+                      ev.run_opts, ev.report, error);
     if (st == B2ND_EXEC_SUCCESS) {
       int rc = out_bytes
           ? b2nd_from_cbuffer(use_ctx, &dst, buf, (int64_t)out_bytes)
@@ -2650,20 +2638,25 @@ b2nd_exec_status_t b2nd_eval(const char *source, const char *const *names,
 
 b2nd_exec_status_t b2nd_eval_into(const char *source, const char *const *names,
                                   const b2nd_operand_t *inputs, size_t ninputs,
-                                  const b2nd_exec_options_t *exec_opts,
-                                  const b2nd_expr_options_t *expr_opts,
-                                  const b2nd_schedule_options_t *sched_opts,
-                                  const b2nd_run_options_t *run_opts,
+                                  const b2nd_eval_options_t *options,
                                   const b2nd_output_t *output,
-                                  b2nd_exec_report_t *report, b2nd_exec_error_t *error) {
+                                  b2nd_exec_error_t *error) {
   api_clear_error(error);
   if (!source || !output || (ninputs && (!inputs || !names)) || ninputs > B2ND_EXEC_MAX_INPUTS) {
     return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                          "Invalid b2nd_eval_into arguments");
   }
+  b2nd_eval_options_t ev = B2ND_EVAL_OPTIONS_INITIALIZER;
+  if (options) {
+    if (!api_copy_in(options, options->struct_size, B2ND_EVAL_OPTIONS_V1_SIZE,
+                     &ev, sizeof(ev))) {
+      return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
+                           "Invalid eval options struct_size");
+    }
+  }
   b2nd_expr_options_t xopts = B2ND_EXPR_OPTIONS_INITIALIZER;
-  if (expr_opts) {
-    if (!api_copy_in(expr_opts, expr_opts->struct_size, B2ND_EXPR_OPTIONS_V1_SIZE,
+  if (ev.expr_opts) {
+    if (!api_copy_in(ev.expr_opts, ev.expr_opts->struct_size, B2ND_EXPR_OPTIONS_V1_SIZE,
                      &xopts, sizeof(xopts))) {
       return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                            "Invalid expression options struct_size");
@@ -2735,15 +2728,15 @@ b2nd_exec_status_t b2nd_eval_into(const char *source, const char *const *names,
   b2nd_plan_t *plan = NULL;
   b2nd_exec_status_t st = b2nd_plan_from_expr(
       source, expr_ninputs ? specs : NULL, expr_ninputs,
-      exec_opts, expr_opts, &plan, error);
+      ev.exec_opts, ev.expr_opts, &plan, error);
   if (st != B2ND_EXEC_SUCCESS) {
     return st;
   }
   b2nd_schedule_t *sched = NULL;
   st = b2nd_schedule_create(plan, ninputs ? metas : NULL, ninputs,
-                            sched_opts, &sched, error);
+                            ev.sched_opts, &sched, error);
   if (st == B2ND_EXEC_SUCCESS) {
-    st = b2nd_execute(sched, inputs, ninputs, output, run_opts, report, error);
+    st = b2nd_execute(sched, inputs, ninputs, output, ev.run_opts, ev.report, error);
   }
   b2nd_schedule_free(sched);
   b2nd_plan_free(plan);

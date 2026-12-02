@@ -72,8 +72,7 @@ static void test_compression_only_stubs(void) {
   b2nd_exec_error_t trunc_err = B2ND_EXEC_ERROR_INITIALIZER;
   trunc_err.struct_size = B2ND_EXEC_ERROR_V1_SIZE - 1;
   trunc_err.status = B2ND_EXEC_SUCCESS;
-  assert(b2nd_eval("x + 1", NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, &out,
-                   NULL, &trunc_err) == B2ND_EXEC_ERR_UNSUPPORTED);
+  assert(b2nd_eval("x + 1", NULL, NULL, 0, NULL, &out, &trunc_err) == B2ND_EXEC_ERR_UNSUPPORTED);
   assert(out == NULL);
   assert(trunc_err.status == B2ND_EXEC_SUCCESS);
 
@@ -90,7 +89,7 @@ static void test_compression_only_stubs(void) {
          B2ND_EXEC_ERR_UNSUPPORTED);
   assert(!admitted);
   assert(b2nd_execute(NULL, NULL, 0, NULL, NULL, NULL, &err) == B2ND_EXEC_ERR_UNSUPPORTED);
-  assert(b2nd_eval_into("x", NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, &err) ==
+  assert(b2nd_eval_into("x", NULL, NULL, 0, NULL, NULL, &err) ==
          B2ND_EXEC_ERR_UNSUPPORTED);
   b2nd_schedule_free(NULL);
   b2nd_plan_free(NULL);
@@ -157,8 +156,10 @@ static void test_eval_and_reductions(void) {
   b2nd_array_t *out = NULL;
   b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
   b2nd_exec_error_t err = B2ND_EXEC_ERROR_INITIALIZER;
+  b2nd_eval_options_t ev_rep = B2ND_EVAL_OPTIONS_INITIALIZER;
+  ev_rep.report = &report;
   assert(b2nd_eval("sin(x) * 2.5 + y", names, inputs, 2,
-                   NULL, NULL, NULL, NULL, NULL, &out, &report, &err) == B2ND_EXEC_SUCCESS);
+                   &ev_rep, &out, &err) == B2ND_EXEC_SUCCESS);
   assert(out != NULL && out->ndim == 1 && out->shape[0] == 10);
   double got[10];
   assert(b2nd_to_cbuffer(out, got, sizeof(got)) == BLOSC2_ERROR_SUCCESS);
@@ -176,11 +177,12 @@ static void test_eval_and_reductions(void) {
   b2nd_expr_options_t xopts = B2ND_EXPR_OPTIONS_INITIALIZER;
   xopts.captures = &cap;
   xopts.ncaptures = 1;
+  b2nd_eval_options_t ev_xopts = B2ND_EVAL_OPTIONS_INITIALIZER;
+  ev_xopts.expr_opts = &xopts;
   const char *md_src =
       "def kernel(x, scale):\n"
       "    return x * scale + 1.0\n";
-  assert(b2nd_eval(md_src, names, inputs, 1, NULL, &xopts, NULL, NULL, NULL,
-                   &out, NULL, &err) == B2ND_EXEC_SUCCESS);
+  assert(b2nd_eval(md_src, names, inputs, 1, &ev_xopts, &out, &err) == B2ND_EXEC_SUCCESS);
   assert(b2nd_to_cbuffer(out, got, sizeof(got)) == BLOSC2_ERROR_SUCCESS);
   for (int i = 0; i < 10; i++) {
     assert(fabs(got[i] - (x_vals[i] * 3.0 + 1.0)) < 1e-12);
@@ -201,8 +203,8 @@ static void test_eval_and_reductions(void) {
   sum_opts.reduce.axes[0] = 0;
   sum_opts.reduce.keepdims = true;
   sum_opts.reduce.accumulator = B2ND_DTYPE_FLOAT64;
-  assert(b2nd_eval("m", m_names, m_inputs, 1, NULL, &sum_opts, NULL, NULL, NULL,
-                   &out, NULL, &err) == B2ND_EXEC_SUCCESS);
+  ev_xopts.expr_opts = &sum_opts;
+  assert(b2nd_eval("m", m_names, m_inputs, 1, &ev_xopts, &out, &err) == B2ND_EXEC_SUCCESS);
   assert(out->ndim == 2 && out->shape[0] == 1 && out->shape[1] == 3);
   double sum_col[3];
   assert(b2nd_to_cbuffer(out, sum_col, sizeof(sum_col)) == BLOSC2_ERROR_SUCCESS);
@@ -212,8 +214,8 @@ static void test_eval_and_reductions(void) {
 
   b2nd_expr_options_t argmax_opts = B2ND_EXPR_OPTIONS_INITIALIZER;
   argmax_opts.reduce.reduction = B2ND_REDUCTION_ARGMAX;
-  assert(b2nd_eval("m", m_names, m_inputs, 1, NULL, &argmax_opts, NULL, NULL, NULL,
-                   &out, NULL, &err) == B2ND_EXEC_SUCCESS);
+  ev_xopts.expr_opts = &argmax_opts;
+  assert(b2nd_eval("m", m_names, m_inputs, 1, &ev_xopts, &out, &err) == B2ND_EXEC_SUCCESS);
   assert(out->ndim == 0 && out->nitems == 1);
   int64_t argmax_idx = -1;
   assert(b2nd_to_cbuffer(out, &argmax_idx, sizeof(argmax_idx)) == BLOSC2_ERROR_SUCCESS);
@@ -224,8 +226,8 @@ static void test_eval_and_reductions(void) {
   b2nd_expr_options_t std_opts = B2ND_EXPR_OPTIONS_INITIALIZER;
   std_opts.reduce.reduction = B2ND_REDUCTION_STD;
   std_opts.reduce.ddof = 1.0;
-  assert(b2nd_eval("x", names, inputs, 1, NULL, &std_opts, NULL, NULL, NULL,
-                   &out, NULL, &err) == B2ND_EXEC_SUCCESS);
+  ev_xopts.expr_opts = &std_opts;
+  assert(b2nd_eval("x", names, inputs, 1, &ev_xopts, &out, &err) == B2ND_EXEC_SUCCESS);
   assert(out->ndim == 0);
   double std_got = 0.0;
   assert(b2nd_to_cbuffer(out, &std_got, sizeof(std_got)) == BLOSC2_ERROR_SUCCESS);
@@ -272,8 +274,9 @@ static void test_eval_and_reductions(void) {
   scalar_out.as.view.base = &min_out;
   scalar_out.as.view.capacity = sizeof(min_out);
   const char *w_names[2] = {"x", "mask"};
-  assert(b2nd_eval_into("x * 2.0", w_names, where_ops, 2, NULL, &min_opts,
-                        NULL, NULL, &scalar_out, NULL, &err) == B2ND_EXEC_SUCCESS);
+  ev_xopts.expr_opts = &min_opts;
+  assert(b2nd_eval_into("x * 2.0", w_names, where_ops, 2, &ev_xopts,
+                        &scalar_out, &err) == B2ND_EXEC_SUCCESS);
   assert(fabs(min_out - (x_vals[1] * 2.0)) < 1e-12);
 
   /* 5. Callback source -> callback sink + error propagation */
@@ -300,8 +303,11 @@ static void test_eval_and_reductions(void) {
 
   b2nd_schedule_options_t sopts = B2ND_SCHEDULE_OPTIONS_INITIALIZER;
   sopts.tile_items = 4;
-  assert(b2nd_eval_into("x + 5.0", names, &cb_in, 1, NULL, NULL, &sopts, NULL,
-                        &cb_out, &report, &err) == B2ND_EXEC_SUCCESS);
+  b2nd_eval_options_t ev_cb = B2ND_EVAL_OPTIONS_INITIALIZER;
+  ev_cb.sched_opts = &sopts;
+  ev_cb.report = &report;
+  assert(b2nd_eval_into("x + 5.0", names, &cb_in, 1, &ev_cb,
+                        &cb_out, &err) == B2ND_EXEC_SUCCESS);
   assert(src_st.calls == 3 && src_st.items == 10);
   assert(sink_st.calls == 3 && sink_st.items == 10);
   assert(report.read_items == 10 && report.write_items == 10);
@@ -310,8 +316,9 @@ static void test_eval_and_reductions(void) {
   }
 
   src_st = (test_cb_source_state){x_vals, 0, 0, 2};
-  assert(b2nd_eval_into("x + 5.0", names, &cb_in, 1, NULL, NULL, &sopts, NULL,
-                        &cb_out, NULL, &err) == B2ND_EXEC_ERR_SOURCE);
+  ev_cb.report = NULL;
+  assert(b2nd_eval_into("x + 5.0", names, &cb_in, 1, &ev_cb,
+                        &cb_out, &err) == B2ND_EXEC_ERR_SOURCE);
   assert(strstr(err.message, "simulated source error") != NULL);
 
   b2nd_free(m);

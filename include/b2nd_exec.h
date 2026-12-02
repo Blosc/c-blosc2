@@ -692,6 +692,21 @@ typedef struct {
   (offsetof(b2nd_exec_report_t, stage_reports_cap) + \
    sizeof(((b2nd_exec_report_t *)0)->stage_reports_cap))
 
+typedef struct {
+  size_t struct_size;
+  const b2nd_exec_options_t *exec_opts;
+  const b2nd_expr_options_t *expr_opts;
+  const b2nd_schedule_options_t *sched_opts;
+  const b2nd_run_options_t *run_opts;
+  b2nd_context_t *out_ctx;
+  b2nd_exec_report_t *report;
+} b2nd_eval_options_t;
+
+#define B2ND_EVAL_OPTIONS_INITIALIZER \
+  {sizeof(b2nd_eval_options_t), NULL, NULL, NULL, NULL, NULL, NULL}
+#define B2ND_EVAL_OPTIONS_V1_SIZE \
+  (offsetof(b2nd_eval_options_t, report) + sizeof(((b2nd_eval_options_t *)0)->report))
+
 /**
  * @brief Return whether this C-Blosc2 build includes numerical execution support.
  */
@@ -808,13 +823,8 @@ BLOSC_EXPORT b2nd_exec_status_t b2nd_eval(
     const char *const *names,
     const b2nd_array_t *const *inputs,
     size_t ninputs,
-    const b2nd_exec_options_t *exec_opts,
-    const b2nd_expr_options_t *expr_opts,
-    const b2nd_schedule_options_t *sched_opts,
-    const b2nd_run_options_t *run_opts,
-    b2nd_context_t *out_ctx,
+    const b2nd_eval_options_t *options,
     b2nd_array_t **out,
-    b2nd_exec_report_t *report,
     b2nd_exec_error_t *error);
 
 /**
@@ -825,12 +835,8 @@ BLOSC_EXPORT b2nd_exec_status_t b2nd_eval_into(
     const char *const *names,
     const b2nd_operand_t *inputs,
     size_t ninputs,
-    const b2nd_exec_options_t *exec_opts,
-    const b2nd_expr_options_t *expr_opts,
-    const b2nd_schedule_options_t *sched_opts,
-    const b2nd_run_options_t *run_opts,
+    const b2nd_eval_options_t *options,
     const b2nd_output_t *output,
-    b2nd_exec_report_t *report,
     b2nd_exec_error_t *error);
 
 #ifdef __cplusplus

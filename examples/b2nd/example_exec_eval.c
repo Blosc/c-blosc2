@@ -55,7 +55,7 @@ int main(void) {
   const b2nd_array_t *inputs[2] = {x, y};
   b2nd_exec_error_t err = B2ND_EXEC_ERROR_INITIALIZER;
   b2nd_exec_status_t st = b2nd_eval("sin(x) * 2.5 + y", names, inputs, 2,
-                                    NULL, NULL, NULL, NULL, NULL, &out, NULL, &err);
+                                    NULL, &out, &err);
   if (st != B2ND_EXEC_SUCCESS) {
     fprintf(stderr, "b2nd_eval failed: %s\n", err.message);
     b2nd_free(x);
