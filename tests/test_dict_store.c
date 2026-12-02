@@ -1848,6 +1848,47 @@ static char* test_dict_store_no_leftover_tmpdirs(void) {
 #endif
 }
 
+static char* test_dict_store_open_udio_with_embed(void) {
+    int rc = s_generate_b2d(dir_path);
+    mu_assert("ERROR: Could not generate B2D", rc == 0);
+
+    blosc2_io io = blosc2_get_blosc2_io_defaults();
+    blosc2_stdio_mmap* mmap_file = malloc(sizeof(blosc2_stdio_mmap));
+    mu_assert("ERROR: Could not allcate memory for blosc2_stdio_mmap", mmap_file != NULL);
+    mmap_file->needs_free = true;
+    mmap_file->mode = "r";
+    io.id = BLOSC2_IO_FILESYSTEM_MMAP;
+
+    rc = blosc2_dict_store_open_udio(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDONLY, &io);
+    mu_assert("ERROR: Could not open directory", rc == 0);
+    mu_assert("ERROR: Length was wrong", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        blosc2_store_value value = {0};
+        mu_assert("ERROR: Could not get element",
+            blosc2_dict_store_get(ds, (const uint8_t*)paths[i], &value) == 0);
+        blosc2_store_value_free(&value);
+    }
+
+    mu_assert("ERROR: Could not close DictStore", blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+
+    rc = blosc2_dict_store_open_udio(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDWR, &io);
+    mu_assert("ERROR: Could not open directory", rc == 0);
+    mu_assert("ERROR: Length was wrong", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        blosc2_store_value value = {0};
+        mu_assert("ERROR: Could not get element",
+            blosc2_dict_store_get(ds, (const uint8_t*)paths[i], &value) == 0);
+        blosc2_store_value_free(&value);
+    }
+
+    mu_assert("ERROR: Could not close DictStore", blosc2_dict_store_close(ds) == 0);
+
+    return EXIT_SUCCESS;
+}
+
 static char* all_tests(void) {
     /* Tests when the dict_store data structure only stores data in memory */
     RUN_TEST(test_dict_store_new_memory);
@@ -1919,6 +1960,8 @@ static char* all_tests(void) {
     RUN_TEST(test_dict_store_no_leftover_tmpdirs);
 
     RUN_TEST(test_dict_store_embed_threshold_key);
+
+    RUN_TEST(test_dict_store_open_udio_with_embed);
 
     return EXIT_SUCCESS;
 }
