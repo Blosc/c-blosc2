@@ -465,6 +465,31 @@ static b2nd_exec_status_t api_read_reduce_opts(const b2nd_reduce_options_t *in,
   return B2ND_EXEC_SUCCESS;
 }
 
+static b2nd_fp_mode_t api_fp_mode_from_name(const char *name) {
+  if (!name) return B2ND_FP_MODE_DEFAULT;
+  if (strcmp(name, "strict") == 0) return B2ND_FP_MODE_STRICT;
+  if (strcmp(name, "contract") == 0) return B2ND_FP_MODE_CONTRACT;
+  if (strcmp(name, "fast") == 0) return B2ND_FP_MODE_FAST;
+  return B2ND_FP_MODE_DEFAULT;
+}
+
+static b2nd_math_backend_t api_math_backend_from_name(const char *name) {
+  if (!name) return B2ND_MATH_DEFAULT;
+  if (strcmp(name, "auto") == 0) return B2ND_MATH_AUTO;
+  if (strcmp(name, "system") == 0) return B2ND_MATH_SYSTEM;
+  if (strcmp(name, "sleef") == 0) return B2ND_MATH_SLEEF;
+  if (strcmp(name, "accelerate") == 0) return B2ND_MATH_ACCELERATE;
+  if (strcmp(name, "scalar") == 0) return B2ND_MATH_SCALAR;
+  return B2ND_MATH_DEFAULT;
+}
+
+static b2nd_math_accuracy_t api_math_accuracy_from_name(const char *name) {
+  if (!name) return B2ND_ACCURACY_DEFAULT;
+  if (strcmp(name, "u10") == 0) return B2ND_ACCURACY_U10;
+  if (strcmp(name, "u35") == 0) return B2ND_ACCURACY_U35;
+  return B2ND_ACCURACY_DEFAULT;
+}
+
 static void api_fill_plan_info(const b2nd_exec_plan_info *native, size_t nstages,
                                b2nd_exec_op root_op, b2nd_plan_info_t *out) {
   *out = (b2nd_plan_info_t)B2ND_PLAN_INFO_INITIALIZER;
@@ -491,9 +516,9 @@ static void api_fill_plan_info(const b2nd_exec_plan_info *native, size_t nstages
     memcpy(out->axes, native->axes, native->naxes * sizeof(int));
   }
   out->where_slot = native->where_slot;
-  out->fp_mode = native->fp_mode;
-  out->math_backend = native->math_backend;
-  out->math_accuracy = native->sleef_accuracy;
+  out->fp_mode = api_fp_mode_from_name(native->fp_mode);
+  out->math_backend = api_math_backend_from_name(native->math_backend);
+  out->math_accuracy = api_math_accuracy_from_name(native->sleef_accuracy);
 }
 
 static void api_fill_sched_info(const b2nd_exec_schedule_info *native, size_t nstages,

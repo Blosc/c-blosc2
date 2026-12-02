@@ -545,15 +545,16 @@ typedef struct {
   size_t naxes;
   int axes[B2ND_EXEC_MAX_RANK];
   size_t where_slot;
-  const char *fp_mode;
-  const char *math_backend;
-  const char *math_accuracy;
+  b2nd_fp_mode_t fp_mode;
+  b2nd_math_backend_t math_backend;
+  b2nd_math_accuracy_t math_accuracy;
 } b2nd_plan_info_t;
 
 #define B2ND_PLAN_INFO_INITIALIZER \
   {sizeof(b2nd_plan_info_t), B2ND_DTYPE_AUTO, 0, 0, 0, false, false, false, false, \
    B2ND_CARDINALITY_INFER, 0, B2ND_DTYPE_AUTO, 0, B2ND_REDUCTION_NONE, 0, false, \
-   false, false, false, 0, {0}, 0, NULL, NULL, NULL}
+   false, false, false, 0, {0}, 0, B2ND_FP_MODE_DEFAULT, B2ND_MATH_DEFAULT, \
+   B2ND_ACCURACY_DEFAULT}
 #define B2ND_PLAN_INFO_V1_SIZE \
   (offsetof(b2nd_plan_info_t, math_accuracy) + sizeof(((b2nd_plan_info_t *)0)->math_accuracy))
 
