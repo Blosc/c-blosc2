@@ -112,12 +112,22 @@ b2nd_exec_status_t b2nd_schedule_create(const b2nd_plan_t *plan,
 }
 
 b2nd_exec_status_t b2nd_schedule_describe(const b2nd_schedule_t *schedule,
-                                          b2nd_schedule_info_t *out,
-                                          b2nd_stage_info_t *stages, size_t stages_cap) {
+                                          b2nd_schedule_info_t *out) {
   (void)schedule;
   (void)out;
-  (void)stages;
-  (void)stages_cap;
+  return B2ND_EXEC_ERR_UNSUPPORTED;
+}
+
+b2nd_exec_status_t b2nd_schedule_describe_stage(const b2nd_schedule_t *schedule,
+                                                size_t stage,
+                                                b2nd_stage_info_t *info,
+                                                b2nd_plan_info_t *plan_out,
+                                                b2nd_schedule_info_t *sched_out) {
+  (void)schedule;
+  (void)stage;
+  (void)info;
+  (void)plan_out;
+  (void)sched_out;
   return B2ND_EXEC_ERR_UNSUPPORTED;
 }
 
@@ -643,8 +653,8 @@ b2nd_exec_status_t b2nd_plan_from_expr(const char *source, const b2nd_exec_input
     }
   }
   b2nd_exec_reduce_opts_t ropts = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
-  if (xopts.reduce.struct_size != 0) {
-    st = api_read_reduce_opts(&xopts.reduce, &ropts, error);
+  if (xopts.reduce) {
+    st = api_read_reduce_opts(xopts.reduce, &ropts, error);
     if (st != B2ND_EXEC_SUCCESS) {
       return st;
     }
@@ -1315,23 +1325,13 @@ b2nd_exec_status_t b2nd_schedule_create(const b2nd_plan_t *plan,
 }
 
 b2nd_exec_status_t b2nd_schedule_describe(const b2nd_schedule_t *schedule,
-                                          b2nd_schedule_info_t *out,
-                                          b2nd_stage_info_t *stages, size_t stages_cap) {
+                                          b2nd_schedule_info_t *out) {
   if (!schedule || !out || out->struct_size < B2ND_SCHEDULE_INFO_V1_SIZE) {
     return B2ND_EXEC_ERR_INVALID_ARG;
   }
   b2nd_plan_info_t pinfo = B2ND_PLAN_INFO_INITIALIZER;
   if (b2nd_plan_describe(schedule->owner, &pinfo) != B2ND_EXEC_SUCCESS) {
     return B2ND_EXEC_ERR_INVALID_ARG;
-  }
-  size_t nstages = pinfo.nstages;
-  if (stages_cap && !stages) {
-    return B2ND_EXEC_ERR_INVALID_ARG;
-  }
-  for (size_t s = 0; s < stages_cap && s < nstages; s++) {
-    if (stages[s].struct_size < B2ND_STAGE_INFO_V1_SIZE) {
-      return B2ND_EXEC_ERR_INVALID_ARG;
-    }
   }
   b2nd_schedule_info_t local;
   if (!schedule->is_staged) {
@@ -1343,19 +1343,10 @@ b2nd_exec_status_t b2nd_schedule_describe(const b2nd_schedule_t *schedule,
     api_fill_sched_info(&sinfo, 1, 0, pinfo.dtype, pinfo.itemsize,
                         schedule->is_partition, &local);
     api_copy_out(&local, sizeof(local), B2ND_SCHEDULE_INFO_V1_SIZE, out, out->struct_size);
-    if (stages && stages_cap >= 1) {
-      b2nd_stage_info_t s_local = B2ND_STAGE_INFO_INITIALIZER;
-      s_local.node = UINT32_MAX;
-      s_local.last_consumer = SIZE_MAX;
-      s_local.output_bytes = sinfo.output_items * pinfo.itemsize;
-      s_local.plan = pinfo;
-      s_local.schedule = local;
-      api_copy_out(&s_local, sizeof(s_local), B2ND_STAGE_INFO_V1_SIZE,
-                   &stages[0], stages[0].struct_size);
-    }
     return B2ND_EXEC_SUCCESS;
   }
 
+  size_t nstages = pinfo.nstages;
   size_t intermediate_bytes = 0;
   b2nd_exec_stage_info last_sinfo = {0};
   for (size_t s = 0; s < nstages; s++) {
@@ -1367,30 +1358,76 @@ b2nd_exec_status_t b2nd_schedule_describe(const b2nd_schedule_t *schedule,
       intermediate_bytes += sinfo.output_bytes;
     }
     last_sinfo = sinfo;
-    if (stages && s < stages_cap) {
-      b2nd_stage_info_t s_local = B2ND_STAGE_INFO_INITIALIZER;
-      const b2nd_exec_plan *child = NULL;
-      const int *src = NULL;
-      size_t cnt = 0;
-      uint32_t node = UINT32_MAX;
-      b2nd_exec_op child_op = B2ND_EXEC_INPUT;
-      if (b2nd_exec_staged_child(schedule->owner->staged, s, &child, &src, &cnt, &node) == ME_SUCCESS) {
-        child_op = b2nd_exec_plan_root_op(child);
-      }
-      s_local.node = sinfo.node;
-      s_local.last_consumer = sinfo.last_consumer;
-      s_local.output_bytes = sinfo.output_bytes;
-      api_fill_plan_info(&sinfo.plan, 1, child_op, &s_local.plan);
-      api_fill_sched_info(&sinfo.schedule, 1, 0, s_local.plan.dtype,
-                          s_local.plan.itemsize, false, &s_local.schedule);
-      api_copy_out(&s_local, sizeof(s_local), B2ND_STAGE_INFO_V1_SIZE,
-                   &stages[s], stages[s].struct_size);
-    }
   }
   api_fill_sched_info(&last_sinfo.schedule, nstages, intermediate_bytes,
                       pinfo.dtype, pinfo.itemsize, false, &local);
   local.schedule_metadata_bytes += sizeof(*schedule);
   api_copy_out(&local, sizeof(local), B2ND_SCHEDULE_INFO_V1_SIZE, out, out->struct_size);
+  return B2ND_EXEC_SUCCESS;
+}
+
+b2nd_exec_status_t b2nd_schedule_describe_stage(const b2nd_schedule_t *schedule,
+                                                size_t stage,
+                                                b2nd_stage_info_t *info,
+                                                b2nd_plan_info_t *plan_out,
+                                                b2nd_schedule_info_t *sched_out) {
+  if (!schedule ||
+      (info && info->struct_size < B2ND_STAGE_INFO_V1_SIZE) ||
+      (plan_out && plan_out->struct_size < B2ND_PLAN_INFO_V1_SIZE) ||
+      (sched_out && sched_out->struct_size < B2ND_SCHEDULE_INFO_V1_SIZE)) {
+    return B2ND_EXEC_ERR_INVALID_ARG;
+  }
+  b2nd_plan_info_t pinfo = B2ND_PLAN_INFO_INITIALIZER;
+  if (b2nd_plan_describe(schedule->owner, &pinfo) != B2ND_EXEC_SUCCESS ||
+      stage >= pinfo.nstages) {
+    return B2ND_EXEC_ERR_INVALID_ARG;
+  }
+  b2nd_stage_info_t st_local = B2ND_STAGE_INFO_INITIALIZER;
+  b2nd_plan_info_t plan_local = B2ND_PLAN_INFO_INITIALIZER;
+  b2nd_schedule_info_t sched_local = B2ND_SCHEDULE_INFO_INITIALIZER;
+  if (!schedule->is_staged) {
+    b2nd_exec_schedule_info sinfo = {0};
+    me_status mst = b2nd_exec_describe_schedule(schedule->single, &sinfo);
+    if (mst != ME_SUCCESS) {
+      return me_to_api_status(mst);
+    }
+    st_local.node = UINT32_MAX;
+    st_local.last_consumer = SIZE_MAX;
+    st_local.output_bytes = sinfo.output_items * pinfo.itemsize;
+    plan_local = pinfo;
+    api_fill_sched_info(&sinfo, 1, 0, pinfo.dtype, pinfo.itemsize,
+                        schedule->is_partition, &sched_local);
+  } else {
+    b2nd_exec_stage_info sinfo = {0};
+    if (b2nd_exec_staged_describe(schedule->staged, stage, &sinfo) != ME_SUCCESS) {
+      return B2ND_EXEC_ERR_INVALID_ARG;
+    }
+    const b2nd_exec_plan *child = NULL;
+    const int *src = NULL;
+    size_t cnt = 0;
+    uint32_t node = UINT32_MAX;
+    b2nd_exec_op child_op = B2ND_EXEC_INPUT;
+    if (b2nd_exec_staged_child(schedule->owner->staged, stage, &child, &src, &cnt, &node) == ME_SUCCESS) {
+      child_op = b2nd_exec_plan_root_op(child);
+    }
+    st_local.node = sinfo.node;
+    st_local.last_consumer = sinfo.last_consumer;
+    st_local.output_bytes = sinfo.output_bytes;
+    api_fill_plan_info(&sinfo.plan, 1, child_op, &plan_local);
+    api_fill_sched_info(&sinfo.schedule, 1, 0, plan_local.dtype,
+                        plan_local.itemsize, false, &sched_local);
+  }
+  if (info) {
+    api_copy_out(&st_local, sizeof(st_local), B2ND_STAGE_INFO_V1_SIZE, info, info->struct_size);
+  }
+  if (plan_out) {
+    api_copy_out(&plan_local, sizeof(plan_local), B2ND_PLAN_INFO_V1_SIZE,
+                 plan_out, plan_out->struct_size);
+  }
+  if (sched_out) {
+    api_copy_out(&sched_local, sizeof(sched_local), B2ND_SCHEDULE_INFO_V1_SIZE,
+                 sched_out, sched_out->struct_size);
+  }
   return B2ND_EXEC_SUCCESS;
 }
 
@@ -1712,7 +1749,7 @@ b2nd_exec_status_t b2nd_schedule_admit(const b2nd_schedule_t *schedule,
   b2nd_plan_info_t pinfo = B2ND_PLAN_INFO_INITIALIZER;
   b2nd_schedule_info_t sinfo = B2ND_SCHEDULE_INFO_INITIALIZER;
   if (b2nd_plan_describe(schedule->owner, &pinfo) != B2ND_EXEC_SUCCESS ||
-      b2nd_schedule_describe(schedule, &sinfo, NULL, 0) != B2ND_EXEC_SUCCESS) {
+      b2nd_schedule_describe(schedule, &sinfo) != B2ND_EXEC_SUCCESS) {
     return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                          "Invalid schedule metadata");
   }
@@ -2089,7 +2126,7 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
   b2nd_plan_info_t pinfo = B2ND_PLAN_INFO_INITIALIZER;
   b2nd_schedule_info_t sinfo = B2ND_SCHEDULE_INFO_INITIALIZER;
   if (b2nd_plan_describe(schedule->owner, &pinfo) != B2ND_EXEC_SUCCESS ||
-      b2nd_schedule_describe(schedule, &sinfo, NULL, 0) != B2ND_EXEC_SUCCESS) {
+      b2nd_schedule_describe(schedule, &sinfo) != B2ND_EXEC_SUCCESS) {
     return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                          "Invalid schedule metadata");
   }
@@ -2513,7 +2550,14 @@ b2nd_exec_status_t b2nd_eval(const char *source, const char *const *names,
                            "Invalid expression options struct_size");
     }
   }
-  bool has_where = xopts.reduce.struct_size != 0 && xopts.reduce.has_where_slot;
+  b2nd_exec_reduce_opts_t ropts = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  if (xopts.reduce) {
+    b2nd_exec_status_t rst = api_read_reduce_opts(xopts.reduce, &ropts, error);
+    if (rst != B2ND_EXEC_SUCCESS) {
+      return rst;
+    }
+  }
+  bool has_where = ropts.has_where_slot;
   if (has_where && !ninputs) {
     return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                          "Reduction where mask requires an explicit Boolean trailing input");
@@ -2557,7 +2601,7 @@ b2nd_exec_status_t b2nd_eval(const char *source, const char *const *names,
   b2nd_plan_info_t pinfo = B2ND_PLAN_INFO_INITIALIZER;
   b2nd_schedule_info_t sinfo = B2ND_SCHEDULE_INFO_INITIALIZER;
   b2nd_plan_describe(plan, &pinfo);
-  b2nd_schedule_describe(sched, &sinfo, NULL, 0);
+  b2nd_schedule_describe(sched, &sinfo);
 
   b2nd_context_t *owned_ctx = NULL;
   b2nd_context_t *use_ctx = ev.out_ctx;
@@ -2662,7 +2706,14 @@ b2nd_exec_status_t b2nd_eval_into(const char *source, const char *const *names,
                            "Invalid expression options struct_size");
     }
   }
-  bool has_where = xopts.reduce.struct_size != 0 && xopts.reduce.has_where_slot;
+  b2nd_exec_reduce_opts_t ropts = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  if (xopts.reduce) {
+    b2nd_exec_status_t rst = api_read_reduce_opts(xopts.reduce, &ropts, error);
+    if (rst != B2ND_EXEC_SUCCESS) {
+      return rst;
+    }
+  }
+  bool has_where = ropts.has_where_slot;
   if (has_where && !ninputs) {
     return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                          "Reduction where mask requires an explicit Boolean trailing input");

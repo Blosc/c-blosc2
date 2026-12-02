@@ -84,7 +84,8 @@ static void test_compression_only_stubs(void) {
   assert(b2nd_schedule_create(NULL, NULL, 0, NULL, &sched, &err) ==
          B2ND_EXEC_ERR_UNSUPPORTED);
   assert(sched == NULL);
-  assert(b2nd_schedule_describe(NULL, NULL, NULL, 0) == B2ND_EXEC_ERR_UNSUPPORTED);
+  assert(b2nd_schedule_describe(NULL, NULL) == B2ND_EXEC_ERR_UNSUPPORTED);
+  assert(b2nd_schedule_describe_stage(NULL, 0, NULL, NULL, NULL) == B2ND_EXEC_ERR_UNSUPPORTED);
   assert(b2nd_schedule_admit(NULL, NULL, 0, NULL, &admitted, &err) ==
          B2ND_EXEC_ERR_UNSUPPORTED);
   assert(!admitted);
@@ -196,13 +197,15 @@ static void test_eval_and_reductions(void) {
   const char *m_names[1] = {"m"};
   const b2nd_array_t *m_inputs[1] = {m};
 
+  b2nd_exec_reduce_opts_t sum_red = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  sum_red.reduction = B2ND_REDUCTION_SUM;
+  sum_red.has_axes = true;
+  sum_red.naxes = 1;
+  sum_red.axes[0] = 0;
+  sum_red.keepdims = true;
+  sum_red.accumulator = B2ND_DTYPE_FLOAT64;
   b2nd_expr_options_t sum_opts = B2ND_EXPR_OPTIONS_INITIALIZER;
-  sum_opts.reduce.reduction = B2ND_REDUCTION_SUM;
-  sum_opts.reduce.has_axes = true;
-  sum_opts.reduce.naxes = 1;
-  sum_opts.reduce.axes[0] = 0;
-  sum_opts.reduce.keepdims = true;
-  sum_opts.reduce.accumulator = B2ND_DTYPE_FLOAT64;
+  sum_opts.reduce = &sum_red;
   ev_xopts.expr_opts = &sum_opts;
   assert(b2nd_eval("m", m_names, m_inputs, 1, &ev_xopts, &out, &err) == B2ND_EXEC_SUCCESS);
   assert(out->ndim == 2 && out->shape[0] == 1 && out->shape[1] == 3);
@@ -212,8 +215,10 @@ static void test_eval_and_reductions(void) {
   b2nd_free(out);
   out = NULL;
 
+  b2nd_exec_reduce_opts_t argmax_red = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  argmax_red.reduction = B2ND_REDUCTION_ARGMAX;
   b2nd_expr_options_t argmax_opts = B2ND_EXPR_OPTIONS_INITIALIZER;
-  argmax_opts.reduce.reduction = B2ND_REDUCTION_ARGMAX;
+  argmax_opts.reduce = &argmax_red;
   ev_xopts.expr_opts = &argmax_opts;
   assert(b2nd_eval("m", m_names, m_inputs, 1, &ev_xopts, &out, &err) == B2ND_EXEC_SUCCESS);
   assert(out->ndim == 0 && out->nitems == 1);
@@ -223,9 +228,11 @@ static void test_eval_and_reductions(void) {
   b2nd_free(out);
   out = NULL;
 
+  b2nd_exec_reduce_opts_t std_red = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  std_red.reduction = B2ND_REDUCTION_STD;
+  std_red.ddof = 1.0;
   b2nd_expr_options_t std_opts = B2ND_EXPR_OPTIONS_INITIALIZER;
-  std_opts.reduce.reduction = B2ND_REDUCTION_STD;
-  std_opts.reduce.ddof = 1.0;
+  std_opts.reduce = &std_red;
   ev_xopts.expr_opts = &std_opts;
   assert(b2nd_eval("x", names, inputs, 1, &ev_xopts, &out, &err) == B2ND_EXEC_SUCCESS);
   assert(out->ndim == 0);
@@ -242,14 +249,16 @@ static void test_eval_and_reductions(void) {
   /* 4. b2nd_eval_into: mixed view + array with trailing where mask into view */
   uint8_t mask[10] = {0, 1, 0, 1, 0, 0, 0, 0, 0, 0};
   double min_init = 100.0;
+  b2nd_exec_reduce_opts_t min_red = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  min_red.reduction = B2ND_REDUCTION_MIN;
+  min_red.has_initial = true;
+  min_red.initial_dtype = B2ND_DTYPE_FLOAT64;
+  min_red.initial_category = B2ND_CAPTURE_TYPED;
+  min_red.initial_size = sizeof(double);
+  memcpy(min_red.initial_scalar, &min_init, sizeof(min_init));
+  min_red.has_where_slot = true;
   b2nd_expr_options_t min_opts = B2ND_EXPR_OPTIONS_INITIALIZER;
-  min_opts.reduce.reduction = B2ND_REDUCTION_MIN;
-  min_opts.reduce.has_initial = true;
-  min_opts.reduce.initial_dtype = B2ND_DTYPE_FLOAT64;
-  min_opts.reduce.initial_category = B2ND_CAPTURE_TYPED;
-  min_opts.reduce.initial_size = sizeof(double);
-  memcpy(min_opts.reduce.initial_scalar, &min_init, sizeof(min_init));
-  min_opts.reduce.has_where_slot = true;
+  min_opts.reduce = &min_red;
 
   b2nd_operand_t where_ops[2] = {B2ND_OPERAND_INITIALIZER, B2ND_OPERAND_INITIALIZER};
   where_ops[0].kind = B2ND_OPERAND_VIEW;
@@ -377,10 +386,11 @@ static void test_graph_compose_lifetimes_and_abi(void) {
   b2nd_plan_free(gplan);
 
   b2nd_schedule_info_t sinfo = B2ND_SCHEDULE_INFO_INITIALIZER;
-  b2nd_stage_info_t stage_infos[2] = {B2ND_STAGE_INFO_INITIALIZER, B2ND_STAGE_INFO_INITIALIZER};
-  assert(b2nd_schedule_describe(gsched, &sinfo, stage_infos, 2) == B2ND_EXEC_SUCCESS);
+  b2nd_stage_info_t stage0_sched = B2ND_STAGE_INFO_INITIALIZER;
+  assert(b2nd_schedule_describe(gsched, &sinfo) == B2ND_EXEC_SUCCESS);
+  assert(b2nd_schedule_describe_stage(gsched, 0, &stage0_sched, NULL, NULL) == B2ND_EXEC_SUCCESS);
   assert(sinfo.nstages == 2 && sinfo.intermediate_bytes == sizeof(double));
-  assert(stage_infos[0].last_consumer == 1);
+  assert(stage0_sched.last_consumer == 1);
 
   double in_buf[6] = {1, 2, 3, 4, 5, 6};
   double out_buf[6] = {0};

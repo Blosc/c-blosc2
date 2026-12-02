@@ -7,8 +7,10 @@ int main(void) {
     blosc2_init();
     assert(b2nd_plan_borrow_map_kernel(NULL) == NULL);
     b2nd_exec_input_spec_t input = {"x", B2ND_DTYPE_FLOAT64, 8};
+    b2nd_exec_reduce_opts_t sum_reduce = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+    sum_reduce.reduction = B2ND_REDUCTION_SUM;
     b2nd_expr_options_t options = B2ND_EXPR_OPTIONS_INITIALIZER;
-    options.reduce.reduction = B2ND_REDUCTION_SUM;
+    options.reduce = &sum_reduce;
     b2nd_plan_t *plan = NULL;
     b2nd_exec_error_t error = B2ND_EXEC_ERROR_INITIALIZER;
     assert(b2nd_plan_from_expr("x + 1", &input, 1, NULL, &options, &plan, &error) == B2ND_EXEC_SUCCESS);

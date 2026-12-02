@@ -329,12 +329,12 @@ typedef struct {
   uint32_t reserved;
   const b2nd_exec_capture_t *captures;
   size_t ncaptures;
-  b2nd_exec_reduce_opts_t reduce;
+  const b2nd_exec_reduce_opts_t *reduce;
 } b2nd_expr_options_t;
 
 #define B2ND_EXPR_OPTIONS_INITIALIZER \
   {sizeof(b2nd_expr_options_t), B2ND_EXEC_LANG_AUTO, B2ND_DTYPE_AUTO, 0, \
-   B2ND_CARDINALITY_INFER, 0, 0, 0, NULL, 0, B2ND_EXEC_REDUCE_OPTS_INITIALIZER}
+   B2ND_CARDINALITY_INFER, 0, 0, 0, NULL, 0, NULL}
 #define B2ND_EXPR_OPTIONS_V1_SIZE \
   (offsetof(b2nd_expr_options_t, reduce) + sizeof(((b2nd_expr_options_t *)0)->reduce))
 
@@ -602,15 +602,12 @@ typedef struct {
   uint32_t reserved;
   size_t last_consumer;
   size_t output_bytes;
-  b2nd_plan_info_t plan;
-  b2nd_schedule_info_t schedule;
 } b2nd_stage_info_t;
 
 #define B2ND_STAGE_INFO_INITIALIZER \
-  {sizeof(b2nd_stage_info_t), UINT32_MAX, 0, SIZE_MAX, 0, \
-   B2ND_PLAN_INFO_INITIALIZER, B2ND_SCHEDULE_INFO_INITIALIZER}
+  {sizeof(b2nd_stage_info_t), UINT32_MAX, 0, SIZE_MAX, 0}
 #define B2ND_STAGE_INFO_V1_SIZE \
-  (offsetof(b2nd_stage_info_t, schedule) + sizeof(((b2nd_stage_info_t *)0)->schedule))
+  (offsetof(b2nd_stage_info_t, output_bytes) + sizeof(((b2nd_stage_info_t *)0)->output_bytes))
 
 typedef struct {
   size_t struct_size;
@@ -779,13 +776,23 @@ BLOSC_EXPORT b2nd_exec_status_t b2nd_schedule_create(
     b2nd_exec_error_t *error);
 
 /**
- * @brief Query resolved schedule metadata and optional per-stage schedule information.
+ * @brief Query resolved top-level schedule metadata.
  */
 BLOSC_EXPORT b2nd_exec_status_t b2nd_schedule_describe(
     const b2nd_schedule_t *schedule,
-    b2nd_schedule_info_t *out,
-    b2nd_stage_info_t *stages,
-    size_t stages_cap);
+    b2nd_schedule_info_t *out);
+
+/**
+ * @brief Query a single stage's schedule metadata, plan metadata, and stage summary.
+ *
+ * Any of info, plan_out, or sched_out may be NULL when not needed.
+ */
+BLOSC_EXPORT b2nd_exec_status_t b2nd_schedule_describe_stage(
+    const b2nd_schedule_t *schedule,
+    size_t stage,
+    b2nd_stage_info_t *info,
+    b2nd_plan_info_t *plan_out,
+    b2nd_schedule_info_t *sched_out);
 
 /**
  * @brief Perform metadata-only admission to check whether concrete operands/output are supported.
