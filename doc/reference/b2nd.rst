@@ -68,7 +68,7 @@ a partial file, which the caller may remove.
 These constructors work in ordinary builds without extra dependencies. To use
 miniexpr's ahead-of-time SIMD ramp kernels, configure with
 ``-DBLOSC2_MINIEXPR_ROOT=/path/to/miniexpr``. This optional dependency must already
-be built, including ``miniexpr_artifact``; the path may be a source tree with
+be built; the path may be a source tree with
 libraries under ``build/``, or an installation with headers/libraries under
 ``include/`` and ``lib/``. No miniexpr types appear in the public API.
 

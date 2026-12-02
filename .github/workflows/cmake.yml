@@ -38,7 +38,6 @@ jobs:
           -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/parent-install"
         cmake --build build-parent-consumer
         ctest --test-dir build-parent-consumer --output-on-failure
-        test -z "$(find build-parent "$RUNNER_TEMP/parent-install" -iname '*yyjson*' -print)"
 
   wasm32:
     name: Emscripten WASM32

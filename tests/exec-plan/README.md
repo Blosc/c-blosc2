@@ -45,7 +45,7 @@ nearest rounding, gradual-underflow validation and caller-state restoration.
 Raise masks check the final map/reducer flag union after traversal, matching
 the comparison graph executor rather than changing failure timing per tile.
 
-Build/install miniexpr with `MINIEXPR_BUILD_ARTIFACT=OFF`, then:
+Build/install miniexpr, then:
 
 ```sh
 cmake -S tests/exec-plan -B <build> -DCMAKE_PREFIX_PATH=<miniexpr-prefix>
