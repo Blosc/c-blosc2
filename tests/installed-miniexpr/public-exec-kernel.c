@@ -21,7 +21,7 @@ int main(void) {
                             &sig, NULL, &owned, NULL) == ME_SUCCESS);
 
   /* Failure on take_ownership=true must leave caller's kernel pointer untouched. */
-  b2nd_exec_reduce_opts_t bad_ropts = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  b2nd_exec_reduce_options_t bad_ropts = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
   bad_ropts.reduction = B2ND_REDUCTION_VAR;
   bad_ropts.ddof = -1.0;
   b2nd_plan_t *plan = NULL;
@@ -66,7 +66,7 @@ int main(void) {
   /* Borrowed kernel + masked sum reduction with explicit accumulator */
   me_kernel *borrowed = NULL;
   assert(me_prepare_formula("x", &sig, NULL, &borrowed, NULL) == ME_SUCCESS);
-  b2nd_exec_reduce_opts_t ropts = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  b2nd_exec_reduce_options_t ropts = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
   ropts.reduction = B2ND_REDUCTION_SUM;
   ropts.has_where_slot = true;
   ropts.accumulator = B2ND_DTYPE_FLOAT64;

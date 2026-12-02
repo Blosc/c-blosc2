@@ -451,12 +451,12 @@ static b2nd_exec_status_t api_read_exec_options(const b2nd_exec_options_t *in,
   return B2ND_EXEC_SUCCESS;
 }
 
-static b2nd_exec_status_t api_read_reduce_opts(const b2nd_exec_reduce_opts_t *in,
-                                               b2nd_exec_reduce_opts_t *out,
+static b2nd_exec_status_t api_read_reduce_opts(const b2nd_exec_reduce_options_t *in,
+                                               b2nd_exec_reduce_options_t *out,
                                                b2nd_exec_error_t *error) {
-  b2nd_exec_reduce_opts_t local = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  b2nd_exec_reduce_options_t local = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
   if (in) {
-    if (!api_copy_in(in, in->struct_size, B2ND_EXEC_REDUCE_OPTS_V1_SIZE, &local, sizeof(local))) {
+    if (!api_copy_in(in, in->struct_size, B2ND_EXEC_REDUCE_OPTIONS_V1_SIZE, &local, sizeof(local))) {
       return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                            "Invalid reduction options struct_size");
     }
@@ -493,7 +493,7 @@ static void api_fill_plan_info(const b2nd_exec_plan_info *native, size_t nstages
   out->where_slot = native->where_slot;
   out->fp_mode = native->fp_mode;
   out->math_backend = native->math_backend;
-  out->sleef_accuracy = native->sleef_accuracy;
+  out->math_accuracy = native->sleef_accuracy;
 }
 
 static void api_fill_sched_info(const b2nd_exec_schedule_info *native, size_t nstages,
@@ -554,7 +554,7 @@ static b2nd_exec_status_t api_wrap_plan(bool is_staged, b2nd_exec_plan *single,
   return B2ND_EXEC_SUCCESS;
 }
 
-static b2nd_exec_status_t api_convert_reduce_opts(const b2nd_exec_reduce_opts_t *pub,
+static b2nd_exec_status_t api_convert_reduce_opts(const b2nd_exec_reduce_options_t *pub,
                                                   b2nd_exec_op *root_op_out,
                                                   b2nd_exec_reduce_opts *native_out,
                                                   me_dtype *acc_out,
@@ -652,7 +652,7 @@ b2nd_exec_status_t b2nd_plan_from_expr(const char *source, const b2nd_exec_input
                            "Invalid expression options struct_size");
     }
   }
-  b2nd_exec_reduce_opts_t ropts = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  b2nd_exec_reduce_options_t ropts = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
   if (xopts.reduce) {
     st = api_read_reduce_opts(xopts.reduce, &ropts, error);
     if (st != B2ND_EXEC_SUCCESS) {
@@ -786,7 +786,7 @@ const me_kernel *b2nd_plan_borrow_map_kernel(const b2nd_plan_t *plan) {
 }
 
 b2nd_exec_status_t b2nd_plan_from_kernel(me_kernel **kernel, bool take_ownership,
-                                         const b2nd_exec_reduce_opts_t *reduce_opts,
+                                         const b2nd_exec_reduce_options_t *reduce_opts,
                                          b2nd_plan_t **out, b2nd_exec_error_t *error) {
   if (out) {
     *out = NULL;
@@ -796,7 +796,7 @@ b2nd_exec_status_t b2nd_plan_from_kernel(me_kernel **kernel, bool take_ownership
     return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                          "Invalid kernel plan arguments");
   }
-  b2nd_exec_reduce_opts_t ropts = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  b2nd_exec_reduce_options_t ropts = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
   b2nd_exec_status_t st = api_read_reduce_opts(reduce_opts, &ropts, error);
   if (st != B2ND_EXEC_SUCCESS) {
     return st;
@@ -2550,7 +2550,7 @@ b2nd_exec_status_t b2nd_eval(const char *source, const char *const *names,
                            "Invalid expression options struct_size");
     }
   }
-  b2nd_exec_reduce_opts_t ropts = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  b2nd_exec_reduce_options_t ropts = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
   if (xopts.reduce) {
     b2nd_exec_status_t rst = api_read_reduce_opts(xopts.reduce, &ropts, error);
     if (rst != B2ND_EXEC_SUCCESS) {
@@ -2706,7 +2706,7 @@ b2nd_exec_status_t b2nd_eval_into(const char *source, const char *const *names,
                            "Invalid expression options struct_size");
     }
   }
-  b2nd_exec_reduce_opts_t ropts = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  b2nd_exec_reduce_options_t ropts = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
   if (xopts.reduce) {
     b2nd_exec_status_t rst = api_read_reduce_opts(xopts.reduce, &ropts, error);
     if (rst != B2ND_EXEC_SUCCESS) {

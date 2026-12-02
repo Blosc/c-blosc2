@@ -197,7 +197,7 @@ static void test_eval_and_reductions(void) {
   const char *m_names[1] = {"m"};
   const b2nd_array_t *m_inputs[1] = {m};
 
-  b2nd_exec_reduce_opts_t sum_red = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  b2nd_exec_reduce_options_t sum_red = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
   sum_red.reduction = B2ND_REDUCTION_SUM;
   sum_red.has_axes = true;
   sum_red.naxes = 1;
@@ -215,7 +215,7 @@ static void test_eval_and_reductions(void) {
   b2nd_free(out);
   out = NULL;
 
-  b2nd_exec_reduce_opts_t argmax_red = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  b2nd_exec_reduce_options_t argmax_red = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
   argmax_red.reduction = B2ND_REDUCTION_ARGMAX;
   b2nd_expr_options_t argmax_opts = B2ND_EXPR_OPTIONS_INITIALIZER;
   argmax_opts.reduce = &argmax_red;
@@ -228,7 +228,7 @@ static void test_eval_and_reductions(void) {
   b2nd_free(out);
   out = NULL;
 
-  b2nd_exec_reduce_opts_t std_red = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  b2nd_exec_reduce_options_t std_red = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
   std_red.reduction = B2ND_REDUCTION_STD;
   std_red.ddof = 1.0;
   b2nd_expr_options_t std_opts = B2ND_EXPR_OPTIONS_INITIALIZER;
@@ -249,7 +249,7 @@ static void test_eval_and_reductions(void) {
   /* 4. b2nd_eval_into: mixed view + array with trailing where mask into view */
   uint8_t mask[10] = {0, 1, 0, 1, 0, 0, 0, 0, 0, 0};
   double min_init = 100.0;
-  b2nd_exec_reduce_opts_t min_red = B2ND_EXEC_REDUCE_OPTS_INITIALIZER;
+  b2nd_exec_reduce_options_t min_red = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
   min_red.reduction = B2ND_REDUCTION_MIN;
   min_red.has_initial = true;
   min_red.initial_dtype = B2ND_DTYPE_FLOAT64;

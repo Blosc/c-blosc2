@@ -33,21 +33,12 @@ extern "C" {
 
 #define B2ND_EXEC_API_VERSION 1
 
-#ifndef B2ND_EXEC_MAX_NODES
+/* Fixed ABI limits baked into public struct array bounds; do not override. */
 #define B2ND_EXEC_MAX_NODES 1024
-#endif
-#ifndef B2ND_EXEC_MAX_INPUTS
 #define B2ND_EXEC_MAX_INPUTS 128
-#endif
-#ifndef B2ND_EXEC_MAX_CAPTURES
 #define B2ND_EXEC_MAX_CAPTURES 128
-#endif
-#ifndef B2ND_EXEC_MAX_RANK
 #define B2ND_EXEC_MAX_RANK 16
-#endif
-#ifndef B2ND_EXEC_MAX_STAGES
 #define B2ND_EXEC_MAX_STAGES 32
-#endif
 
 typedef struct b2nd_plan_s b2nd_plan_t;
 typedef struct b2nd_schedule_s b2nd_schedule_t;
@@ -310,13 +301,13 @@ typedef struct {
   b2nd_exec_dtype_t accumulator;
   uint32_t reserved;
   double ddof;
-} b2nd_exec_reduce_opts_t;
+} b2nd_exec_reduce_options_t;
 
-#define B2ND_EXEC_REDUCE_OPTS_INITIALIZER \
-  {sizeof(b2nd_exec_reduce_opts_t), B2ND_REDUCTION_NONE, false, false, false, false, \
+#define B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER \
+  {sizeof(b2nd_exec_reduce_options_t), B2ND_REDUCTION_NONE, false, false, false, false, \
    0, {0}, B2ND_DTYPE_AUTO, B2ND_CAPTURE_TYPED, {0}, 0, B2ND_DTYPE_AUTO, 0, 0.0}
-#define B2ND_EXEC_REDUCE_OPTS_V1_SIZE \
-  (offsetof(b2nd_exec_reduce_opts_t, ddof) + sizeof(((b2nd_exec_reduce_opts_t *)0)->ddof))
+#define B2ND_EXEC_REDUCE_OPTIONS_V1_SIZE \
+  (offsetof(b2nd_exec_reduce_options_t, ddof) + sizeof(((b2nd_exec_reduce_options_t *)0)->ddof))
 
 typedef struct {
   size_t struct_size;
@@ -329,7 +320,7 @@ typedef struct {
   uint32_t reserved;
   const b2nd_exec_capture_t *captures;
   size_t ncaptures;
-  const b2nd_exec_reduce_opts_t *reduce;
+  const b2nd_exec_reduce_options_t *reduce;
 } b2nd_expr_options_t;
 
 #define B2ND_EXPR_OPTIONS_INITIALIZER \
@@ -556,7 +547,7 @@ typedef struct {
   size_t where_slot;
   const char *fp_mode;
   const char *math_backend;
-  const char *sleef_accuracy;
+  const char *math_accuracy;
 } b2nd_plan_info_t;
 
 #define B2ND_PLAN_INFO_INITIALIZER \
@@ -564,7 +555,7 @@ typedef struct {
    B2ND_CARDINALITY_INFER, 0, B2ND_DTYPE_AUTO, 0, B2ND_REDUCTION_NONE, 0, false, \
    false, false, false, 0, {0}, 0, NULL, NULL, NULL}
 #define B2ND_PLAN_INFO_V1_SIZE \
-  (offsetof(b2nd_plan_info_t, sleef_accuracy) + sizeof(((b2nd_plan_info_t *)0)->sleef_accuracy))
+  (offsetof(b2nd_plan_info_t, math_accuracy) + sizeof(((b2nd_plan_info_t *)0)->math_accuracy))
 
 typedef struct {
   size_t struct_size;
