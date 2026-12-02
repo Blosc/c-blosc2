@@ -20,7 +20,13 @@ typedef struct {
     size_t nslots, clock;
     int64_t cached_chunks[STORAGE_CHUNK_CACHE_SLOTS];
     size_t ages[STORAGE_CHUNK_CACHE_SLOTS];
-    size_t itemsize, bytes, items, block_items;
+    size_t itemsize, bytes, items, block_items, block_bytes;
+    bool block_mode;
+    int64_t cached_block_chunk, cached_block_id;
+    const uint8_t *cached_cchunk;
+    int32_t cached_cbytes;
+    int64_t cached_cchunk_id;
+    bool cached_cchunk_owned;
     size_t chunk_grid[B2ND_EXEC_MAX_RANK], block_grid[B2ND_EXEC_MAX_RANK];
     size_t dom_ndim, reduction_lanes;
     int64_t dom_shape[B2ND_EXEC_MAX_RANK];
@@ -305,10 +311,67 @@ static me_status storage_decode_chunk(storage_input *state, size_t chunk,
     return ME_SUCCESS;
 }
 
+static me_status storage_decode_block_linear(storage_input *state, size_t chunk, size_t block,
+                                             me_error *error, bool *was_miss) {
+    if (state->cached_block_chunk == (int64_t)chunk && state->cached_block_id == (int64_t)block) {
+        state->decoded = state->chunk_cache;
+        *was_miss = false;
+        return ME_SUCCESS;
+    }
+    state->decoded = state->chunk_cache;
+    state->cached_block_chunk = -1;
+    state->cached_block_id = -1;
+    const b2nd_array_t *a = state->array;
+    if (state->cached_cchunk_id != (int64_t)chunk) {
+        if (state->cached_cchunk_owned) {
+            free((void *)state->cached_cchunk);
+            state->cached_cchunk_owned = false;
+        }
+        state->cached_cchunk = NULL;
+        state->cached_cbytes = 0;
+        state->cached_cchunk_id = -1;
+        const uint8_t *encoded = NULL;
+        bool needs_free = false;
+        int fetch_rc = storage_fetch_chunk(a, state->frame_mutex, (int64_t)chunk, &encoded, &needs_free);
+        int32_t nbytes = 0, cbytes = 0, blocksize = 0;
+        if (fetch_rc < 0 || !encoded ||
+            blosc2_cbuffer_sizes(encoded, &nbytes, &cbytes, &blocksize) != 0 ||
+            cbytes < BLOSC_MIN_HEADER_LENGTH || nbytes != (int32_t)state->bytes ||
+            blocksize != (int32_t)state->block_bytes) {
+            if (needs_free) free((void *)encoded);
+            return storage_error(error, ME_ERR_EVAL, "Storage block decode failed");
+        }
+        state->cached_cchunk = encoded;
+        state->cached_cbytes = cbytes;
+        state->cached_cchunk_id = (int64_t)chunk;
+        state->cached_cchunk_owned = needs_free;
+    }
+    size_t ts = state->cached_cchunk[BLOSC2_CHUNK_TYPESIZE];
+    size_t start_units = ts ? (block * state->block_bytes) / ts : 0;
+    size_t nunits = ts ? state->block_bytes / ts : 0;
+    int got = -1;
+    if (ts && state->block_bytes % ts == 0 &&
+        start_units <= (size_t)INT_MAX && nunits <= (size_t)INT_MAX) {
+        got = blosc2_getitem_ctx(state->dctx, state->cached_cchunk, state->cached_cbytes,
+                                 (int)start_units, (int)nunits, state->decoded,
+                                 (int32_t)state->block_bytes);
+    }
+    if (got != (int)state->block_bytes) {
+        return storage_error(error, ME_ERR_EVAL, "Storage block decode failed");
+    }
+    state->cached_block_chunk = (int64_t)chunk;
+    state->cached_block_id = (int64_t)block;
+    state->decodes++;
+    state->decoded_bytes += state->block_bytes;
+    *was_miss = true;
+    return ME_SUCCESS;
+}
+
 /* In 1-D, physical blocks are consecutive within a decoded chunk, including
- * when a logical span crosses a block boundary. Never borrow across chunks:
- * a later decode could overwrite the first part of the requested span.
- * Budgets still reserve gather scratch for the boundary fallback. */
+ * when a logical span crosses a block boundary. Never borrow across chunks
+ * (or across blocks in block_mode): a later decode could overwrite the first
+ * part of the requested span. Budgets still reserve gather scratch for the
+ * boundary fallback. */
 static me_status storage_borrow(void *context, size_t group, size_t pos, size_t count,
                                 me_buffer *output, me_error *error) {
     storage_input *state = context;
@@ -322,6 +385,18 @@ static me_status storage_borrow(void *context, size_t group, size_t pos, size_t 
     size_t chunk_items = (size_t)a->chunkshape[0];
     size_t local = start % chunk_items;
     if (count > chunk_items - local) return ME_SUCCESS;
+    if (state->block_mode) {
+        size_t block = local / state->block_items;
+        size_t bitem = local % state->block_items;
+        if (count > state->block_items - bitem) return ME_SUCCESS;
+        bool miss = false;
+        state->read_spans++;
+        me_status status = storage_decode_block_linear(state, start / chunk_items, block, error, &miss);
+        if (status != ME_SUCCESS) return status;
+        state->cache_hits += count - (miss ? 1 : 0);
+        *output = (me_buffer){state->decoded + bitem * state->itemsize, count * state->itemsize};
+        return ME_SUCCESS;
+    }
     bool miss = false;
     state->read_spans++;
     me_status status = storage_decode_chunk(state, start / chunk_items, error, &miss);
@@ -374,14 +449,16 @@ static me_status storage_read(void *context, size_t group, size_t pos, size_t co
             if (rem_chunk < run) run = rem_chunk;
             if (rem_block < run) run = rem_block;
             bool miss = false;
-            me_status st = storage_decode_chunk(state, chunk, error, &miss);
+            me_status st = state->block_mode ?
+                storage_decode_block_linear(state, chunk, block, error, &miss) :
+                storage_decode_chunk(state, chunk, error, &miss);
             if (st != ME_SUCCESS) return st;
             if (miss) {
                 if (run > 1) state->cache_hits += run - 1;
             } else {
                 state->cache_hits += run;
             }
-            size_t offset = (block * state->block_items + item) * width;
+            size_t offset = (state->block_mode ? item : (block * state->block_items + item)) * width;
             memcpy((unsigned char *)output.data + lane * width, state->decoded + offset, run * width);
             lane += run;
         }
@@ -526,10 +603,20 @@ me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
             base_states[i].fast_linear = matches && (!plan_info.reduction || suffix);
             status = storage_validate(&base_states[i], &meta, error);
             if (status != ME_SUCCESS) return status;
-            if (base_states[i].bytes > max_decode_bytes - per_job_decode) {
+            base_states[i].block_bytes = base_states[i].items ?
+                base_states[i].block_items * meta.itemsize : 0;
+            /* Decode 1-D linear scans at block granularity for large chunks so
+             * workers stay L2-resident and do not get capped by whole-chunk budgets. */
+            base_states[i].block_mode = base_states[i].fast_linear && arr->ndim == 1 &&
+                base_states[i].block_bytes > 0 &&
+                base_states[i].block_bytes < base_states[i].bytes &&
+                base_states[i].bytes > 256 * 1024;
+            size_t slot_bytes = base_states[i].block_mode ?
+                base_states[i].block_bytes : base_states[i].bytes;
+            if (slot_bytes > max_decode_bytes - per_job_decode) {
                 return storage_error(error, ME_ERR_INVALID_ARG, "Storage decode budget exceeded");
             }
-            per_job_decode += base_states[i].bytes;
+            per_job_decode += slot_bytes;
         } else if (views) {
             bound_views[i] = views[i];
         } else {
@@ -572,7 +659,8 @@ me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
     for (size_t pass = 1; pass < STORAGE_CHUNK_CACHE_SLOTS; pass++) {
         bool grew = false;
         for (size_t i = 0; i < ninputs; i++) {
-            if (!cache_slots[i] || cache_slots[i] >= (size_t)arrays[i]->sc->nchunks) continue;
+            if (!cache_slots[i] || base_states[i].block_mode ||
+                cache_slots[i] >= (size_t)arrays[i]->sc->nchunks) continue;
             /* A matching 1-D map/plain reduction visits chunks monotonically
              * within each job. Retaining past chunks cannot produce a hit and
              * needlessly expands the decode working set. Keep multi-scan
@@ -616,10 +704,15 @@ me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
             size_t idx = t * ninputs + i;
             if (!is_reader[i]) continue;
             states[idx] = base_states[i];
-            states[idx].nslots = cache_slots[i];
-            size_t cache_bytes = states[idx].bytes * states[idx].nslots;
+            states[idx].nslots = states[idx].block_mode ? 1 : cache_slots[i];
+            size_t slot_bytes = states[idx].block_mode ?
+                states[idx].block_bytes : states[idx].bytes;
+            size_t cache_bytes = slot_bytes * states[idx].nslots;
             states[idx].chunk_cache = cache_bytes ? malloc(cache_bytes) : NULL;
-            for (size_t s = 0; s < states[idx].nslots; s++) states[idx].cached_chunks[s] = -1;
+            for (size_t s = 0; s < STORAGE_CHUNK_CACHE_SLOTS; s++) states[idx].cached_chunks[s] = -1;
+            states[idx].cached_block_chunk = -1;
+            states[idx].cached_block_id = -1;
+            states[idx].cached_cchunk_id = -1;
             if (states[idx].chunk_cache) report->decode_bytes += cache_bytes;
             states[idx].dctx = storage_create_dctx(states[idx].array->sc);
             if ((cache_bytes && !states[idx].chunk_cache) || !states[idx].dctx) {
@@ -629,7 +722,8 @@ me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
             readers[idx] = (b2nd_exec_reader){
                 .context = &states[idx], .read = storage_read, .borrow = storage_borrow,
                 .partition_items = states[idx].fast_linear && states[idx].array->ndim == 1 ?
-                    (size_t)states[idx].array->chunkshape[0] : 0};
+                    (states[idx].block_mode ? states[idx].block_items :
+                     (size_t)states[idx].array->chunkshape[0]) : 0};
         }
     }
     if (status == ME_SUCCESS) {
@@ -643,6 +737,7 @@ me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
         report->decoded_bytes += states[idx].decoded_bytes;
         report->cache_hits += states[idx].cache_hits;
         report->read_spans += states[idx].read_spans;
+        if (states[idx].cached_cchunk_owned) free((void *)states[idx].cached_cchunk);
         if (states[idx].dctx) blosc2_free_ctx(states[idx].dctx);
         free(states[idx].chunk_cache);
     }
