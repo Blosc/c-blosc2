@@ -1271,6 +1271,52 @@ int main(void) {
         b2nd_exec_plan_free(lp);
         b2nd_free(array);
     }
+    /* Large 1-D DELTA-filtered chunk must stay on the whole-chunk path so
+     * blosc2_getitem_ctx does not re-decompress the chunk once per block,
+     * and the full chunk must be charged against max_decode_bytes. */
+    {
+        const size_t nitems = 65536;
+        double *values = malloc(nitems * sizeof(double));
+        assert(values != NULL);
+        for (size_t i = 0; i < nitems; i++) values[i] = (double)(i + 1);
+        blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+        cp.typesize = 8;
+        cp.clevel = 1;
+        cp.filters[BLOSC2_MAX_FILTERS - 2] = BLOSC_DELTA;
+        cp.filters[BLOSC2_MAX_FILTERS - 1] = BLOSC_SHUFFLE;
+        blosc2_storage st = {.cparams = &cp};
+        b2nd_context_t *ctx = b2nd_create_ctx(&st, 1, (int64_t[]){65536}, (int32_t[]){65536},
+            (int32_t[]){2048}, "<f8", DTYPE_NUMPY_FORMAT, NULL, 0);
+        b2nd_array_t *array = NULL;
+        assert(b2nd_from_cbuffer(ctx, &array, values, (int64_t)(nitems * sizeof(double))) == 0);
+        b2nd_free_ctx(ctx);
+        b2nd_exec_node dn[] = {make_node(0, B2ND_EXEC_INPUT), make_node(1, B2ND_EXEC_SUM)};
+        dn[0].dtype = ME_FLOAT64; dn[0].itemsize = 8; dn[1].nargs = 1;
+        b2nd_exec_descriptor dd = {sizeof(dd), dn, 2, 1, 1};
+        b2nd_exec_plan *dp = NULL;
+        b2nd_exec_schedule *ds = NULL;
+        me_error de;
+        assert(b2nd_exec_prepare(&dd, NULL, &dp, &de) == ME_SUCCESS);
+        b2nd_exec_input_meta dm = {ME_FLOAT64, 8, 1, {65536}};
+        assert(b2nd_exec_specialize(dp, &dm, 1, 2048, 2048 * 8, &ds, &de) == ME_SUCCESS);
+        const b2nd_array_t *inputs[] = {array};
+        b2nd_exec_storage_report dr;
+        double actual = 0.0;
+        /* A block-sized decode budget (16 KiB) must be rejected for DELTA. */
+        assert(test_typed_reader(ds, inputs, 1, (me_mut_buffer){&actual, 8},
+            0, 2048 * 8, 2048 * 8, &dr, &de) == ME_ERR_INVALID_ARG);
+        /* A full-chunk decode budget (512 KiB) decodes the chunk exactly once. */
+        assert(test_typed_reader(ds, inputs, 1, (me_mut_buffer){&actual, 8},
+            0, 65536 * 8, 2048 * 8, &dr, &de) == ME_SUCCESS);
+        assert(actual == (double)nitems * (double)(nitems + 1) / 2.0);
+        assert(dr.decodes == 1);
+        assert(dr.decode_bytes == 65536 * 8);
+        assert(dr.decoded_bytes == 65536 * 8);
+        b2nd_exec_schedule_free(ds);
+        b2nd_exec_plan_free(dp);
+        b2nd_free(array);
+        free(values);
+    }
     blosc2_destroy();
     return 0;
 }

@@ -160,6 +160,30 @@ static size_t storage_required_align(me_dtype dtype, size_t width) {
     return width ? width : 1;
 }
 
+static bool storage_has_delta_filter(const storage_input *state) {
+    const b2nd_array_t *a = state->array;
+    for (size_t f = 0; f < BLOSC2_MAX_FILTERS; f++) {
+        if (a->sc->filters[f] == BLOSC_DELTA) return true;
+    }
+    for (int64_t c = 0; c < a->sc->nchunks; c++) {
+        const uint8_t *chunk = NULL;
+        bool needs_free = false;
+        int rc = storage_fetch_chunk(a, NULL, c, &chunk, &needs_free);
+        bool found = false;
+        if (rc >= 0 && chunk) {
+            for (size_t f = 0; f < BLOSC2_MAX_FILTERS; f++) {
+                if (chunk[BLOSC2_CHUNK_FILTER_CODES + f] == BLOSC_DELTA) {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (needs_free) free((void *)chunk);
+        if (found) return true;
+    }
+    return false;
+}
+
 static me_status storage_validate_chunks(const storage_input *state,
                                          const me_mut_buffer *alias_output,
                                          me_error *error) {
@@ -606,11 +630,14 @@ me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
             base_states[i].block_bytes = base_states[i].items ?
                 base_states[i].block_items * meta.itemsize : 0;
             /* Decode 1-D linear scans at block granularity for large chunks so
-             * workers stay L2-resident and do not get capped by whole-chunk budgets. */
+             * workers stay L2-resident and do not get capped by whole-chunk budgets.
+             * Keep BLOSC_DELTA inputs on the whole-chunk path because
+             * blosc2_getitem_ctx decompresses the full chunk for every block. */
             base_states[i].block_mode = base_states[i].fast_linear && arr->ndim == 1 &&
                 base_states[i].block_bytes > 0 &&
                 base_states[i].block_bytes < base_states[i].bytes &&
-                base_states[i].bytes > 256 * 1024;
+                base_states[i].bytes > 256 * 1024 &&
+                !storage_has_delta_filter(&base_states[i]);
             size_t slot_bytes = base_states[i].block_mode ?
                 base_states[i].block_bytes : base_states[i].bytes;
             if (slot_bytes > max_decode_bytes - per_job_decode) {

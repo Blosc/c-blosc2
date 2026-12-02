@@ -8,10 +8,10 @@ jobs:
     - name: Build and test an installed static consumer
       run: |
         git clone https://codeberg.org/Blosc/miniexpr.git "$RUNNER_TEMP/miniexpr"
-        git -C "$RUNNER_TEMP/miniexpr" checkout e8bf228c63b10f678e08902faf68c26e1401dd66
+        git -C "$RUNNER_TEMP/miniexpr" checkout 64b626f1be4094bb24ef0d519cbf9bcd43fba922
         cmake -S "$RUNNER_TEMP/miniexpr" -B build-me \
           -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/me-install" \
-          -DMINIEXPR_BUILD_SHARED=OFF -DMINIEXPR_BUILD_ARTIFACT=OFF \
+          -DMINIEXPR_BUILD_SHARED=OFF \
           -DMINIEXPR_BUILD_TESTS=OFF -DMINIEXPR_BUILD_EXAMPLES=OFF -DMINIEXPR_BUILD_BENCH=OFF \
           -DMINIEXPR_ENABLE_TCC_JIT=OFF -DMINIEXPR_USE_SLEEF=OFF
         cmake --build build-me --parallel

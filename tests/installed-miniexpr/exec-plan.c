@@ -1152,13 +1152,13 @@ int main(int argc, char **argv) {
             assert(b2nd_exec_specialize_ex(plan, &m_pw_par, 1, par_tiles[t], par_tiles[t] * 8, true, &schedule, &error) == ME_SUCCESS);
             me_buffer pw_buf = {pw_par_data, sizeof(pw_par_data)};
             double got_ser = 0.0, got_par = 0.0;
-            b2nd_exec_jobs pw_jobs = {sizeof(pw_jobs), 1, 0, 0};
+            b2nd_exec_jobs pw_jobs = {sizeof(pw_jobs), 1, 0};
             assert(b2nd_exec_execute(schedule, &pw_buf, 1, (me_mut_buffer){&got_ser, sizeof(got_ser)},
                 0, &pw_jobs, &report, &error) == ME_SUCCESS);
             pw_jobs.workers = 4;
             assert(b2nd_exec_execute(schedule, &pw_buf, 1, (me_mut_buffer){&got_par, sizeof(got_par)},
                 0, &pw_jobs, &report, &error) == ME_SUCCESS);
-            assert(report.tasks > 1);
+            assert(report.tasks == expected_tasks(4));
             assert(memcmp(&got_ser, &got_par, sizeof(got_par)) == 0);
             if (t == 0) {
                 pw_par_ref = got_ser;
