@@ -383,12 +383,52 @@ static bool emit_text(char *source, size_t capacity, size_t *used, const char *t
     return true;
 }
 
+static bool capture_small_int(const b2nd_exec_node *n, int *out_val) {
+    if (!n || n->op != B2ND_EXEC_CAPTURE) return false;
+    int64_t iv = 0;
+    switch (n->dtype) {
+        case ME_INT8: { int8_t v; memcpy(&v, n->scalar, sizeof(v)); iv = v; break; }
+        case ME_INT16: { int16_t v; memcpy(&v, n->scalar, sizeof(v)); iv = v; break; }
+        case ME_INT32: { int32_t v; memcpy(&v, n->scalar, sizeof(v)); iv = v; break; }
+        case ME_INT64: { int64_t v; memcpy(&v, n->scalar, sizeof(v)); iv = v; break; }
+        case ME_UINT8: { uint8_t v; memcpy(&v, n->scalar, sizeof(v)); iv = v; break; }
+        case ME_UINT16: { uint16_t v; memcpy(&v, n->scalar, sizeof(v)); iv = v; break; }
+        case ME_UINT32: { uint32_t v; memcpy(&v, n->scalar, sizeof(v)); iv = v; break; }
+        case ME_UINT64: {
+            uint64_t v;
+            memcpy(&v, n->scalar, sizeof(v));
+            if (v > 64) return false;
+            iv = (int64_t)v;
+            break;
+        }
+        case ME_FLOAT32: {
+            float v;
+            memcpy(&v, n->scalar, sizeof(v));
+            if (!isfinite(v) || v < -64.0f || v > 64.0f || (float)(int)v != v) return false;
+            iv = (int)v;
+            break;
+        }
+        case ME_FLOAT64: {
+            double v;
+            memcpy(&v, n->scalar, sizeof(v));
+            if (!isfinite(v) || v < -64.0 || v > 64.0 || (double)(int)v != v) return false;
+            iv = (int)v;
+            break;
+        }
+        default:
+            return false;
+    }
+    if (iv < -64 || iv > 64) return false;
+    *out_val = (int)iv;
+    return true;
+}
+
 /* Inline single-use arithmetic into one fused expression. Only shared
  * computed nodes need temporaries: blindly expanding a DAG is exponential,
  * while assigning every input/capture inhibits core batch fusion. */
 static bool emit_map(char *source, size_t capacity, size_t *used,
                      const b2nd_exec_node *nodes, const unsigned *uses,
-                     uint32_t id, bool definition) {
+                     uint32_t id, bool definition, bool integer_powers) {
     const b2nd_exec_node *n = &nodes[id];
     char name[24];
     if (n->op == B2ND_EXEC_INPUT || n->op == B2ND_EXEC_CAPTURE || (uses[id] > 1 && !definition)) {
@@ -400,10 +440,17 @@ static bool emit_map(char *source, size_t capacity, size_t *used,
     if (n->op == B2ND_EXEC_FUNCTION || n->op == B2ND_EXEC_CAST || n->op == B2ND_EXEC_SELECT) {
         const char *function = n->op == B2ND_EXEC_CAST ? cast_name(n->dtype) :
             n->op == B2ND_EXEC_SELECT ? "where" : n->function;
+        bool is_pow = n->op == B2ND_EXEC_FUNCTION && n->nargs == 2 && strcmp(n->function, "pow") == 0;
         if (!emit_text(source, capacity, used, function) || !emit_text(source, capacity, used, "(")) return false;
         for (size_t a = 0; a < n->nargs; a++) {
-            if ((a && !emit_text(source, capacity, used, ", ")) ||
-                !emit_map(source, capacity, used, nodes, uses, n->args[a], false)) return false;
+            if (a && !emit_text(source, capacity, used, ", ")) return false;
+            int exp_val = 0;
+            if (a == 1 && is_pow && integer_powers && capture_small_int(&nodes[n->args[1]], &exp_val)) {
+                snprintf(name, sizeof(name), "%d", exp_val);
+                if (!emit_text(source, capacity, used, name)) return false;
+            } else if (!emit_map(source, capacity, used, nodes, uses, n->args[a], false, integer_powers)) {
+                return false;
+            }
         }
         return emit_text(source, capacity, used, ")");
     }
@@ -411,13 +458,17 @@ static bool emit_map(char *source, size_t capacity, size_t *used,
         n->op == B2ND_EXEC_POS ? "(+" :
         n->op == B2ND_EXEC_INVERT ? "(~" : n->op == B2ND_EXEC_NOT ? "(not " : "(";
     if (!emit_text(source, capacity, used, prefix) ||
-        !emit_map(source, capacity, used, nodes, uses, n->args[0], false)) {
+        !emit_map(source, capacity, used, nodes, uses, n->args[0], false, integer_powers)) {
         return false;
     }
     if (n->nargs == 2) {
         const char *op = binary_operator(n->op);
-        if (!emit_text(source, capacity, used, op) ||
-            !emit_map(source, capacity, used, nodes, uses, n->args[1], false)) {
+        if (!emit_text(source, capacity, used, op)) return false;
+        int exp_val = 0;
+        if (n->op == B2ND_EXEC_POWER && integer_powers && capture_small_int(&nodes[n->args[1]], &exp_val)) {
+            snprintf(name, sizeof(name), "%d", exp_val);
+            if (!emit_text(source, capacity, used, name)) return false;
+        } else if (!emit_map(source, capacity, used, nodes, uses, n->args[1], false, integer_powers)) {
             return false;
         }
     }
@@ -588,12 +639,12 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
             char prefix[32];
             snprintf(prefix, sizeof(prefix), "    v%zu = ", i);
             emitted = emit_text(source, capacity, &used, prefix) &&
-                emit_map(source, capacity, &used, d->nodes, uses, (uint32_t)i, true) &&
+                emit_map(source, capacity, &used, d->nodes, uses, (uint32_t)i, true, options->integer_powers) &&
                 emit_text(source, capacity, &used, "\n");
         }
     }
     emitted = emitted && emit_text(source, capacity, &used, "    return ") &&
-        emit_map(source, capacity, &used, d->nodes, uses, map, false) &&
+        emit_map(source, capacity, &used, d->nodes, uses, map, false, options->integer_powers) &&
         emit_text(source, capacity, &used, "\n");
     if (!emitted) {
         free(source);
