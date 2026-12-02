@@ -7,7 +7,7 @@ int main(void) {
     blosc2_init();
     assert(b2nd_plan_borrow_map_kernel(NULL) == NULL);
     b2nd_exec_input_spec_t input = {"x", B2ND_DTYPE_FLOAT64, 8};
-    b2nd_exec_reduce_options_t sum_reduce = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
+    b2nd_reduce_options_t sum_reduce = B2ND_REDUCE_OPTIONS_INITIALIZER;
     sum_reduce.reduction = B2ND_REDUCTION_SUM;
     b2nd_expr_options_t options = B2ND_EXPR_OPTIONS_INITIALIZER;
     options.reduce = &sum_reduce;
@@ -65,7 +65,7 @@ int main(void) {
     signature.ninputs = 1;
     me_kernel *narrow = NULL;
     assert(me_prepare_formula("x", &signature, NULL, &narrow, NULL) == ME_SUCCESS);
-    b2nd_exec_reduce_options_t reduce = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
+    b2nd_reduce_options_t reduce = B2ND_REDUCE_OPTIONS_INITIALIZER;
     reduce.reduction = B2ND_REDUCTION_SUM;
     reduce.accumulator = B2ND_DTYPE_FLOAT64;
     plan = NULL;

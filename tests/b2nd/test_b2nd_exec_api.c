@@ -179,7 +179,7 @@ static void test_eval_and_reductions(void) {
   xopts.captures = &cap;
   xopts.ncaptures = 1;
   b2nd_eval_options_t ev_xopts = B2ND_EVAL_OPTIONS_INITIALIZER;
-  ev_xopts.expr_opts = &xopts;
+  ev_xopts.expr_options = &xopts;
   const char *md_src =
       "def kernel(x, scale):\n"
       "    return x * scale + 1.0\n";
@@ -197,7 +197,7 @@ static void test_eval_and_reductions(void) {
   const char *m_names[1] = {"m"};
   const b2nd_array_t *m_inputs[1] = {m};
 
-  b2nd_exec_reduce_options_t sum_red = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
+  b2nd_reduce_options_t sum_red = B2ND_REDUCE_OPTIONS_INITIALIZER;
   sum_red.reduction = B2ND_REDUCTION_SUM;
   sum_red.has_axes = true;
   sum_red.naxes = 1;
@@ -206,7 +206,7 @@ static void test_eval_and_reductions(void) {
   sum_red.accumulator = B2ND_DTYPE_FLOAT64;
   b2nd_expr_options_t sum_opts = B2ND_EXPR_OPTIONS_INITIALIZER;
   sum_opts.reduce = &sum_red;
-  ev_xopts.expr_opts = &sum_opts;
+  ev_xopts.expr_options = &sum_opts;
   assert(b2nd_eval("m", m_names, m_inputs, 1, &ev_xopts, &out, &err) == B2ND_EXEC_SUCCESS);
   assert(out->ndim == 2 && out->shape[0] == 1 && out->shape[1] == 3);
   double sum_col[3];
@@ -215,11 +215,11 @@ static void test_eval_and_reductions(void) {
   b2nd_free(out);
   out = NULL;
 
-  b2nd_exec_reduce_options_t argmax_red = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
+  b2nd_reduce_options_t argmax_red = B2ND_REDUCE_OPTIONS_INITIALIZER;
   argmax_red.reduction = B2ND_REDUCTION_ARGMAX;
   b2nd_expr_options_t argmax_opts = B2ND_EXPR_OPTIONS_INITIALIZER;
   argmax_opts.reduce = &argmax_red;
-  ev_xopts.expr_opts = &argmax_opts;
+  ev_xopts.expr_options = &argmax_opts;
   assert(b2nd_eval("m", m_names, m_inputs, 1, &ev_xopts, &out, &err) == B2ND_EXEC_SUCCESS);
   assert(out->ndim == 0 && out->nitems == 1);
   int64_t argmax_idx = -1;
@@ -228,12 +228,12 @@ static void test_eval_and_reductions(void) {
   b2nd_free(out);
   out = NULL;
 
-  b2nd_exec_reduce_options_t std_red = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
+  b2nd_reduce_options_t std_red = B2ND_REDUCE_OPTIONS_INITIALIZER;
   std_red.reduction = B2ND_REDUCTION_STD;
   std_red.ddof = 1.0;
   b2nd_expr_options_t std_opts = B2ND_EXPR_OPTIONS_INITIALIZER;
   std_opts.reduce = &std_red;
-  ev_xopts.expr_opts = &std_opts;
+  ev_xopts.expr_options = &std_opts;
   assert(b2nd_eval("x", names, inputs, 1, &ev_xopts, &out, &err) == B2ND_EXEC_SUCCESS);
   assert(out->ndim == 0);
   double std_got = 0.0;
@@ -249,7 +249,7 @@ static void test_eval_and_reductions(void) {
   /* 4. b2nd_eval_into: mixed view + array with trailing where mask into view */
   uint8_t mask[10] = {0, 1, 0, 1, 0, 0, 0, 0, 0, 0};
   double min_init = 100.0;
-  b2nd_exec_reduce_options_t min_red = B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER;
+  b2nd_reduce_options_t min_red = B2ND_REDUCE_OPTIONS_INITIALIZER;
   min_red.reduction = B2ND_REDUCTION_MIN;
   min_red.has_initial = true;
   min_red.initial_dtype = B2ND_DTYPE_FLOAT64;
@@ -283,7 +283,7 @@ static void test_eval_and_reductions(void) {
   scalar_out.as.view.base = &min_out;
   scalar_out.as.view.capacity = sizeof(min_out);
   const char *w_names[2] = {"x", "mask"};
-  ev_xopts.expr_opts = &min_opts;
+  ev_xopts.expr_options = &min_opts;
   assert(b2nd_eval_into("x * 2.0", w_names, where_ops, 2, &ev_xopts,
                         &scalar_out, &err) == B2ND_EXEC_SUCCESS);
   assert(fabs(min_out - (x_vals[1] * 2.0)) < 1e-12);
@@ -313,7 +313,7 @@ static void test_eval_and_reductions(void) {
   b2nd_schedule_options_t sopts = B2ND_SCHEDULE_OPTIONS_INITIALIZER;
   sopts.tile_items = 4;
   b2nd_eval_options_t ev_cb = B2ND_EVAL_OPTIONS_INITIALIZER;
-  ev_cb.sched_opts = &sopts;
+  ev_cb.schedule_options = &sopts;
   ev_cb.report = &report;
   assert(b2nd_eval_into("x + 5.0", names, &cb_in, 1, &ev_cb,
                         &cb_out, &err) == B2ND_EXEC_SUCCESS);

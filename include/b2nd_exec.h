@@ -301,13 +301,13 @@ typedef struct {
   b2nd_exec_dtype_t accumulator;
   uint32_t reserved;
   double ddof;
-} b2nd_exec_reduce_options_t;
+} b2nd_reduce_options_t;
 
-#define B2ND_EXEC_REDUCE_OPTIONS_INITIALIZER \
-  {sizeof(b2nd_exec_reduce_options_t), B2ND_REDUCTION_NONE, false, false, false, false, \
+#define B2ND_REDUCE_OPTIONS_INITIALIZER \
+  {sizeof(b2nd_reduce_options_t), B2ND_REDUCTION_NONE, false, false, false, false, \
    0, {0}, B2ND_DTYPE_AUTO, B2ND_CAPTURE_TYPED, {0}, 0, B2ND_DTYPE_AUTO, 0, 0.0}
-#define B2ND_EXEC_REDUCE_OPTIONS_V1_SIZE \
-  (offsetof(b2nd_exec_reduce_options_t, ddof) + sizeof(((b2nd_exec_reduce_options_t *)0)->ddof))
+#define B2ND_REDUCE_OPTIONS_V1_SIZE \
+  (offsetof(b2nd_reduce_options_t, ddof) + sizeof(((b2nd_reduce_options_t *)0)->ddof))
 
 typedef struct {
   size_t struct_size;
@@ -320,7 +320,7 @@ typedef struct {
   uint32_t reserved;
   const b2nd_exec_capture_t *captures;
   size_t ncaptures;
-  const b2nd_exec_reduce_options_t *reduce;
+  const b2nd_reduce_options_t *reduce;
 } b2nd_expr_options_t;
 
 #define B2ND_EXPR_OPTIONS_INITIALIZER \
@@ -682,10 +682,10 @@ typedef struct {
 
 typedef struct {
   size_t struct_size;
-  const b2nd_exec_options_t *exec_opts;
-  const b2nd_expr_options_t *expr_opts;
-  const b2nd_schedule_options_t *sched_opts;
-  const b2nd_run_options_t *run_opts;
+  const b2nd_exec_options_t *exec_options;
+  const b2nd_expr_options_t *expr_options;
+  const b2nd_schedule_options_t *schedule_options;
+  const b2nd_run_options_t *run_options;
   b2nd_context_t *out_ctx;
   b2nd_exec_report_t *report;
 } b2nd_eval_options_t;

@@ -35,7 +35,7 @@ extern "C" {
 BLOSC_EXPORT b2nd_exec_status_t b2nd_plan_from_kernel(
     me_kernel **kernel,
     bool take_ownership,
-    const b2nd_exec_reduce_options_t *reduce_options,
+    const b2nd_reduce_options_t *reduce_options,
     b2nd_plan_t **out,
     b2nd_exec_error_t *error);
 
