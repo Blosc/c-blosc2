@@ -8,7 +8,7 @@ jobs:
     - name: Build and test an installed static consumer
       run: |
         git clone https://codeberg.org/Blosc/miniexpr.git "$RUNNER_TEMP/miniexpr"
-        git -C "$RUNNER_TEMP/miniexpr" checkout 64b626f1be4094bb24ef0d519cbf9bcd43fba922
+        git -C "$RUNNER_TEMP/miniexpr" checkout 33fed866339c0ffe28a8c0a5675e2c8b5dc0b86c
         cmake -S "$RUNNER_TEMP/miniexpr" -B build-me \
           -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/me-install" \
           -DMINIEXPR_BUILD_SHARED=OFF \
@@ -39,6 +39,53 @@ jobs:
         cmake --build build-parent-consumer
         ctest --test-dir build-parent-consumer --output-on-failure
         test -z "$(find build-parent "$RUNNER_TEMP/parent-install" -iname '*yyjson*' -print)"
+
+  wasm32:
+    name: Emscripten WASM32
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: mymindstorm/setup-emsdk@v14
+      with:
+        version: '5.0.0'
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '22'
+    - name: Build and test WASM32 core and installed static consumers
+      run: |
+        git clone https://codeberg.org/Blosc/miniexpr.git "$RUNNER_TEMP/miniexpr"
+        git -C "$RUNNER_TEMP/miniexpr" checkout 33fed866339c0ffe28a8c0a5675e2c8b5dc0b86c
+        WASM_FLAGS=(
+          -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_TOOLCHAIN_FILE="$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake"
+          -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH
+          -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH
+          -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH
+          -DCMAKE_CROSSCOMPILING_EMULATOR=node
+          -DBUILD_SHARED_LIBS=OFF
+          -DCMAKE_EXE_LINKER_FLAGS="-sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=16777216 -sSTACK_OVERFLOW_CHECK=2"
+        )
+        cmake -S "$RUNNER_TEMP/miniexpr" -B build-me "${WASM_FLAGS[@]}" \
+          -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/wasm-prefix" \
+          -DMINIEXPR_BUILD_SHARED=OFF -DMINIEXPR_INSTALL_CORE=ON \
+          -DMINIEXPR_BUILD_TESTS=OFF -DMINIEXPR_BUILD_EXAMPLES=OFF -DMINIEXPR_BUILD_BENCH=OFF \
+          -DMINIEXPR_ENABLE_TCC_JIT=OFF -DMINIEXPR_USE_SLEEF=OFF
+        cmake --build build-me --parallel
+        cmake --install build-me
+        cmake -S . -B build-blosc "${WASM_FLAGS[@]}" \
+          -DBLOSC2_MINIEXPR_ROOT="$RUNNER_TEMP/wasm-prefix" \
+          -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/wasm-prefix" \
+          -DBUILD_SHARED=OFF -DBUILD_TESTS=ON \
+          -DBUILD_BENCHMARKS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_FUZZERS=OFF \
+          -DWITH_ZLIB_OPTIM=OFF -DWITH_OPTIM=OFF -DWITH_RUNTIME_CPU_DETECTION=OFF
+        cmake --build build-blosc --parallel --target blosc2_static test_b2nd_exec_api test_b2nd_constructors
+        ctest --test-dir build-blosc -R "^(test_b2nd_exec_api|test_b2nd_constructors)$" --output-on-failure
+        cmake --install build-blosc
+        cmake -S tests/installed-miniexpr -B build-consumer "${WASM_FLAGS[@]}" \
+          -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/wasm-prefix"
+        cmake --build build-consumer --parallel
+        ctest --test-dir build-consumer --output-on-failure
 
   ci-cmake:
     name: ${{ matrix.name }}
