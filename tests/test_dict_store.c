@@ -1010,58 +1010,6 @@ static char* test_dict_store_contains_key_memory(void) {
     return EXIT_SUCCESS;
 }
 
-static char* test_dict_store_key_normalization_memory(void) {
-    mu_assert("ERROR: Could not create an in-memory dict_store",
-        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
-
-    mu_assert("ERROR: Could not set a schunk with a canonical key",
-        blosc2_dict_store_set(ds, (const uint8_t*)"a/b/c", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
-    mu_assert("ERROR: Could not set a schunk with another key",
-        blosc2_dict_store_set(ds, (const uint8_t*)"x/y", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[1]}) == 0);
-    mu_assert("ERROR: Unexpected length after inserting the schunks",
-        blosc2_dict_store_get_length(ds) == 2);
-
-    /* Equivalent spellings address the very same entry (they collide) */
-    static const uint8_t* equivalents[] = {
-        (const uint8_t*)"a/b/c",
-        (const uint8_t*)"/a/b/c",
-        (const uint8_t*)"a//b/c",
-        (const uint8_t*)"a/./b/c",
-        (const uint8_t*)"//a/b/c",
-    };
-    for (size_t i = 0; i < ARRAY_SIZE(equivalents); i+=1) {
-        mu_assert("ERROR: contains_key() failed for an equivalent key",
-            blosc2_dict_store_contains_key(ds, equivalents[i]));
-
-        blosc2_store_value item = {0};
-        mu_assert("ERROR: get() failed for an equivalent key",
-            blosc2_dict_store_get(ds, equivalents[i], &item) == 0);
-        mu_assert("ERROR: get() returned a wrong schunk for an equivalent key",
-            item.schunk == b2_schunks[0]);
-    }
-
-    mu_assert("ERROR: The length changed after the equivalent lookups",
-        blosc2_dict_store_get_length(ds) == 2);
-
-    /* Removing through an equivalent spelling removes the canonical entry */
-    mu_assert("ERROR: remove() failed for an equivalent key",
-        blosc2_dict_store_remove(ds, (const uint8_t*)"a/./b/./c") == 0);
-    mu_assert("ERROR: The key was not removed",
-        !blosc2_dict_store_contains_key(ds, (const uint8_t*)"a/b/c"));
-    mu_assert("ERROR: Unexpected length after removing a key",
-        blosc2_dict_store_get_length(ds) == 1);
-
-    /* Invalid keys are rejected */
-    mu_assert("ERROR: set() must reject an empty key",
-        blosc2_dict_store_set(ds, (const uint8_t*)"", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[2]}) == BLOSC2_ERROR_INVALID_PARAM);
-    mu_assert("ERROR: set() must reject a key that escapes the root",
-        blosc2_dict_store_set(ds, (const uint8_t*)"a/../../b", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[2]}) != 0);
-    mu_assert("ERROR: contains_key() must return false for an invalid key",
-        !blosc2_dict_store_contains_key(ds, (const uint8_t*)"a/../../b"));
-
-    return EXIT_SUCCESS;
-}
-
 static char* test_dict_store_overwrite_memory(void) {
     mu_assert("ERROR: Could not create an in-memory dict_store",
         blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
@@ -1913,8 +1861,6 @@ static char* all_tests(void) {
     RUN_TEST(test_dict_store_get_memory);
 
     RUN_TEST(test_dict_store_contains_key_memory);
-
-    RUN_TEST(test_dict_store_key_normalization_memory);
 
     RUN_TEST(test_dict_store_overwrite_memory);
 

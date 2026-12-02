@@ -397,6 +397,22 @@ BLOSC_EXPORT int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t
 BLOSC_EXPORT int blosc2_dict_store_open(blosc2_dict_store** dstore, const uint8_t* urlpath, blosc2_store_open_mode mode);
 
 /**
+ * @brief Opens an existing dictionary stored on disk.
+ *
+ * The backend is inferred from @p urlpath's extension.
+ *
+ * @param dstore Receives the opened dictionary. Must not be NULL (set to NULL on failure).
+ * @param urlpath Path of an existing `.b2z` archive or `.b2d` directory.
+ * @param mode Requested access mode: RDONLY/RDWR require the path to exist, WRONLY requires
+ * it not to exist.
+ * @param io Custom blosc2_io pointer used to open the inner EmbedStore if it is found in disk.
+ * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
+ *
+ * @sa #blosc2_dict_store_new, #blosc2_dict_store_close, #blosc2_dict_store_free
+ */
+BLOSC_EXPORT int blosc2_dict_store_open_udio(blosc2_dict_store** dstore, const uint8_t* urlpath, blosc2_store_open_mode mode, blosc2_io* io);
+
+/**
  * @brief Flushes pending changes to disk and destroys the temporary structures.
  *
  * A no-op for in-memory and b2d dictionaries; for a b2z dictionary opened WRONLY/RDWR it
@@ -533,7 +549,7 @@ BLOSC_EXPORT blosc2_store_open_mode blosc2_dict_store_get_open_mode(blosc2_dict_
  *
  * @sa #blosc2_dict_store_get
  */
-BLOSC_EXPORT bool blosc2_dict_store_contains_key(blosc2_dict_store* dstore, const uint8_t* key);
+BLOSC_EXPORT bool blosc2_dict_store_contains_key(const blosc2_dict_store* dstore, const uint8_t* key);
 
 /**
  * @brief Retrieves the value associated with a key.
