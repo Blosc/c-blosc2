@@ -862,6 +862,14 @@ int blosc2_embed_store_get_mmap_mode(blosc2_embed_store* estore, char** mode) {
     return BLOSC2_ERROR_SUCCESS;
 }
 
+blosc2_schunk* blosc2_embed_store_get_schunk(blosc2_embed_store* estore) {
+    if (estore == NULL) {
+        BLOSC_TRACE_ERROR("Argument must be different from NULL");
+        return NULL;
+    }
+    return estore->schunk;
+}
+
 void priv_embed_store_iter_init(blosc2_embed_store_iter* iter, embed_store* estore) {
     iter->es = estore;
     hash_map_iter_init(&iter->map_iter, &estore->hm);

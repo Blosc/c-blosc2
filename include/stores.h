@@ -305,6 +305,15 @@ BLOSC_EXPORT int blosc2_embed_store_get_dparams(blosc2_embed_store* estore, blos
  */
 BLOSC_EXPORT int blosc2_embed_store_get_mmap_mode(blosc2_embed_store* estore, char** mode);
 
+/**
+ * @brief Gets the inner SChunk in the `estore`.
+ *
+ * @param estore: The EmbedStore pointer.
+ * @return The inner SChunk on success. Else, NULL. This function can only fail if estore
+ * is NULL.
+ */
+BLOSC_EXPORT blosc2_schunk* blosc2_embed_store_get_schunk(blosc2_embed_store* estore);
+
 /*
  * Iteration over a store's keys. The order is unspecified.
  */

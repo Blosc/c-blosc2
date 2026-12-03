@@ -1892,75 +1892,45 @@ static char* test_dict_store_open_udio_with_embed(void) {
 static char* all_tests(void) {
     /* Tests when the dict_store data structure only stores data in memory */
     RUN_TEST(test_dict_store_new_memory);
-
     RUN_TEST(test_dict_store_introspection_memory); // It also tests get_capacity/get_storage_type/get_open_mode
-
     RUN_TEST(test_dict_store_threshold);
-
     RUN_TEST(test_dict_store_set_memory); // It also tests the iterator
-
     RUN_TEST(test_dict_store_get_memory);
-
     RUN_TEST(test_dict_store_contains_key_memory);
-
     RUN_TEST(test_dict_store_overwrite_memory);
-
     RUN_TEST(test_dict_store_iter_count_memory);
-
     RUN_TEST(test_dict_store_remove_memory);
-
     RUN_TEST(test_dict_store_to_b2z_memory);
-
     RUN_TEST(test_dict_store_to_from_buffer); // It also tests to_buffer/from_buffer
-
     RUN_TEST(test_dict_store_invalid_params);
 
     /* b2z tests */
     RUN_TEST(test_dict_store_new_b2z);
-
     RUN_TEST(test_dict_store_set_b2z);
-
     RUN_TEST(test_dict_store_open_b2z);
-
     RUN_TEST(test_dict_store_remove_b2z);
 
     /* b2d tests */
     RUN_TEST(test_dict_store_new_b2d);
-
     RUN_TEST(test_dict_store_open_b2d);
-
     RUN_TEST(test_dict_store_remove_b2d);
-
     RUN_TEST(test_dict_store_remove_last_embedded);
-
     RUN_TEST(test_dict_store_to_b2z);
-
     RUN_TEST(test_dict_store_to_b2d);
 
+    /* EmbedStore tests */
     RUN_TEST(test_dict_store_embed_basic);
-
     RUN_TEST(test_dict_store_embed_b2z);
-
     RUN_TEST(test_dict_store_embed_b2d);
-
     RUN_TEST(test_dict_store_embed_b2d_ops);
-
     RUN_TEST(test_dict_store_embed_b2z_ops);
-
     RUN_TEST(test_dict_store_embed_overwrite);
-
     RUN_TEST(test_dict_store_embed_empty_persist);
-
     RUN_TEST(test_dict_store_embed_buffer_roundtrip);
-
     RUN_TEST(test_dict_store_to_buffer_null_size);
-
     RUN_TEST(test_dict_store_close_b2z_preserves_original);
-
     RUN_TEST(test_dict_store_no_leftover_tmpdirs);
-
     RUN_TEST(test_dict_store_embed_threshold_key);
-
     RUN_TEST(test_dict_store_open_udio_with_embed);
 
     return EXIT_SUCCESS;

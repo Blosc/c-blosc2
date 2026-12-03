@@ -17,7 +17,6 @@
 #include <inttypes.h>
 
 #include <assert.h>
-#include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,12 +25,15 @@
 #include <b2nd.h>
 #include <fcntl.h>
 
-#include "key.h"
+#include "msgpack.h"
 
 typedef blosc2_dict_store dict_store;
 
 /* == Static functions (and some constants) == */
 
+#define B2DICT_DEFAULT_VERSION 1
+
+static const char b2dict_meta[] = "b2dict";
 static const uint8_t b2e_name[] = "embed.b2e"; // Used to identify the EmbedStore in the filesystem
 static const uint8_t b2e_name_extensionless[] = "embed";
 static const uint8_t b2z_extension[] = "b2z";
@@ -1512,12 +1514,39 @@ static int s_try_set_value_in_embed(blosc2_embed_store* estore, int64_t threshol
         return BLOSC2_ERROR_INVALID_PARAM;
     }
 
-    int rc = blosc2_embed_store_set(estore, key, value);
+    int rc = blosc2_embed_store_remove(estore, key);
     if (rc < 0) {
-        BLOSC_TRACE_ERROR("There was an error while inserting SChunk to DictStore's inner EmbedStore with key %s", (const char*)key);
+        BLOSC_TRACE_ERROR("Could not remove element with key '%s' from EmbedStore to overwrite it later", (const char*)key);
+    }
+    rc = blosc2_embed_store_set(estore, key, value);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("There was an error while inserting SChunk to DictStore's inner EmbedStore with key '%s'", (const char*)key);
         return rc;
     }
     return EMBED_INSERTED;
+}
+
+static int s_add_meta_to_estore(blosc2_embed_store* estore, const char* name) {
+    assert(estore != NULL);
+    assert(blosc2_meta_exists(estore->schunk, name) < 0);
+
+    uint8_t* content = NULL;
+    size_t content_len = 0;
+    int rc = msgpack_container_serialize_version(B2DICT_DEFAULT_VERSION, &content, &content_len);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not serialize version for the inner EmbedStore");
+        return rc;
+    }
+    // blosc2_meta_add() returns the new metalayer index (>= 0) on success, so it must not be
+    // propagated as a status code; and the caller still owns `content` (meta_add copies it).
+    rc = blosc2_meta_add(estore->schunk, name, content, (int32_t)content_len);
+    free(content);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not insert the new metalayer '%s' into the inner EmbedStore", name);
+        return rc;
+    }
+    assert(blosc2_meta_exists(estore->schunk, name) >= 0);
+    return BLOSC2_ERROR_SUCCESS;
 }
 
 /* == END Static functions (and some constants) == */
@@ -1589,6 +1618,15 @@ int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, bl
     }
 
     if (estore != NULL) {
+        if (blosc2_meta_exists(estore->schunk, b2dict_meta) < 0) {
+            // It does not exist
+            rc = s_add_meta_to_estore(estore, b2dict_meta);
+            if (rc < 0) {
+                BLOSC_TRACE_ERROR("Could not set meta '%s' to the inner EmbedStore", b2dict_meta);
+                blosc2_dict_store_free(ds);
+                return rc;
+            }
+        }
         ds->estore = estore;
     } else if (threshold >= 0) {
         // Create new EmbedStore
@@ -1596,6 +1634,12 @@ int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, bl
         rc = blosc2_embed_store_new(&new_estore, NULL, BLOSC2_EMBED_STORE_DEFAULT_CHUNKSIZE, BLOSC2_EMBED_STORE_DEFAULT_BLOCKSIZE);
         if (rc < 0) {
             BLOSC_TRACE_ERROR("Could not create EmbedStore for the DicStore");
+            blosc2_dict_store_free(ds);
+            return rc;
+        }
+        rc = s_add_meta_to_estore(new_estore, b2dict_meta);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not set meta '%s' to the inner EmbedStore", b2dict_meta);
             blosc2_dict_store_free(ds);
             return rc;
         }
@@ -1617,6 +1661,7 @@ int blosc2_dict_store_open_udio(blosc2_dict_store** dstore, const uint8_t* urlpa
         BLOSC_TRACE_ERROR("All parameters must be different from NULL");
         return BLOSC2_ERROR_NULL_POINTER;
     }
+    *dstore = NULL;
     if (urlpath[0] == '\0') {
         BLOSC_TRACE_ERROR("urlpath must be different from the empty string");
         return BLOSC2_ERROR_INVALID_PARAM;
@@ -1639,6 +1684,7 @@ int blosc2_dict_store_open_udio(blosc2_dict_store** dstore, const uint8_t* urlpa
     if (error_code < 0) {
         BLOSC_TRACE_ERROR("There was an error while attempting to load the EmbedStore");
         blosc2_dict_store_free(tmp_dstore);
+        return error_code;
     }
     *dstore = tmp_dstore;
 
@@ -1981,8 +2027,6 @@ int blosc2_dict_store_set( blosc2_dict_store* ds, const uint8_t* key, blosc2_sto
         return BLOSC2_ERROR_INVALID_PARAM;
     }
 
-    // The map keys are canonical; the canonical key is also needed to evict a
-    // stale copy from the level that no longer owns the key.
     int error_code = BLOSC2_ERROR_SUCCESS;
 
     // EmbedStore
@@ -2072,10 +2116,6 @@ int blosc2_dict_store_remove( blosc2_dict_store* ds, const uint8_t* key ) {
     }
 
     int error_code = BLOSC2_ERROR_SUCCESS;
-    if (error_code < 0) {
-        BLOSC_TRACE_ERROR("Could not normalize key");
-        return error_code;
-    }
 
     // EmbedStore
     if (ds->estore != NULL && blosc2_embed_store_contains_key(ds->estore, key)) {
