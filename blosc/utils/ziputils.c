@@ -336,6 +336,43 @@ size_t ziputils_reader_iter_get_file_index( zip_archive_iter *iter ) {
     return iter->index;
 }
 
+int ziputils_reader_file_foreach(const uint8_t* urlpath, void* ctx, ziputils_foreach_cb callback) {
+    assert(ctx != NULL);
+    assert(urlpath != NULL);
+    assert(callback != NULL);
+
+    zip_archive archive = {0};
+    if (!ziputils_reader_init_file(&archive, urlpath)) {
+        BLOSC_TRACE_ERROR("Could not init zip reader");
+    }
+
+    zip_archive_iter iter;
+    zip_archive_iter* piter = &iter;
+    s_init_iter(piter, &archive);
+
+    int rc = BLOSC2_ERROR_SUCCESS;
+    while (ziputils_reader_iter_next(piter)) {
+        zip_entry entry;
+        entry.offset = (int64_t)ziputils_reader_iter_get_offset(piter);
+        entry.length = ziputils_reader_iter_get_length(piter);
+        entry.index = ziputils_reader_iter_get_file_index(piter);
+        rc = ziputils_reader_iter_get_filename(piter, &entry.filename, &entry.filename_length);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not get filename from zip archive");
+            break;
+        }
+        rc = callback(&archive, ctx, &entry);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not run callback");
+            break;
+        }
+    }
+
+    ziputils_reader_end(&archive);
+
+    return rc;
+}
+
 int ziputils_reader_foreach(zip_archive* archive, void* ctx, ziputils_foreach_cb callback) {
     assert(archive != NULL);
     assert(ctx != NULL);

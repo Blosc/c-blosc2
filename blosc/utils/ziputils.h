@@ -84,6 +84,7 @@ typedef struct {
 }zip_entry;
 
 typedef int (*ziputils_foreach_cb)(zip_archive* archive, void* ctx, zip_entry* entry);
+int ziputils_reader_file_foreach(const uint8_t* urlpath, void* ctx, ziputils_foreach_cb callback);
 int ziputils_reader_foreach(zip_archive* archive, void* ctx, ziputils_foreach_cb callback);
 
 #endif // BLOSC_ZIPUTILS_H

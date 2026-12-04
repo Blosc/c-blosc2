@@ -941,8 +941,6 @@ static char* test_dict_store_introspection_memory(void) {
         blosc2_dict_store_get_open_mode(ds) == BLOSC2_STORE_OPEN_MODE_RDWR);
     mu_assert("ERROR: A new in-memory dict_store must be empty",
         blosc2_dict_store_get_length(ds) == 0);
-    mu_assert("ERROR: The capacity must be greater than or equal to the length",
-        blosc2_dict_store_get_capacity(ds) >= blosc2_dict_store_get_length(ds));
     mu_assert("ERROR: The initial threshold must match the one requested",
         blosc2_dict_store_get_threshold(ds) == -1);
 
@@ -950,8 +948,6 @@ static char* test_dict_store_introspection_memory(void) {
         s_set_all_schunks(ds) == 0);
     mu_assert("ERROR: Unexpected dict_store length after setting all the schunks",
         blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
-    mu_assert("ERROR: The capacity must be greater than or equal to the length",
-        blosc2_dict_store_get_capacity(ds) >= SCHUNKS_SIZE);
 
 
     return EXIT_SUCCESS;
@@ -1849,19 +1845,48 @@ static char* test_dict_store_no_leftover_tmpdirs(void) {
 }
 
 static char* test_dict_store_open_udio_with_embed(void) {
-    int rc = s_generate_b2d(dir_path);
-    mu_assert("ERROR: Could not generate B2D", rc == 0);
+    remove_dir_recursive(dir_path);
+
+    /* Build a b2d dict_store that carries an inner EmbedStore with one entry, so
+       that opening it with a custom I/O actually exercises the EmbedStore path. */
+    const uint8_t* embedded_key = (const uint8_t*)"/embedded/key";
+    const uint8_t* urlbase = (const uint8_t*)"urlbase";
+    const uint8_t* remote_path = (const uint8_t*)"remote/path";
+
+    mu_assert("ERROR: Could not create a b2d dict_store with an inner EmbedStore",
+        blosc2_dict_store_new(&ds, dir_path, NULL, threshold) == 0);
+
+    blosc2_store_value remote = {0};
+    remote.tag = BLOSC2_STORE_VALUE_REMOTE;
+    remote.remote.urlbase = (uint8_t*)urlbase;
+    remote.remote.path = (uint8_t*)remote_path;
+    mu_assert("ERROR: Could not set an embedded value",
+        blosc2_dict_store_set(ds, embedded_key, &remote) == 0);
+    mu_assert("ERROR: Could not set the schunks in the map",
+        s_set_all_schunks(ds) == 0);
+    mu_assert("ERROR: Unexpected dict_store length before closing",
+        blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE + 1);
+    mu_assert("ERROR: Could not close the b2d dict_store",
+        blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
 
     blosc2_io io = blosc2_get_blosc2_io_defaults();
-    blosc2_stdio_mmap* mmap_file = malloc(sizeof(blosc2_stdio_mmap));
-    mu_assert("ERROR: Could not allcate memory for blosc2_stdio_mmap", mmap_file != NULL);
-    mmap_file->needs_free = true;
-    mmap_file->mode = "r";
+    blosc2_stdio_mmap mmap_file = blosc2_get_blosc2_stdio_mmap_defaults();
+    mmap_file.mode = "r";
     io.id = BLOSC2_IO_FILESYSTEM_MMAP;
+    io.params = &mmap_file;
 
-    rc = blosc2_dict_store_open_udio(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDONLY, &io);
-    mu_assert("ERROR: Could not open directory", rc == 0);
-    mu_assert("ERROR: Length was wrong", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+    mu_assert("ERROR: Could not open directory in RDONLY mode with mmap",
+        blosc2_dict_store_open_udio(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDONLY, &io) == 0);
+    mu_assert("ERROR: Length was wrong", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE + 1);
+
+    blosc2_store_value embedded = {0};
+    mu_assert("ERROR: Could not get the embedded element through mmap",
+        blosc2_dict_store_get(ds, embedded_key, &embedded) == 0);
+    mu_assert("ERROR: The embedded element has a wrong tag",
+        embedded.tag == BLOSC2_STORE_VALUE_REMOTE);
+    blosc2_store_value_free(&embedded);
 
     for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
         blosc2_store_value value = {0};
@@ -1872,10 +1897,13 @@ static char* test_dict_store_open_udio_with_embed(void) {
 
     mu_assert("ERROR: Could not close DictStore", blosc2_dict_store_close(ds) == 0);
     blosc2_dict_store_free(ds);
+    ds = NULL;
 
-    rc = blosc2_dict_store_open_udio(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDWR, &io);
-    mu_assert("ERROR: Could not open directory", rc == 0);
-    mu_assert("ERROR: Length was wrong", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+    mmap_file = blosc2_get_blosc2_stdio_mmap_defaults();
+    mmap_file.mode = "r+";
+    mu_assert("ERROR: Could not open directory in RDWR mode with mmap",
+        blosc2_dict_store_open_udio(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDWR, &io) == 0);
+    mu_assert("ERROR: Length was wrong", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE + 1);
 
     for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
         blosc2_store_value value = {0};
@@ -1885,6 +1913,10 @@ static char* test_dict_store_open_udio_with_embed(void) {
     }
 
     mu_assert("ERROR: Could not close DictStore", blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    remove_dir_recursive(dir_path);
 
     return EXIT_SUCCESS;
 }

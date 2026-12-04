@@ -524,18 +524,6 @@ BLOSC_EXPORT int blosc2_dict_store_from_buffer(blosc2_dict_store** dstore, void*
 BLOSC_EXPORT size_t blosc2_dict_store_get_length(blosc2_dict_store* dstore);
 
 /**
- * @brief Returns the number of slots in the internal hash table.
- *
- * Always greater than or equal to blosc2_dict_store_get_length(). It includes the slots
- * occupied by deleted entries (tombstones), so it is an upper bound of the memory the table
- * currently uses.
- *
- * @param dstore Dictionary. Must not be NULL.
- * @return The number of slots.
- */
-BLOSC_EXPORT size_t blosc2_dict_store_get_capacity(blosc2_dict_store* dstore);
-
-/**
  * @brief Returns the access mode the dictionary was created/opened with.
  *
  * @param dstore Dictionary. Must not be NULL.
