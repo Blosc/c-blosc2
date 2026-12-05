@@ -1970,8 +1970,13 @@ b2nd_exec_status_t b2nd_schedule_admit(const b2nd_schedule_t *schedule,
   }
   if (output) {
     if (out_op.kind == B2ND_OUTPUT_ARRAY) {
-      if (schedule->is_staged || pinfo.reduction || has_source || !pinfo.ninputs ||
+      if (schedule->is_staged || has_source || !pinfo.ninputs ||
           !api_admit_sink_array_metadata(out_op.as.array, &pinfo, &sinfo)) {
+        return B2ND_EXEC_SUCCESS;
+      }
+      b2nd_run_options_t defaults = B2ND_RUN_OPTIONS_INITIALIZER;
+      if (pinfo.reduction && sinfo.output_items > defaults.max_output_bytes / pinfo.itemsize) {
+        /* Admission is conservative for the default output staging budget. */
         return B2ND_EXEC_SUCCESS;
       }
       for (size_t i = 0; i < ninputs; i++) {
@@ -2350,6 +2355,45 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
     api_fill_report_staged(&local_rep, &srep, pinfo.nstages);
     err_stage = srep.failed_stage;
     err_node = srep.failed_node;
+  } else if (out_op.kind == B2ND_OUTPUT_ARRAY && pinfo.reduction) {
+    if (!api_admit_sink_array_metadata(out_op.as.array, &pinfo, &sinfo)) {
+      return api_set_error(error, B2ND_EXEC_ERR_UNSUPPORTED, 0, 0, UINT32_MAX, SIZE_MAX,
+                           "Unsupported compressed reduction destination");
+    }
+    if (sinfo.output_items > SIZE_MAX / pinfo.itemsize ||
+        sinfo.output_items * pinfo.itemsize > ropts.max_output_bytes ||
+        sinfo.output_items * pinfo.itemsize > INT64_MAX) {
+      return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
+                           "Compressed reduction output budget exceeded");
+    }
+    size_t bytes = sinfo.output_items * pinfo.itemsize;
+    void *temporary = bytes ? malloc(bytes) : NULL;
+    if (bytes && !temporary) {
+      return api_set_error(error, B2ND_EXEC_ERR_OOM, 0, 0, UINT32_MAX, SIZE_MAX,
+                           "Cannot allocate compressed reduction output");
+    }
+    b2nd_output_t resident = B2ND_OUTPUT_INITIALIZER;
+    resident.kind = B2ND_OUTPUT_VIEW;
+    resident.as.view.base = temporary;
+    resident.as.view.capacity = bytes;
+    size_t stride = pinfo.itemsize;
+    for (size_t d = sinfo.output_ndim; d-- > 0;) {
+      resident.as.view.strides[d] = (int64_t)stride;
+      stride *= (size_t)sinfo.output_shape[d];
+    }
+    b2nd_exec_status_t st = b2nd_execute(schedule, inputs, ninputs, &resident, &ropts, &local_rep, error);
+    local_rep.output_buffer_bytes = bytes;
+    if (st == B2ND_EXEC_SUCCESS && bytes) {
+      int64_t start[B2ND_EXEC_MAX_RANK] = {0};
+      if (b2nd_set_slice_cbuffer(temporary, sinfo.output_shape, (int64_t)bytes,
+                                 start, sinfo.output_shape, out_op.as.array) < 0) {
+        st = api_set_error(error, B2ND_EXEC_ERR_EVAL, 0, 0, UINT32_MAX, SIZE_MAX,
+                           "Failed writing compressed reduction destination");
+      }
+    }
+    free(temporary);
+    if (report) api_copy_out(&local_rep, sizeof(local_rep), B2ND_EXEC_REPORT_V1_SIZE, report, report->struct_size);
+    return st;
   } else if (has_array) {
     if (has_source) {
       return api_set_error(error, B2ND_EXEC_ERR_UNSUPPORTED, 0, 0, UINT32_MAX, SIZE_MAX,
