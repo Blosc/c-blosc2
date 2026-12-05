@@ -160,9 +160,69 @@ static void masked_statistics_storage(void) {
     for (size_t i = 0; i < 2; i++) b2nd_free(arrays[i]);
 }
 
+static void scalar_storage_contract(void) {
+    blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+    blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+    cp.typesize = 8;
+    storage.cparams = &cp;
+    int64_t shape[] = {0};
+    int32_t chunks[] = {0}, blocks[] = {0};
+    b2nd_context_t *ctx = b2nd_create_ctx(&storage, 0, shape, chunks, blocks, "=f8", 0, NULL, 0);
+    b2nd_array_t *array = NULL;
+    double scalar = 3;
+    assert(ctx && b2nd_from_cbuffer(ctx, &array, &scalar, sizeof(scalar)) == 0);
+    b2nd_free_ctx(ctx);
+    b2nd_exec_node nodes[] = {make_node(0, B2ND_EXEC_INPUT), make_node(1, B2ND_EXEC_SUM)};
+    nodes[0].dtype = ME_FLOAT64;
+    nodes[0].itemsize = 8;
+    nodes[1].nargs = 1;
+    b2nd_exec_descriptor desc = {sizeof(desc), nodes, 2, 1, 1};
+    b2nd_exec_input_meta meta = {ME_FLOAT64, 8, 0, {0}};
+    const b2nd_array_t *arrays[] = {array, NULL};
+    const b2nd_exec_op ops[] = {B2ND_EXEC_SUM, B2ND_EXEC_ARGMAX};
+    for (size_t op = 0; op < 2; op++) {
+        nodes[1].op = ops[op];
+        b2nd_exec_plan *plan = NULL;
+        b2nd_exec_schedule *schedule = NULL;
+        me_error error;
+        assert(b2nd_exec_prepare(&desc, NULL, &plan, &error) == ME_SUCCESS);
+        assert(b2nd_exec_specialize(plan, &meta, 1, 16, 4096, &schedule, &error) == ME_SUCCESS);
+        union {double fp; int64_t index;} output;
+        b2nd_exec_storage_report report;
+        assert(test_typed_reader(schedule, arrays, 1, (me_mut_buffer){&output, sizeof(output)},
+            0, 4096, 4096, &report, &error) == ME_SUCCESS);
+        assert(op ? output.index == 0 : output.fp == scalar);
+        assert(report.decoded_bytes == sizeof(scalar));
+        b2nd_exec_schedule_free(schedule);
+        b2nd_exec_plan_free(plan);
+    }
+    /* A compressed scalar broadcasts through the same bounded reader. */
+    b2nd_exec_node map[] = {nodes[0], nodes[0], make_node(2, B2ND_EXEC_ADD)};
+    map[1].id = map[1].slot = 1;
+    map[2].nargs = 2;
+    map[2].args[1] = 1;
+    desc = (b2nd_exec_descriptor){sizeof(desc), map, 3, 2, 2};
+    b2nd_exec_input_meta metas[] = {meta, {ME_FLOAT64, 8, 1, {5}}};
+    double values[] = {1, 2, 3, 4, 5}, output[5];
+    b2nd_exec_view views[2] = {{0}, {sizeof(b2nd_exec_view), values, sizeof(values), 0, {8}, 0}};
+    b2nd_exec_plan *plan = NULL;
+    b2nd_exec_schedule *schedule = NULL;
+    me_error error;
+    assert(b2nd_exec_prepare(&desc, NULL, &plan, &error) == ME_SUCCESS);
+    assert(b2nd_exec_specialize(plan, metas, 2, 3, 4096, &schedule, &error) == ME_SUCCESS);
+    b2nd_exec_storage_report report;
+    assert(b2nd_exec_sink_typed_reader(schedule, arrays, views, 2,
+        (me_mut_buffer){output, sizeof(output)}, 0, 4096, 4096, NULL, &report, &error) == ME_SUCCESS);
+    for (size_t i = 0; i < 5; i++) assert(output[i] == scalar + values[i]);
+    b2nd_exec_schedule_free(schedule);
+    b2nd_exec_plan_free(plan);
+    b2nd_free(array);
+}
+
 int main(void) {
     blosc2_init();
     masked_statistics_storage();
+    scalar_storage_contract();
     const int64_t shape[] = {5, 7};
     const int32_t chunks[][2] = {{3, 4}, {4, 3}};
     const int32_t blocks[][2] = {{2, 3}, {3, 2}};

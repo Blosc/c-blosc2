@@ -438,6 +438,21 @@ static me_status storage_read(void *context, size_t group, size_t pos, size_t co
     if (output.capacity < count * width) {
         return storage_error(error, ME_ERR_INVALID_ARG, "Invalid logical storage span");
     }
+    if (a->ndim == 0) {
+        if (!count) return ME_SUCCESS;
+        if (state->fast_linear && (group || pos || count != 1)) {
+            return storage_error(error, ME_ERR_INVALID_ARG, "Invalid scalar storage span");
+        }
+        state->read_spans++;
+        bool miss = false;
+        me_status status = storage_decode_chunk(state, 0, error, &miss);
+        if (status != ME_SUCCESS) return status;
+        for (size_t lane = 0; lane < count; lane++) {
+            memcpy((unsigned char *)output.data + lane * width, state->decoded, width);
+        }
+        state->cache_hits += count - (miss ? 1 : 0);
+        return ME_SUCCESS;
+    }
     if (state->fast_linear) {
         size_t start = state->is_reduction ? group * state->reduction_lanes + pos : pos;
         if (start > state->items || count > state->items - start) {
