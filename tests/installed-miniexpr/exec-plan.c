@@ -385,7 +385,40 @@ static void masked_statistics_contract(void) {
     }
 }
 
+static void moments_output_dtype_contract(void) {
+    double values[] = {1e9, 1e9 + 2, 1e9 + 4, 1e9 + 6};
+    b2nd_exec_node nodes[] = {node(0, B2ND_EXEC_INPUT), node(1, B2ND_EXEC_VAR)};
+    nodes[0].dtype = ME_FLOAT64;
+    nodes[0].itemsize = 8;
+    nodes[1].nargs = 1;
+    nodes[1].dtype = ME_FLOAT32;
+    nodes[1].itemsize = 4;
+    b2nd_exec_descriptor desc = {sizeof(desc), nodes, 2, 1, 1};
+    b2nd_exec_input_meta meta = {ME_FLOAT64, 8, 1, {4}};
+    me_buffer input = {values, sizeof(values)};
+    const b2nd_exec_op ops[] = {B2ND_EXEC_VAR, B2ND_EXEC_STD};
+    for (size_t op = 0; op < 2; op++) {
+        b2nd_exec_plan *plan = NULL;
+        b2nd_exec_schedule *schedule = NULL;
+        me_error error;
+        nodes[1].op = ops[op];
+        assert(b2nd_exec_prepare(&desc, NULL, &plan, &error) == ME_SUCCESS);
+        b2nd_exec_plan_info info;
+        assert(b2nd_exec_describe(plan, &info) == ME_SUCCESS);
+        assert(info.dtype == ME_FLOAT32 && info.map_dtype == ME_FLOAT64);
+        assert(b2nd_exec_specialize(plan, &meta, 1, 3, 4096, &schedule, &error) == ME_SUCCESS);
+        float output = 0;
+        b2nd_exec_report report;
+        assert(b2nd_exec_execute(schedule, &input, 1, (me_mut_buffer){&output, sizeof(output)},
+            0, NULL, &report, &error) == ME_SUCCESS);
+        assert(output == (op ? (float)sqrt(5.0) : 5.0f));
+        b2nd_exec_schedule_free(schedule);
+        b2nd_exec_plan_free(plan);
+    }
+}
+
 int main(int argc, char **argv) {
+    moments_output_dtype_contract();
     integer_sum_contract();
     mean_contract();
     masked_statistics_contract();

@@ -707,7 +707,8 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
             plan->requested_dtype != ME_FLOAT64) {
             status = exec_error(error, ME_ERR_SIGNATURE, "Statistical reduction requires a floating output dtype");
         }
-        if (status == ME_SUCCESS && plan->info.reduction && plan->requested_dtype != ME_AUTO) {
+        if (status == ME_SUCCESS && plan->info.reduction && !is_moments_op(plan->root_op) &&
+            plan->requested_dtype != ME_AUTO) {
             me_dtype acc = me_reduce_accumulator_dtype(info.output_dtype, plan->info.reducer,
                                                        plan->requested_dtype);
             if (acc == ME_AUTO || !numeric_width(acc)) {
