@@ -118,6 +118,23 @@ static int s_add_extension_to_key(const uint8_t* key, blosc2_schunk* container, 
     return BLOSC2_ERROR_SUCCESS;
 }
 
+/* Escape `key` so it becomes a flat, filesystem-safe name and append the
+   container's extension. The result is malloc-ed and owned by the caller. */
+static int s_escape_key_and_add_extension(const uint8_t* key, blosc2_schunk* container, uint8_t** pkey_with_extension, size_t* length) {
+    uint8_t* escaped = NULL;
+    int rc = key_escape(key, &escaped);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not escape key '%s'", (const char*)key);
+        return rc;
+    }
+    rc = s_add_extension_to_key(escaped, container, pkey_with_extension, length);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not add extension to key '%s'", (const char*)escaped);
+    }
+    free(escaped);
+    return rc;
+}
+
 static b2_ds_storage_type s_get_storage_type_from_extension(const uint8_t* urlpath) {
     if (string_has_extension(urlpath, b2z_extension)) {
         return BLOSC2_STORE_B2Z;
@@ -126,6 +143,22 @@ static b2_ds_storage_type s_get_storage_type_from_extension(const uint8_t* urlpa
         return BLOSC2_STORE_B2D;
     }
     return -1;
+}
+
+static int s_get_key_from_disk_inplace(uint8_t* filename) {
+    assert(filename != NULL);
+
+    int rc = string_remove_extension_inplace(filename);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not remove extension from filename");
+        return rc;
+    }
+
+    rc = key_unescape_inplace(filename);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not unescape filename");
+    }
+    return rc;
 }
 
 static int s_try_load_embed_store_from_zip(dict_store* dstore, blosc2_io* io) {
@@ -203,7 +236,7 @@ static int s_estore_new(dict_store* dstore) {
         return rc;
     }
     blosc2_schunk* schunk = estore->schunk;
-    rc = blosc2_meta_add(schunk, b2dict_meta, content, content_length);
+    rc = blosc2_meta_add(schunk, b2dict_meta, content, (int32_t)content_length);
     free(content);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not add metalayer");
@@ -253,9 +286,9 @@ static int s_b2z_rdonly_entry(zip_archive* za, void* ctx, zip_entry* entry) {
     (void)za;
     dict_store* dstore = ctx;
 
-    int rc = string_remove_extension_inplace(entry->filename);
-    if (rc != 0) {
-        BLOSC_TRACE_ERROR("Could not allocate memory to remove extension");
+    int rc = s_get_key_from_disk_inplace(entry->filename);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not get key from filename");
         free(entry->filename);
         return rc;
     }
@@ -273,31 +306,6 @@ static int s_b2z_rdonly_entry(zip_archive* za, void* ctx, zip_entry* entry) {
     if (needs_free) {
         free(entry->filename);
     }
-    return BLOSC2_ERROR_SUCCESS;
-}
-
-static int s_b2z_heap_entry(zip_archive* za, void* ctx, zip_entry* entry) {
-    (void)za;
-    dict_store* ds = ctx;
-
-    int rc = string_remove_extension_inplace(entry->filename);
-    if (rc != 0) {
-        BLOSC_TRACE_ERROR("Could not remove extension to %s", (const char*)entry->filename);
-        free(entry->filename);
-        return rc;
-    }
-
-    b2_ds_value val = {0};
-    val.f_zip.offset = entry->offset;
-    val.f_zip.length = entry->length;
-    bool needs_free = false;
-    rc = hash_map_put(&ds->map, entry->filename, &val, &needs_free);
-    if (rc < 0) {
-        BLOSC_TRACE_ERROR("Could not put item in hash_map");
-        free(entry->filename);
-        return rc;
-    }
-    if (needs_free) free(entry->filename);
     return BLOSC2_ERROR_SUCCESS;
 }
 
@@ -358,23 +366,22 @@ static int s_b2z_rdwr_entry(zip_archive* za, void* ctx, zip_entry* entry) {
     }
 
     uint8_t* key = NULL;
-    rc = string_remove_extension((const uint8_t*)filename, &key);
+    rc = string_duplicate((uint8_t*)filename, &key);
     if (rc < 0) {
-        BLOSC_TRACE_ERROR("Could not remove extension to %s", filename);
+        BLOSC_TRACE_ERROR("Could not duplicate string");
         free(filename);
+        free(full_path);
+        return rc;
+    }
+    rc = s_get_key_from_disk_inplace(key);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not get key from filename");
         free(key);
+        free(filename);
         free(full_path);
         return rc;
     }
 
-    rc = fs_create_dir_recursive(full_path);
-    if (rc < 0) {
-        BLOSC_TRACE_ERROR("Could not create directory recursively");
-        free(filename);
-        free(key);
-        free(full_path);
-        return rc;
-    }
     if (!ziputils_reader_extract_to_file(za, (const uint8_t*)full_path, entry->index)) {
         BLOSC_TRACE_ERROR("Could not extract file in archive to file in filesystem");
         free(filename);
@@ -430,222 +437,173 @@ static int s_open_rdwr_b2z(dict_store* dstore, blosc2_io* io) {
     return rc;
 }
 
-// A function call frame does not have ownership of its parameters
-static int s_b2d_fill_pairs_recursive(dict_store* dstore, const char* abs_path) {
-#if defined(_WIN32) && !defined(__MINGW32__)
-    size_t path_len = strlen(abs_path);
+static int s_b2d_fill_pairs(dict_store* dstore) {
+    assert(dstore != NULL);
+    assert(dstore->urlpath != NULL);
+    assert(dstore->storage_type == BLOSC2_STORE_B2D);
 
-    if (path_len > SIZE_MAX - 3) {
-        return BLOSC2_ERROR_INVALID_PARAM;
-    }
+#ifdef _WIN32
+    char* urlpath = (char*)dstore->urlpath;
+    size_t urlpath_length = strlen(urlpath);
 
-    // Build search pattern: abs_path\*
-    char* search_path = malloc(path_len + 3);
+    // Build the "urlpath\*" search pattern (without doubling a trailing separator)
+    const char* separator = (urlpath_length > 0 &&
+                              (urlpath[urlpath_length - 1] == '\\' ||
+                               urlpath[urlpath_length - 1] == '/')) ? "" : "\\";
+    size_t search_path_length = urlpath_length + strlen(separator) + 2; // '*' + '\0'
+    char* search_path = malloc(search_path_length);
     if (search_path == NULL) {
+        BLOSC_TRACE_ERROR("Could not allocate memory for the search path");
         return BLOSC2_ERROR_MEMORY_ALLOC;
     }
-
-    snprintf(search_path, path_len + 3, "%s%s*",
-             abs_path,
-             (path_len > 0 && abs_path[path_len - 1] != '/' &&
-              abs_path[path_len - 1] != '\\') ? "\\" : "");
+    snprintf(search_path, search_path_length, "%s%s*", urlpath, separator);
 
     WIN32_FIND_DATAA find_data;
-    HANDLE hFind = FindFirstFileA(search_path, &find_data);
-
+    HANDLE find_handle = FindFirstFileA(search_path, &find_data);
     free(search_path);
-
-    if (hFind == INVALID_HANDLE_VALUE) {
-        BLOSC_TRACE_ERROR("Could not open directory at %s", abs_path);
+    if (find_handle == INVALID_HANDLE_VALUE) {
+        BLOSC_TRACE_ERROR("Could not open directory at %s", urlpath);
         return BLOSC2_ERROR_FILE_OPEN;
     }
 
     int rc = BLOSC2_ERROR_SUCCESS;
-
     do {
         const char* filename = find_data.cFileName;
-
-        if (strcmp(filename, ".") == 0 ||
-            strcmp(filename, "..") == 0 ||
-            strcmp(filename, (const char*)b2e_name) == 0) {
-            continue;
-        }
-
-        char* new_abs_path = NULL;
-        rc = fs_path_join(abs_path, filename, &new_abs_path);
-
-        if (rc < 0) {
-            BLOSC_TRACE_ERROR("Could not join paths");
-            break;
-        }
-
-        DWORD attributes = find_data.dwFileAttributes;
-
-        if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
-
-            // Do not follow symbolic links or junctions.
-            if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) {
-                free(new_abs_path);
-                continue;
-            }
-
-            rc = s_b2d_fill_pairs_recursive(dstore, new_abs_path);
-            free(new_abs_path);
-
-            if (rc < 0) {
-                break;
-            }
-
-        } else if (!(attributes & FILE_ATTRIBUTE_DEVICE) &&
-                   !(attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-
-            size_t ignore_offset = dstore->urlpath_length;
-
-            if (new_abs_path[ignore_offset] == '/' ||
-                new_abs_path[ignore_offset] == '\\') {
-                ignore_offset += 1;
-            }
-
-            uint8_t* localpath = NULL;
-            rc = string_duplicate(
-                (const uint8_t*)&new_abs_path[ignore_offset],
-                &localpath
-            );
-
-            if (rc < 0) {
-                BLOSC_TRACE_ERROR("Could not duplicate string");
-                free(new_abs_path);
-                break;
-            }
-
-            free(new_abs_path);
-
-            uint8_t* key = NULL;
-            rc = string_remove_extension(localpath, &key);
-
-            if (rc < 0) {
-                BLOSC_TRACE_ERROR("Could not remove extension to localpath");
-                free(localpath);
-                break;
-            }
-
-            b2_ds_value value;
-            value.f_dir.localpath = localpath;
-            value.f_dir.localpath_length = strlen((const char*)localpath);
-
-            bool needs_free = false;
-            rc = hash_map_put(&dstore->map, key, &value, &needs_free);
-
-            if (rc < 0) {
-                BLOSC_TRACE_ERROR("Could not insert element in map");
-                free(localpath);
-                free(key);
-                break;
-            }
-
-            if (needs_free) {
-                free(key);
-            }
-
-        } else {
-            BLOSC_TRACE_ERROR("An unexpected file type was found");
-            free(new_abs_path);
-            rc = BLOSC2_ERROR_FAILURE;
-            break;
-        }
-
-    } while (FindNextFileA(hFind, &find_data));
-
-    FindClose(hFind);
-    return rc;
-#else
-    DIR* dir = opendir(abs_path);
-    if (dir == NULL) {
-        BLOSC_TRACE_ERROR("Could not open directory at %s", abs_path);
-        return BLOSC2_ERROR_FILE_OPEN;
-    }
-    int rc = BLOSC2_ERROR_SUCCESS;
-    struct dirent* entry;
-    while ( (entry = readdir(dir)) != NULL ) {
-        const char* filename = entry->d_name;
 
         if (strcmp(filename, ".") == 0 || strcmp(filename, "..") == 0) {
             continue;
         }
 
-        char* new_abs_path = NULL;
-        rc = fs_path_join(abs_path, filename, &new_abs_path);
+        DWORD attributes = find_data.dwFileAttributes;
+        if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
+            // Keys are escaped to flat names, so there should be no subdirectories
+            BLOSC_TRACE_ERROR("An unexpected directory was found at '%s'. Ignoring...", filename);
+            continue;
+        }
+        if (attributes & (FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_REPARSE_POINT)) {
+            BLOSC_TRACE_ERROR("An unexpected file was found at '%s'. Ignoring...", filename);
+            continue;
+        }
+
+        uint8_t* localpath = NULL;
+        rc = string_duplicate((uint8_t*)filename, &localpath);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not duplicate string");
+            break;
+        }
+
+        uint8_t* key = NULL;
+        rc = string_duplicate(localpath, &key);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not duplicate string");
+            free(localpath);
+            break;
+        }
+
+        rc = s_get_key_from_disk_inplace(key);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not get key from filename");
+            free(key);
+            free(localpath);
+            break;
+        }
+
+        b2_ds_value value;
+        value.f_dir.localpath = localpath;
+        value.f_dir.localpath_length = strlen((char*)localpath);
+        bool needs_free = false;
+        rc = hash_map_put(&dstore->map, key, &value, &needs_free);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not insert value in HashMap");
+            free(key);
+            free(localpath);
+            break;
+        }
+        if (needs_free) free(key);
+
+    } while (FindNextFileA(find_handle, &find_data));
+
+    FindClose(find_handle);
+    return rc;
+#else
+
+    char* urlpath = (char*)dstore->urlpath;
+    DIR* dir = opendir(urlpath);
+    if (dir == NULL) {
+        BLOSC_TRACE_ERROR("Could not open directory");
+        return BLOSC2_ERROR_FILE_OPEN;
+    }
+    int rc = BLOSC2_ERROR_SUCCESS;
+    struct dirent* entry;
+
+    while ( ( entry = readdir(dir) ) != NULL ) {
+        char* filename = entry->d_name;
+
+        if (strcmp(filename, ".") == 0 || strcmp(filename, "..") == 0) {
+            continue;
+        }
+
+        char* full_path = NULL;
+        rc = fs_path_join(urlpath, filename, &full_path);
         if (rc < 0) {
             BLOSC_TRACE_ERROR("Could not join paths");
             break;
         }
         struct stat st;
-        if (stat(new_abs_path, &st) < 0) {
-            BLOSC_TRACE_ERROR("Could not make stat");
-            free(new_abs_path);
+        if (stat(full_path, &st) < 0) {
+            BLOSC_TRACE_ERROR("Could not stat '%s'", full_path);
+            free(full_path);
             rc = BLOSC2_ERROR_FILE_READ;
             break;
         }
-
-        if (S_ISDIR(st.st_mode)) {
-            rc = s_b2d_fill_pairs_recursive(dstore, new_abs_path);
-            free(new_abs_path);
-            if (rc < 0) break;
-        } else if (S_ISREG(st.st_mode)) {
-
-            size_t ignore_offset = dstore->urlpath_length;
-            if (new_abs_path[ignore_offset] == '/') {
-                ignore_offset += 1;
-            }
+        free(full_path);
+        if (S_ISREG(st.st_mode)) {
 
             uint8_t* localpath = NULL;
-            rc = string_duplicate((const uint8_t*)&new_abs_path[ignore_offset], &localpath);
+            rc = string_duplicate((uint8_t*)filename, &localpath);
             if (rc < 0) {
                 BLOSC_TRACE_ERROR("Could not duplicate string");
-                free(new_abs_path);
                 break;
             }
-            free(new_abs_path);
 
             uint8_t* key = NULL;
-            rc = string_remove_extension(localpath, &key);
+            rc = string_duplicate(localpath, &key);
             if (rc < 0) {
-                BLOSC_TRACE_ERROR("Could not remove extension to localpath");
+                BLOSC_TRACE_ERROR("Could not duplicate string");
                 free(localpath);
                 break;
             }
+
+            rc = s_get_key_from_disk_inplace(key);
+            if (rc < 0) {
+                BLOSC_TRACE_ERROR("Could not get key from filename");
+                free(key);
+                free(localpath);
+                break;
+            }
+
             b2_ds_value value;
             value.f_dir.localpath = localpath;
-            value.f_dir.localpath_length = strlen((const char*)localpath);
+            value.f_dir.localpath_length = strlen((char*)localpath);
             bool needs_free = false;
             rc = hash_map_put(&dstore->map, key, &value, &needs_free);
             if (rc < 0) {
-                BLOSC_TRACE_ERROR("Could not insert element in map");
-                free(localpath);
+                BLOSC_TRACE_ERROR("Could not insert value in HashMap");
                 free(key);
+                free(localpath);
                 break;
             }
             if (needs_free) free(key);
 
         } else {
-            BLOSC_TRACE_ERROR("An unexpected file type was found");
-            free(new_abs_path);
-            rc = BLOSC2_ERROR_FAILURE;
-            break;
+            BLOSC_TRACE_ERROR("An unexpected file was found at '%s'. Ignoring...", filename);
         }
     }
+
     closedir(dir);
     return rc;
+
 #endif
-}
-
-static int s_b2d_fill_pairs(dict_store* dstore, blosc2_io* io) {
-    assert(io != NULL);
-    assert(dstore != NULL);
-    assert(dstore->urlpath != NULL);
-    assert(dstore->storage_type == BLOSC2_STORE_B2D);
-
-    return s_b2d_fill_pairs_recursive(dstore, (const char*)dstore->urlpath);
 }
 
 static int s_open_rdonly_b2d(dict_store* dstore, blosc2_io* io) {
@@ -665,7 +623,7 @@ static int s_open_rdonly_b2d(dict_store* dstore, blosc2_io* io) {
         return BLOSC2_ERROR_FILE_OPEN;
     }
 
-    int rc = s_b2d_fill_pairs(dstore, io);
+    int rc = s_b2d_fill_pairs(dstore);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not fill entries from %s", urlpath);
         return rc;
@@ -680,6 +638,7 @@ static int s_open_rdonly_b2d(dict_store* dstore, blosc2_io* io) {
 }
 
 static int s_open_wronly_b2d(dict_store* dstore, blosc2_io* io) {
+    (void)io; // The B2D writer only needs the in-memory EmbedStore
     assert(io != NULL);
     assert(dstore != NULL);
     assert(dstore->urlpath != NULL); // and it does not point to a directory
@@ -854,9 +813,9 @@ static int s_set_b2x(dict_store* ds, const uint8_t* key, blosc2_schunk* schunk) 
         localpath = value->f_dir.localpath;
         localpath_length = value->f_dir.localpath_length;
     } else {
-        rc = s_add_extension_to_key(key, schunk, &localpath, &localpath_length);
+        rc = s_escape_key_and_add_extension(key, schunk, &localpath, &localpath_length);
         if (rc < 0) {
-            BLOSC_TRACE_ERROR("Could not add extension to %s", (const char*)key);
+            BLOSC_TRACE_ERROR("Could not build the local path for key '%s'", (const char*)key);
             goto cleanup;
         }
     }
@@ -867,12 +826,6 @@ static int s_set_b2x(dict_store* ds, const uint8_t* key, blosc2_schunk* schunk) 
     rc = fs_path_join((const char*)base, (const char*)localpath, &full_path);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not allocate memory for path concatenation");
-        goto cleanup;
-    }
-    rc = fs_create_dir_recursive((const char*)full_path);
-    if (rc < 0) {
-        BLOSC_TRACE_ERROR("Could not create recursively the directory");
-        free(full_path);
         goto cleanup;
     }
     if (fs_atomic_schunk_write((const char*)full_path, schunk) < 0) {
@@ -959,7 +912,7 @@ static int s_zip_write_all_pairs(const dict_store *ds, zip_archive *za) {
         blosc2_schunk* schunk = value->f_mem.schunk;
 
         uint8_t* concat = NULL;
-        rc = s_add_extension_to_key(key, schunk, &concat, NULL);
+        rc = s_escape_key_and_add_extension(key, schunk, &concat, NULL);
         if (rc < 0) {
             BLOSC_TRACE_ERROR("Could not allocate memory to set extension to key");
             break;
@@ -1103,7 +1056,7 @@ static int s_to_b2d_from_sparse(dict_store *ds, const uint8_t* destination_urlpa
         blosc2_schunk* schunk = value->f_mem.schunk;
 
         uint8_t* key_with_extension = NULL;
-        rc = s_add_extension_to_key(key, schunk, &key_with_extension, NULL);
+        rc = s_escape_key_and_add_extension(key, schunk, &key_with_extension, NULL);
         if (rc < 0) {
             BLOSC_TRACE_ERROR("Could not add extension to key");
             break;
@@ -1182,7 +1135,7 @@ static int s_to_b2d_from_contiguous(dict_store* ds, const uint8_t* destination_u
         }
 
         uint8_t* key_with_extension = NULL;
-        rc = s_add_extension_to_key(key, item.schunk, &key_with_extension, NULL);
+        rc = s_escape_key_and_add_extension(key, item.schunk, &key_with_extension, NULL);
         if (rc < 0) {
             BLOSC_TRACE_ERROR("Could not add extension to key");
             blosc2_store_value_free(&item);
@@ -1859,7 +1812,7 @@ int blosc2_dict_store_from_buffer(blosc2_dict_store** dstore, void* buffer, size
     ds->urlpath = buffer;
     ds->urlpath_length = size;
 
-    error_code = ziputils_reader_foreach(za, ds, s_b2z_heap_entry);
+    error_code = ziputils_reader_foreach(za, ds, s_b2z_rdonly_entry);
     if (error_code < 0) {
         BLOSC_TRACE_ERROR("Could not read the zip buffer");
         goto cleanup;

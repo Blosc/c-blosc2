@@ -67,6 +67,30 @@ static int hexval(int c) {
     return -1;
 }
 
+int key_unescape_inplace(uint8_t* f) {
+    assert(f != NULL);
+    uint8_t *t = f;
+    while (*f) {
+        if (*f == '-') {
+            *t++ = '/'; f++;
+        } else if (*f == '\\') {
+            if (f[1] != 'x' || f[2] == '\0' || f[3] == '\0') goto bad;
+            int a = hexval((unsigned char)f[2]);
+            int b = hexval((unsigned char)f[3]);
+            if (a < 0 || b < 0) goto bad;
+            unsigned char c = (unsigned char)((a << 4) | b);
+            if (c == '\0') goto bad;         /* NUL no representable */
+            *t++ = (char)c; f += 4;
+        } else {
+            *t++ = *f++;
+        }
+    }
+    *t = '\0';
+    return BLOSC2_ERROR_SUCCESS;
+    bad:
+    return BLOSC2_ERROR_FAILURE;
+}
+
 int key_unescape(const uint8_t* f, uint8_t** decoded) {
     assert(f != NULL);
     assert(decoded != NULL);

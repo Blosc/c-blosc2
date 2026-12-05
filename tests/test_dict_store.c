@@ -1923,23 +1923,103 @@ static char* test_dict_store_open_udio_with_embed(void) {
     return EXIT_SUCCESS;
 }
 
-static char* test_key_encode(void) {
-    uint8_t key[] = "/this/key";
+/* Escape `key`, check the encoded form is a single flat component, and verify
+   that both key_unescape() and key_unescape_inplace() recover the original. */
+static char* s_check_key_roundtrip(const char* key) {
+    size_t key_length = strlen(key);
+
     uint8_t* escaped = NULL;
-    int rc = key_escape(key, &escaped);
-    mu_assert("ERROR: Could not escape key", rc == 0);
+    mu_assert("ERROR: Could not escape key", key_escape((const uint8_t*)key, &escaped) == 0);
     mu_assert("ERROR: escaped should be different from NULL", escaped != NULL);
 
+    /* The encoded key must be a single filesystem component: this is exactly what
+       lets the b2d/b2z lookup avoid any recursive directory walk. */
+    mu_assert("ERROR: The escaped key still contains a '/'",
+        strchr((const char*)escaped, '/') == NULL);
+    mu_assert("ERROR: The escaped key is longer than the worst case",
+        strlen((const char*)escaped) <= key_length * 4);
+
     uint8_t* roundtrip = NULL;
-    rc = key_unescape(escaped, &roundtrip);
-    mu_assert("ERROR: Could not unescape key", rc == 0);
+    mu_assert("ERROR: Could not unescape key", key_unescape(escaped, &roundtrip) == 0);
     mu_assert("ERROR: roundtrip should be different from NULL", roundtrip != NULL);
-
-    mu_assert("ERROR: The roundtrip failed",
-        strcmp((char*)key, (char*)roundtrip) == 0);
-
-    free(escaped);
+    mu_assert("ERROR: The roundtrip (copy) failed", strcmp(key, (char*)roundtrip) == 0);
     free(roundtrip);
+
+    mu_assert("ERROR: Could not unescape key inplace", key_unescape_inplace(escaped) == 0);
+    mu_assert("ERROR: The roundtrip (inplace) failed", strcmp(key, (char*)escaped) == 0);
+    free(escaped);
+
+    return EXIT_SUCCESS;
+}
+
+static char* test_key_encode(void) {
+    /* A representative set of keys: empty, root, canonical, with characters that
+       must be escaped ('/', '-' and '\\'), with literal "\x.." text, UTF-8, and
+       '.' components (including a leading one). */
+    static const char* keys[] = {
+        "",
+        "/",
+        "/a",
+        "/a/b/c",
+        "/this/key",
+        "/a/./b",
+        "./this/key/./jáj",
+        "/with space",
+        "/with:colon",
+        "/with_underscore",
+        "/with.dot",
+        "/trailing.dot.",
+        "/double//slash",
+        "/with-dash",
+        "/-leading-dash",
+        "/with\\backslash",
+        "/literal\\x41",
+        "/unicode/ñ/日本語",
+        "/emoji/😀",
+    };
+    for (size_t i = 0; i < ARRAY_SIZE(keys); i++) {
+        char* message = s_check_key_roundtrip(keys[i]);
+        if (message != NULL) {
+            return message;
+        }
+    }
+
+    /* The encoding must be injective: two different keys cannot collide once
+       escaped, or the on-disk lookup would return the wrong entry. */
+    for (size_t i = 0; i < ARRAY_SIZE(keys); i++) {
+        uint8_t* a = NULL;
+        mu_assert("ERROR: Could not escape key", key_escape((const uint8_t*)keys[i], &a) == 0);
+        for (size_t j = i + 1; j < ARRAY_SIZE(keys); j++) {
+            uint8_t* b = NULL;
+            mu_assert("ERROR: Could not escape key", key_escape((const uint8_t*)keys[j], &b) == 0);
+            bool collision = strcmp((const char*)a, (const char*)b) == 0;
+            free(b);
+            mu_assert("ERROR: Two different keys escaped to the same string", !collision);
+        }
+        free(a);
+    }
+
+    /* Malformed escape sequences must be rejected, not silently decoded. */
+    static const char* malformed[] = {
+        "\\",
+        "\\x",
+        "\\x1",
+        "\\xZZ",
+        "\\x00",
+        "/ok/\\x0",
+    };
+    for (size_t i = 0; i < ARRAY_SIZE(malformed); i++) {
+        uint8_t* decoded = NULL;
+        mu_assert("ERROR: key_unescape must reject a malformed escape",
+            key_unescape((const uint8_t*)malformed[i], &decoded) != 0);
+        mu_assert("ERROR: decoded must remain NULL on error", decoded == NULL);
+
+        uint8_t buffer[64];
+        snprintf((char*)buffer, sizeof(buffer), "%s", malformed[i]);
+        mu_assert("ERROR: key_unescape_inplace must reject a malformed escape",
+            key_unescape_inplace(buffer) != 0);
+    }
+
     return EXIT_SUCCESS;
 }
 
