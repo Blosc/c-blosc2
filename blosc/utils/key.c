@@ -13,6 +13,89 @@
 #include <blosc2.h>
 #include <stdlib.h>
 #include <string.h>
+#include <assert.h>
+
+// This key encoding algorithm is based on systemd-encode
+
+static const char* HEX = "0123456789abcdef";
+
+static bool is_valid_char(uint8_t c) {
+    return ( c >= '0' && c <= '9' ) ||
+           ( c >= 'a' && c <= 'z' ) ||
+           ( c >= 'A' && c <= 'Z' ) ||
+           ( c == ':' || c == '-' || c == '_' || c == '.' || c == '\\' );
+}
+
+int key_escape(const uint8_t* to_encode, uint8_t** encoded) {
+    assert(to_encode != NULL);
+    assert(encoded != NULL);
+
+    size_t n = strlen((const char*)to_encode);
+    if (n > (SIZE_MAX - 1) / 4) return BLOSC2_ERROR_MAX_BUFSIZE_EXCEEDED;
+    uint8_t* buffer = malloc(n * 4 + 1); // Worst case possible
+    if (buffer == NULL) return BLOSC2_ERROR_MEMORY_ALLOC;
+
+    uint8_t* t = buffer;
+    const uint8_t* ptr = (const uint8_t*)to_encode;
+
+    if (*ptr == '.') {
+        *t++ = '\\'; *t++ = 'x'; *t++ = '2'; *t++ = 'e';
+        ptr++;
+    }
+    while (*ptr != '\0') {
+        uint8_t current = *ptr;
+        if (current == '/') {
+            *t++ = '-';
+        } else if (current == '-' || current == '\\' || !is_valid_char(current)) {
+            *t++ = '\\'; *t++ = 'x';
+            *t++ = HEX[current >> 4];
+            *t++ = HEX[current & 0x0f];
+        } else {
+            *t++ = current;
+        }
+        ptr++;
+    }
+    *t = '\0';
+    *encoded = buffer;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+static int hexval(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+int key_unescape(const uint8_t* f, uint8_t** decoded) {
+    assert(f != NULL);
+    assert(decoded != NULL);
+    uint8_t *out = malloc(strlen((const char*)f) + 1);
+    if (!out) return BLOSC2_ERROR_MEMORY_ALLOC;
+    uint8_t *t = out;
+
+    while (*f) {
+        if (*f == '-') {
+            *t++ = '/'; f++;
+        } else if (*f == '\\') {
+            if (f[1] != 'x' || f[2] == '\0' || f[3] == '\0') goto bad;
+            int a = hexval((unsigned char)f[2]);
+            int b = hexval((unsigned char)f[3]);
+            if (a < 0 || b < 0) goto bad;
+            unsigned char c = (unsigned char)((a << 4) | b);
+            if (c == '\0') goto bad;         /* NUL no representable */
+            *t++ = (char)c; f += 4;
+        } else {
+            *t++ = *f++;
+        }
+    }
+    *t = '\0';
+    *decoded = out;
+    return BLOSC2_ERROR_SUCCESS;
+    bad:
+        free(out);
+    return BLOSC2_ERROR_FAILURE;
+}
 
 static const char s_invalid_key_chars[] = ":\0\n\r\t";
 static const size_t s_invalid_key_chars_size = sizeof(s_invalid_key_chars) - 1;

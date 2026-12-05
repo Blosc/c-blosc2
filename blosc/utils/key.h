@@ -14,6 +14,11 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+int key_escape(const uint8_t* in, uint8_t** out);
+
+int key_unescape(const uint8_t* in, uint8_t** out);
+
 /* This is the function that the EmbedStore uses to check whether the keys passed to it are valid */
 bool key_embed_is_valid(const char* key);
 

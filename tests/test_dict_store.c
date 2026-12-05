@@ -12,6 +12,8 @@
 
 #include <errno.h>
 #include <sys/stat.h>
+
+#include "utils/key.h"
 #if !defined(_WIN32)
 #include <dirent.h>
 #endif
@@ -1921,6 +1923,26 @@ static char* test_dict_store_open_udio_with_embed(void) {
     return EXIT_SUCCESS;
 }
 
+static char* test_key_encode(void) {
+    uint8_t key[] = "/this/key";
+    uint8_t* escaped = NULL;
+    int rc = key_escape(key, &escaped);
+    mu_assert("ERROR: Could not escape key", rc == 0);
+    mu_assert("ERROR: escaped should be different from NULL", escaped != NULL);
+
+    uint8_t* roundtrip = NULL;
+    rc = key_unescape(escaped, &roundtrip);
+    mu_assert("ERROR: Could not unescape key", rc == 0);
+    mu_assert("ERROR: roundtrip should be different from NULL", roundtrip != NULL);
+
+    mu_assert("ERROR: The roundtrip failed",
+        strcmp((char*)key, (char*)roundtrip) == 0);
+
+    free(escaped);
+    free(roundtrip);
+    return EXIT_SUCCESS;
+}
+
 static char* all_tests(void) {
     /* Tests when the dict_store data structure only stores data in memory */
     RUN_TEST(test_dict_store_new_memory);
@@ -1964,6 +1986,7 @@ static char* all_tests(void) {
     RUN_TEST(test_dict_store_no_leftover_tmpdirs);
     RUN_TEST(test_dict_store_embed_threshold_key);
     RUN_TEST(test_dict_store_open_udio_with_embed);
+    RUN_TEST(test_key_encode);
 
     return EXIT_SUCCESS;
 }
