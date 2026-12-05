@@ -312,7 +312,7 @@ me_status b2nd_exec_validate_descriptor(const b2nd_exec_descriptor *d,
             if (n->has_where) {
                 if (n->where >= i || d->nodes[n->where].op != B2ND_EXEC_INPUT ||
                     d->nodes[n->where].dtype != ME_BOOL ||
-                    is_argextrema_op(n->op) || is_moments_op(n->op) || n->op == B2ND_EXEC_MEAN ||
+                    is_argextrema_op(n->op) ||
                     ((n->op == B2ND_EXEC_MIN || n->op == B2ND_EXEC_MAX) && !n->has_initial)) {
                     return exec_error(error, ME_ERR_UNSUPPORTED,
                                       "Reduction where requires a Boolean input and extrema initial");
@@ -799,9 +799,6 @@ me_status b2nd_exec_prepare_kernel_ex(me_kernel **kernel, bool take_ownership,
         if (!isfinite(ddof) || ddof < 0.0) {
             return exec_error(error, ME_ERR_INVALID_ARG, "Invalid ddof for statistical reduction");
         }
-        if (has_where) {
-            return exec_error(error, ME_ERR_UNSUPPORTED, "Masked statistical reductions are not admitted");
-        }
         if (accumulator != ME_AUTO && accumulator != ME_FLOAT32 && accumulator != ME_FLOAT64) {
             return exec_error(error, ME_ERR_SIGNATURE, "Statistical reductions require a floating output dtype");
         }
@@ -841,8 +838,8 @@ me_status b2nd_exec_prepare_kernel_ex(me_kernel **kernel, bool take_ownership,
         return exec_error(error, ME_ERR_UNSUPPORTED, "No input slot available for mask");
     }
     if (root_op == B2ND_EXEC_MEAN) {
-        if (has_where || (opts && opts->has_initial)) {
-            return exec_error(error, ME_ERR_UNSUPPORTED, "Mean mask/initial is not admitted");
+        if (opts && opts->has_initial) {
+            return exec_error(error, ME_ERR_UNSUPPORTED, "Mean initial is not admitted");
         }
         if (accumulator == ME_AUTO) accumulator = info.output_dtype == ME_FLOAT32 ? ME_FLOAT32 : ME_FLOAT64;
         if (accumulator != ME_FLOAT32 && accumulator != ME_FLOAT64) {
@@ -1008,7 +1005,7 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
         return exec_error(error, ME_ERR_UNSUPPORTED,
                           "Pairwise sum requires matching floating map and accumulator dtypes");
     }
-    if (pairwise_sum && plan->info.has_where) {
+    if (pairwise_sum && plan->info.has_where && plan->root_op != B2ND_EXEC_MEAN) {
         return exec_error(error, ME_ERR_UNSUPPORTED, "Masked pairwise sums are not admitted");
     }
     size_t out_ndim = 0;
@@ -1590,6 +1587,7 @@ typedef struct {
     me_pairwise_sum_state pw_partial;
     bool pw_defer_finish;
     const uint8_t *mask;
+    size_t selected_partial;
 } exec_job;
 
 static bool exec_moments_update(me_dtype dtype, const void *values, size_t count,
@@ -1625,9 +1623,12 @@ static bool exec_moments_update(me_dtype dtype, const void *values, size_t count
 }
 
 static bool exec_store_moments(me_dtype out_dtype, const double acc[4], double ddof,
-                               bool is_std, void *dst) {
+                               bool is_std, bool masked, void *dst) {
     double result = 0.0;
-    if (!me_moments_finish(acc, ddof, is_std, &result)) {
+    if (masked) {
+        result = acc[3] / (acc[0] ? acc[0] - ddof : acc[0]);
+        if (is_std) result = sqrt(result);
+    } else if (!me_moments_finish(acc, ddof, is_std, &result)) {
         return false;
     }
     if (out_dtype == ME_FLOAT32) {
@@ -1965,6 +1966,45 @@ static void exec_reduce_masked(exec_job *job, const void *values, size_t count,
     }
 }
 
+static bool exec_moments_masked(exec_job *job, const void *values, size_t count, double state[4]) {
+    const b2nd_exec_plan *plan = job->schedule->plan;
+    if (!job->mask) return exec_moments_update(plan->info.map_dtype, values, count, state);
+    for (size_t pos = 0; pos < count;) {
+        while (pos < count && !job->mask[pos]) pos++;
+        size_t start = pos;
+        while (pos < count && job->mask[pos]) pos++;
+        if (pos > start && !exec_moments_update(plan->info.map_dtype,
+                (const unsigned char *)values + start * plan->info.map_itemsize, pos - start, state)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int exec_pairwise_masked(exec_job *job, me_pairwise_sum_state *state,
+                                const void *values, size_t count, size_t *selected) {
+    if (!job->mask) {
+        *selected += count;
+        return me_pairwise_sum_update(state, values, count);
+    }
+    size_t width = job->schedule->plan->info.map_itemsize;
+    double scratch[256];
+    for (size_t pos = 0; pos < count;) {
+        size_t lanes = count - pos < 256 ? count - pos : 256;
+        memset(scratch, 0, lanes * width);
+        for (size_t i = 0; i < lanes; i++) {
+            if (job->mask[pos + i]) {
+                memcpy((unsigned char *)scratch + i * width, (const unsigned char *)values + (pos + i) * width, width);
+                (*selected)++;
+            }
+        }
+        int status = me_pairwise_sum_update(state, scratch, lanes);
+        if (status != ME_PAIRWISE_SUM_SUCCESS) return status;
+        pos += lanes;
+    }
+    return ME_PAIRWISE_SUM_SUCCESS;
+}
+
 static void exec_run(exec_job *job) {
     const b2nd_exec_schedule *schedule = job->schedule;
     const b2nd_exec_plan *plan = schedule->plan;
@@ -2001,6 +2041,7 @@ static void exec_run(exec_job *job) {
                 (plan->info.reducer != ME_REDUCTION_MIN && plan->info.reducer != ME_REDUCTION_MAX);
             me_argextrema_state arg_state = {0};
             double mom_state[4] = {0};
+            size_t selected = 0;
             me_pairwise_sum_state pw;
             if (pairwise && me_pairwise_sum_init(&pw, plan->info.dtype) != ME_PAIRWISE_SUM_SUCCESS) {
                 job->status = exec_error(&job->error, ME_ERR_EVAL, "Cannot initialize pairwise sum");
@@ -2015,7 +2056,7 @@ static void exec_run(exec_job *job) {
                     break;
                 }
                 if (pairwise) {
-                    if (me_pairwise_sum_update(&pw, values, count) != ME_PAIRWISE_SUM_SUCCESS) {
+                    if (exec_pairwise_masked(job, &pw, values, count, &selected) != ME_PAIRWISE_SUM_SUCCESS) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL, "Pairwise sum update failed");
                         break;
                     }
@@ -2027,7 +2068,7 @@ static void exec_run(exec_job *job) {
                         break;
                     }
                 } else if (is_moments_op(plan->root_op)) {
-                    if (!exec_moments_update(plan->info.map_dtype, values, count, mom_state)) {
+                    if (!exec_moments_masked(job, values, count, mom_state)) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL,
                                                  "Moments reduction failed");
                         break;
@@ -2054,7 +2095,7 @@ static void exec_run(exec_job *job) {
                     }
                 } else if (is_moments_op(plan->root_op)) {
                     if (!exec_store_moments(plan->info.dtype, mom_state, plan->ddof,
-                                            plan->root_op == B2ND_EXEC_STD, out_ptr)) {
+                                            plan->root_op == B2ND_EXEC_STD, plan->info.has_where, out_ptr)) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL,
                                                  "Moments finalization failed");
                     }
@@ -2064,7 +2105,7 @@ static void exec_run(exec_job *job) {
                                                    job->initial_val, red_count > 0);
                     }
                     if (plan->root_op == B2ND_EXEC_MEAN) {
-                        acc = exec_mean_finish(plan->info.dtype, acc, red_count);
+                        acc = exec_mean_finish(plan->info.dtype, acc, selected);
                     }
                     if (!me_reduce_store_scalar(plan->info.dtype, acc, out_ptr)) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL,
@@ -2090,7 +2131,8 @@ static void exec_run(exec_job *job) {
             }
             if (plan->info.reduction) {
                 if (pairwise) {
-                    if (me_pairwise_sum_update(&job->pw_partial, values, count) != ME_PAIRWISE_SUM_SUCCESS) {
+                    if (exec_pairwise_masked(job, &job->pw_partial, values, count,
+                                              &job->selected_partial) != ME_PAIRWISE_SUM_SUCCESS) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL, "Pairwise sum update failed");
                         break;
                     }
@@ -2102,8 +2144,7 @@ static void exec_run(exec_job *job) {
                         break;
                     }
                 } else if (is_moments_op(plan->root_op)) {
-                    if (!exec_moments_update(plan->info.map_dtype, values, count,
-                                             job->moments_partial)) {
+                    if (!exec_moments_masked(job, values, count, job->moments_partial)) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL,
                                                  "Moments reduction failed");
                         break;
@@ -2526,7 +2567,7 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                 (plan->info.reducer != ME_REDUCTION_MIN && plan->info.reducer != ME_REDUCTION_MAX)),
             single_group_acc ? initial_val : identity_val,
             0, 0, 0, 0, 0, 0, {0}, false, false, ME_SUCCESS, {0}, task_readers, false,
-            {0}, {0}, {0}, parallel_pw, NULL};
+            {0}, {0}, {0}, parallel_pw, NULL, 0};
         if (gather) {
             unsigned char *base = gather + i * per_job_gather;
             for (size_t s = 0; s < ninputs; s++) {
@@ -2656,7 +2697,16 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
         }
         if (status == ME_SUCCESS) {
             unsigned char *out_ptr = (unsigned char *)output->base + output->offset;
-            if (is_argextrema_op(plan->root_op)) {
+            bool all_axes = true;
+            for (size_t a = 0; a < schedule->info.ndim; a++) {
+                if (!schedule->reduced_axis[a]) all_axes = false;
+            }
+            bool empty_statistic = plan->info.has_where && all_axes &&
+                ((plan->root_op == B2ND_EXEC_MEAN && !parts[0].selected_partial) ||
+                 (is_moments_op(plan->root_op) && !mom_acc[0]));
+            if (empty_statistic) {
+                status = exec_error(error, ME_ERR_EVAL, "mean of an empty array is not defined");
+            } else if (is_argextrema_op(plan->root_op)) {
                 if (!arg_acc.initialized) {
                     status = exec_error(error, ME_ERR_EVAL, "Empty arg-extrema reduction");
                 } else {
@@ -2664,12 +2714,13 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                 }
             } else if (is_moments_op(plan->root_op)) {
                 if (!exec_store_moments(plan->info.dtype, mom_acc, plan->ddof,
-                                        plan->root_op == B2ND_EXEC_STD, out_ptr)) {
+                                        plan->root_op == B2ND_EXEC_STD, plan->info.has_where, out_ptr)) {
                     status = exec_error(error, ME_ERR_EVAL, "Moments finalization failed");
                 }
             } else {
                 if (plan->root_op == B2ND_EXEC_MEAN) {
-                    result = exec_mean_finish(plan->info.dtype, result, schedule->info.reduction_lanes);
+                    result = exec_mean_finish(plan->info.dtype, result, plan->info.has_where ?
+                        parts[0].selected_partial : schedule->info.reduction_lanes);
                 }
                 if (!me_reduce_store_scalar(plan->info.dtype, result, out_ptr)) {
                     status = exec_error(error, ME_ERR_EVAL, "Execution scalar store failed");

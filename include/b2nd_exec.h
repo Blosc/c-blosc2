@@ -176,6 +176,7 @@ typedef enum {
 
 /* Appended mean graph/reduction kinds preserve existing enum values. */
 #define B2ND_EXEC_MEAN_API 1
+#define B2ND_EXEC_MASKED_STATISTICS_API 1
 
 typedef enum {
   B2ND_REDUCTION_NONE = 0,

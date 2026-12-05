@@ -597,9 +597,6 @@ me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
     if (ninputs != plan_info.ninputs) {
         return storage_error(error, ME_ERR_INVALID_ARG, "Storage input count mismatch");
     }
-    if (plan_info.has_where && arrays && arrays[plan_info.where_slot]) {
-        return storage_error(error, ME_ERR_UNSUPPORTED, "Compressed masked execution is not admitted");
-    }
     bool reduced_axis[B2ND_EXEC_MAX_RANK] = {0};
     b2nd_exec_schedule_layout(schedule, 0, NULL, NULL, reduced_axis);
     blosc2_pthread_mutex_t frame_mutexes[B2ND_EXEC_MAX_INPUTS];

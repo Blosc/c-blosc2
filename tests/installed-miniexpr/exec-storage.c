@@ -104,8 +104,65 @@ static me_status test_cb_write(void *ctx, size_t offset_items, size_t count,
     return ME_SUCCESS;
 }
 
+static void masked_statistics_storage(void) {
+    const int64_t shape[] = {2, 3};
+    const int32_t chunks[] = {2, 2}, blocks[] = {1, 2};
+    int64_t values[] = {1, 2, INT64_MAX, 4, 5, 6};
+    bool mask[] = {true, false, false, true, true, false};
+    b2nd_array_t *arrays[2] = {NULL, NULL};
+    const void *data[] = {values, mask};
+    const size_t bytes[] = {sizeof(values), sizeof(mask)};
+    const char *dtypes[] = {"=i8", "|b1"};
+    for (size_t i = 0; i < 2; i++) {
+        blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+        blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+        cparams.typesize = (int32_t)(bytes[i] / 6);
+        storage.cparams = &cparams;
+        b2nd_context_t *ctx = b2nd_create_ctx(&storage, 2, shape, chunks, blocks, dtypes[i], 0, NULL, 0);
+        assert(ctx && b2nd_from_cbuffer(ctx, &arrays[i], data[i], bytes[i]) == 0);
+        b2nd_free_ctx(ctx);
+    }
+    const b2nd_array_t *inputs[] = {arrays[0], arrays[1]};
+    b2nd_exec_node nodes[] = {make_node(0, B2ND_EXEC_INPUT), make_node(1, B2ND_EXEC_INPUT),
+                              make_node(2, B2ND_EXEC_MEAN)};
+    nodes[0].dtype = ME_INT64;
+    nodes[0].itemsize = 8;
+    nodes[1].dtype = ME_BOOL;
+    nodes[1].itemsize = 1;
+    nodes[1].slot = 1;
+    nodes[2].nargs = 1;
+    nodes[2].has_axes = true;
+    nodes[2].naxes = 1;
+    nodes[2].axes[0] = 1;
+    nodes[2].has_where = true;
+    nodes[2].where = 1;
+    b2nd_exec_descriptor desc = {sizeof(desc), nodes, 3, 2, 2};
+    b2nd_exec_input_meta meta[] = {{ME_INT64, 8, 2, {2, 3}}, {ME_BOOL, 1, 2, {2, 3}}};
+    const b2nd_exec_op ops[] = {B2ND_EXEC_MEAN, B2ND_EXEC_VAR, B2ND_EXEC_STD};
+    const double expected[][2] = {{1, 4.5}, {0, 0.25}, {0, 0.5}};
+    for (size_t op = 0; op < 3; op++) {
+        b2nd_exec_plan *plan = NULL;
+        b2nd_exec_schedule *schedule = NULL;
+        me_error error;
+        nodes[2].op = ops[op];
+        assert(b2nd_exec_prepare(&desc, NULL, &plan, &error) == ME_SUCCESS);
+        assert(b2nd_exec_specialize(plan, meta, 2, 2, 4096, &schedule, &error) == ME_SUCCESS);
+        double output[2];
+        b2nd_exec_storage_report report;
+        assert(test_typed_reader(schedule, inputs, 2, (me_mut_buffer){output, sizeof(output)},
+            0, 4096, 4096, &report, &error) == ME_SUCCESS);
+        assert(output[0] == expected[op][0] && output[1] == expected[op][1]);
+        assert(report.execution.fp.flags == 0);
+        assert(report.decoded_bytes > 0 && report.decode_bytes <= 4096);
+        b2nd_exec_schedule_free(schedule);
+        b2nd_exec_plan_free(plan);
+    }
+    for (size_t i = 0; i < 2; i++) b2nd_free(arrays[i]);
+}
+
 int main(void) {
     blosc2_init();
+    masked_statistics_storage();
     const int64_t shape[] = {5, 7};
     const int32_t chunks[][2] = {{3, 4}, {4, 3}};
     const int32_t blocks[][2] = {{2, 3}, {3, 2}};

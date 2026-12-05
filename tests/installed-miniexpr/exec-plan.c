@@ -340,9 +340,55 @@ static void mean_contract(void) {
     b2nd_exec_plan_free(plan);
 }
 
+static void masked_statistics_contract(void) {
+    int64_t values[] = {1, 2, INT64_MAX, 4, 5, 6};
+    bool mask[] = {true, false, false, true, true, false};
+    b2nd_exec_node nodes[] = {node(0, B2ND_EXEC_INPUT), node(1, B2ND_EXEC_INPUT),
+                              node(2, B2ND_EXEC_MEAN)};
+    nodes[0].dtype = ME_INT64;
+    nodes[0].itemsize = 8;
+    nodes[1].dtype = ME_BOOL;
+    nodes[1].itemsize = 1;
+    nodes[1].slot = 1;
+    nodes[2].nargs = 1;
+    nodes[2].has_axes = true;
+    nodes[2].naxes = 1;
+    nodes[2].axes[0] = 1;
+    nodes[2].has_where = true;
+    nodes[2].where = 1;
+    b2nd_exec_descriptor desc = {sizeof(desc), nodes, 3, 2, 2};
+    b2nd_exec_input_meta meta[] = {{ME_INT64, 8, 2, {2, 3}}, {ME_BOOL, 1, 2, {2, 3}}};
+    me_buffer inputs[] = {{values, sizeof(values)}, {mask, sizeof(mask)}};
+    const b2nd_exec_op ops[] = {B2ND_EXEC_MEAN, B2ND_EXEC_VAR, B2ND_EXEC_STD};
+    const double expected[][2] = {{1, 4.5}, {0, 0.25}, {0, 0.5}};
+    for (size_t op = 0; op < 3; op++) {
+        b2nd_exec_plan *plan = NULL;
+        b2nd_exec_schedule *schedule = NULL;
+        me_error error;
+        nodes[2].op = ops[op];
+        assert(b2nd_exec_prepare(&desc, NULL, &plan, &error) == ME_SUCCESS);
+        assert(b2nd_exec_specialize(plan, meta, 2, 2, 4096, &schedule, &error) == ME_SUCCESS);
+        double output[2];
+        b2nd_exec_report report;
+        assert(b2nd_exec_execute(schedule, inputs, 2, (me_mut_buffer){output, sizeof(output)},
+            0, NULL, &report, &error) == ME_SUCCESS);
+        assert(output[0] == expected[op][0] && output[1] == expected[op][1]);
+        assert(report.fp.flags == 0);
+        memset(mask, 0, sizeof(mask));
+        assert(b2nd_exec_execute(schedule, inputs, 2, (me_mut_buffer){output, sizeof(output)},
+            0, NULL, &report, &error) == ME_SUCCESS);
+        assert(isnan(output[0]) && isnan(output[1]));
+        assert(report.fp.flags & ME_FP_INVALID);
+        mask[0] = mask[3] = mask[4] = true;
+        b2nd_exec_schedule_free(schedule);
+        b2nd_exec_plan_free(plan);
+    }
+}
+
 int main(int argc, char **argv) {
     integer_sum_contract();
     mean_contract();
+    masked_statistics_contract();
     borrowed_mask_contract();
     backend_contracts(argc > 1 && !strcmp(argv[1], "--require-jit"));
     /* The shared scope restores caller rounding/flags and nests collectors. */
