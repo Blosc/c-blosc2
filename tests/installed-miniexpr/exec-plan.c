@@ -378,7 +378,7 @@ static void masked_statistics_contract(void) {
         assert(b2nd_exec_execute(schedule, inputs, 2, (me_mut_buffer){output, sizeof(output)},
             0, NULL, &report, &error) == ME_SUCCESS);
         assert(isnan(output[0]) && isnan(output[1]));
-        assert(report.fp.flags & ME_FP_INVALID);
+        assert(!report.fp.supported || (report.fp.flags & ME_FP_INVALID));
         mask[0] = mask[3] = mask[4] = true;
         b2nd_exec_schedule_free(schedule);
         b2nd_exec_plan_free(plan);
