@@ -55,6 +55,7 @@ struct blosc2_dict_store {
 
     blosc2_store_open_mode mode;
     b2_ds_storage_type storage_type;
+    bool closed;
 };
 
 typedef struct {

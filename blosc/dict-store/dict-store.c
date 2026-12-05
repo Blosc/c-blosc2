@@ -1603,6 +1603,8 @@ int blosc2_dict_store_close(blosc2_dict_store *dstore) {
         BLOSC_TRACE_ERROR("blosc2_dict_store pointer must be different from NULL");
         return BLOSC2_ERROR_NULL_POINTER;
     }
+    if (dstore->closed) return BLOSC2_ERROR_SUCCESS;
+    dstore->closed = true;
 
     switch (dstore->storage_type) {
         case BLOSC2_STORE_CONTIGUOUS:

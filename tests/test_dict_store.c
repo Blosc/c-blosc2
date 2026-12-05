@@ -2023,6 +2023,21 @@ static char* test_key_encode(void) {
     return EXIT_SUCCESS;
 }
 
+static char* test_dict_store_can_close_multiple_times(void) {
+    int rc = blosc2_dict_store_new(&ds, archive_path, NULL, 0);
+    mu_assert("ERROR: Could not create DictStore", rc == 0);
+
+    rc = s_set_all_schunks(ds);
+    mu_assert("ERROR: Could not set items", rc == 0);
+
+    for (int i = 0; i < 100; i += 1) {
+        rc = blosc2_dict_store_close(ds);
+        mu_assert("ERROR: Could not close DictStore", rc == 0);
+    }
+
+    return EXIT_SUCCESS;
+}
+
 static char* all_tests(void) {
     /* Tests when the dict_store data structure only stores data in memory */
     RUN_TEST(test_dict_store_new_memory);
@@ -2067,6 +2082,7 @@ static char* all_tests(void) {
     RUN_TEST(test_dict_store_embed_threshold_key);
     RUN_TEST(test_dict_store_open_udio_with_embed);
     RUN_TEST(test_key_encode);
+    RUN_TEST(test_dict_store_can_close_multiple_times);
 
     return EXIT_SUCCESS;
 }
