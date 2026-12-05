@@ -2925,6 +2925,32 @@ me_status b2nd_exec_plan_input(const b2nd_exec_plan *plan, size_t slot,
     *out = plan->inputs[slot];
     return ME_SUCCESS;
 }
+me_status b2nd_exec_execute_readers_into_ex(const b2nd_exec_schedule *schedule,
+                                      const b2nd_exec_view *views,
+                                      const b2nd_exec_reader *readers,
+                                      size_t reader_stride, size_t reader_tasks,
+                                      size_t ninputs, const b2nd_exec_output_view *output,
+                                      unsigned raise_mask, size_t max_gather_bytes,
+                                      const b2nd_exec_jobs *jobs,
+                                      b2nd_exec_report *report, me_error *error) {
+    if (!schedule || !views || !readers || !output) {
+        if (report) *report = (b2nd_exec_report){0};
+        return exec_error(error, ME_ERR_INVALID_ARG, "Invalid storage reader bindings");
+    }
+    return exec_execute_into(schedule, views, ninputs, output, raise_mask,
+                             max_gather_bytes, jobs, report, error,
+                             readers, reader_stride, reader_tasks);
+}
+
+me_status b2nd_exec_validate_output_view(const b2nd_exec_schedule *schedule,
+                                          const b2nd_exec_output_view *output, me_error *error) {
+    if (!schedule || !output_valid(output, schedule->info.output_ndim, schedule->info.output_shape,
+                                    schedule->plan->info.itemsize, schedule->info.output_items)) {
+        return exec_error(error, ME_ERR_INVALID_ARG, "Invalid execution output extent, alignment or strides");
+    }
+    return ME_SUCCESS;
+}
+
 me_status b2nd_exec_execute_readers_ex(const b2nd_exec_schedule *schedule,
                                       const b2nd_exec_view *views,
                                       const b2nd_exec_reader *readers,

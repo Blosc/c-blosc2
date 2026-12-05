@@ -589,10 +589,10 @@ static me_status storage_read(void *context, size_t group, size_t pos, size_t co
     return ME_SUCCESS;
 }
 
-me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
+static me_status storage_read_into_impl(const b2nd_exec_schedule *schedule,
                                       const b2nd_array_t *const *arrays,
                                       const b2nd_exec_view *views, size_t ninputs,
-                                      me_mut_buffer output, unsigned raise_mask,
+                                      me_mut_buffer output, const b2nd_exec_output_view *output_view, unsigned raise_mask,
                                       size_t max_decode_bytes, size_t max_gather_bytes,
                                       const b2nd_exec_jobs *jobs,
                                       b2nd_exec_storage_report *report, me_error *error) {
@@ -664,19 +664,24 @@ me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
     }
     /* In-memory chunk headers are storage metadata. Do not permit a resident
      * destination to overwrite borrowed compressed bytes during traversal. */
-    if (output.capacity > UINTPTR_MAX - (uintptr_t)output.data) {
+    me_mut_buffer output_span = output_view ?
+        (me_mut_buffer){(void *)output_view->base, output_view->capacity} : output;
+    if (output_span.capacity > UINTPTR_MAX - (uintptr_t)output_span.data) {
         return storage_error(error, ME_ERR_INVALID_ARG, "Invalid storage output extent");
     }
     for (size_t i = 0; i < ninputs; i++) {
         if (!is_reader[i]) continue;
-        status = storage_validate_chunks(&base_states[i], &output, error);
+        status = storage_validate_chunks(&base_states[i], &output_span, error);
         if (status != ME_SUCCESS) return status;
     }
     b2nd_exec_jobs capped_jobs;
     const b2nd_exec_jobs *eff_jobs = jobs;
     size_t ntasks = 1;
-    status = b2nd_exec_plan_readers(schedule, bound_views, is_reader, ninputs, output,
-                                    max_gather_bytes, jobs, &ntasks, error);
+    status = output_view ?
+        b2nd_exec_plan_stage_readers_into(schedule, bound_views, is_reader, ninputs, output_view,
+                                          max_gather_bytes, jobs, &ntasks, error, NULL, false) :
+        b2nd_exec_plan_readers(schedule, bound_views, is_reader, ninputs, output,
+                                max_gather_bytes, jobs, &ntasks, error);
     if (status != ME_SUCCESS) return status;
     if (jobs && ntasks > 1 && per_job_decode) {
         size_t dec_fit = max_decode_bytes / per_job_decode;
@@ -766,10 +771,13 @@ me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
         }
     }
     if (status == ME_SUCCESS) {
-        status = b2nd_exec_execute_readers_ex(schedule, bound_views, readers,
-                                             ntasks > 1 ? ninputs : 0, ntasks, ninputs,
-                                             output, raise_mask, max_gather_bytes,
-                                             eff_jobs, &report->execution, error);
+        status = output_view ?
+            b2nd_exec_execute_readers_into_ex(schedule, bound_views, readers,
+                ntasks > 1 ? ninputs : 0, ntasks, ninputs, output_view, raise_mask,
+                max_gather_bytes, eff_jobs, &report->execution, error) :
+            b2nd_exec_execute_readers_ex(schedule, bound_views, readers,
+                ntasks > 1 ? ninputs : 0, ntasks, ninputs, output, raise_mask,
+                max_gather_bytes, eff_jobs, &report->execution, error);
     }
     for (size_t idx = 0; idx < ntasks * ninputs; idx++) {
         report->decodes += states[idx].decodes;
@@ -784,6 +792,29 @@ me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
     if (readers != stack_readers) free(readers);
     free(states);
     return status;
+}
+
+me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
+                                      const b2nd_array_t *const *arrays,
+                                      const b2nd_exec_view *views, size_t ninputs,
+                                      me_mut_buffer output, unsigned raise_mask,
+                                      size_t max_decode_bytes, size_t max_gather_bytes,
+                                      const b2nd_exec_jobs *jobs,
+                                      b2nd_exec_storage_report *report, me_error *error) {
+    return storage_read_into_impl(schedule, arrays, views, ninputs, output, NULL, raise_mask,
+                                   max_decode_bytes, max_gather_bytes, jobs, report, error);
+}
+
+me_status b2nd_exec_sink_typed_reader_into(const b2nd_exec_schedule *schedule,
+                                           const b2nd_array_t *const *arrays,
+                                           const b2nd_exec_view *views, size_t ninputs,
+                                           const b2nd_exec_output_view *output, unsigned raise_mask,
+                                           size_t max_decode_bytes, size_t max_gather_bytes,
+                                           const b2nd_exec_jobs *jobs,
+                                           b2nd_exec_storage_report *report, me_error *error) {
+    if (!output) return storage_error(error, ME_ERR_INVALID_ARG, "Missing output view");
+    return storage_read_into_impl(schedule, arrays, views, ninputs, (me_mut_buffer){0}, output,
+                                   raise_mask, max_decode_bytes, max_gather_bytes, jobs, report, error);
 }
 
 typedef struct {

@@ -156,10 +156,84 @@ static void compressed_reduction_sink_contract(void) {
   b2nd_free(input_array);
 }
 
+static void strided_storage_output_contract(void) {
+  const size_t count = 262147;
+  double *values = malloc(count * sizeof(*values));
+  double *buffer = malloc(2 * count * sizeof(*buffer));
+  assert(values && buffer);
+  for (size_t i = 0; i < count; i++) values[i] = (double)i;
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  cp.typesize = 8;
+  storage.cparams = &cp;
+  int64_t shape[] = {(int64_t)count};
+  int32_t chunks[] = {16384}, blocks[] = {4096};
+  b2nd_context_t *ctx = b2nd_create_ctx(&storage, 1, shape, chunks, blocks, "=f8", 0, NULL, 0);
+  b2nd_array_t *array = NULL;
+  assert(ctx && b2nd_from_cbuffer(ctx, &array, values, count * sizeof(*values)) == 0);
+  b2nd_free_ctx(ctx);
+  b2nd_exec_input_spec_t spec = {"x", B2ND_DTYPE_FLOAT64, 0};
+  b2nd_plan_t *plan = NULL;
+  b2nd_schedule_t *schedule = NULL;
+  b2nd_exec_error_t error = B2ND_EXEC_ERROR_INITIALIZER;
+  assert(b2nd_plan_from_expr("x + 1", &spec, 1, NULL, NULL, &plan, &error) == B2ND_EXEC_SUCCESS);
+  b2nd_exec_input_meta_t meta = B2ND_EXEC_INPUT_META_INITIALIZER;
+  meta.dtype = B2ND_DTYPE_FLOAT64;
+  meta.itemsize = 8;
+  meta.ndim = 1;
+  meta.shape[0] = (int64_t)count;
+  b2nd_schedule_options_t sopts = B2ND_SCHEDULE_OPTIONS_INITIALIZER;
+  sopts.tile_items = 0;
+  assert(b2nd_schedule_create(plan, &meta, 1, &sopts, &schedule, &error) == B2ND_EXEC_SUCCESS);
+  b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+  input.kind = B2ND_OPERAND_ARRAY;
+  input.as.array = array;
+  b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+  output.kind = B2ND_OUTPUT_VIEW;
+  output.as.view.base = buffer;
+  output.as.view.capacity = 2 * count * sizeof(*buffer);
+  b2nd_run_options_t run = B2ND_RUN_OPTIONS_INITIALIZER;
+  run.workers = 4;
+  b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
+  for (int direction = 1; direction >= -1; direction -= 2) {
+    for (size_t i = 0; i < 2 * count; i++) buffer[i] = -999;
+    output.as.view.offset = direction == 1 ? 0 : (count - 1) * 2 * sizeof(*buffer);
+    output.as.view.strides[0] = direction * (int64_t)(2 * sizeof(*buffer));
+    bool admitted = false;
+    assert(b2nd_schedule_admit(schedule, &input, 1, &output, &admitted, &error) == B2ND_EXEC_SUCCESS);
+    assert(admitted);
+    assert(b2nd_execute(schedule, &input, 1, &output, &run, &report, &error) == B2ND_EXEC_SUCCESS);
+#ifdef _WIN32
+    assert(report.tasks == 1);
+#else
+    assert(report.tasks == 2);
+#endif
+    assert(report.worker_bytes <= run.max_gather_bytes);
+    for (size_t i = 0; i < count; i++) {
+      size_t physical = direction == 1 ? i : count - 1 - i;
+      assert(buffer[2 * physical] == values[i] + 1);
+      assert(buffer[2 * physical + 1] == -999);
+    }
+  }
+  output.as.view.offset = 0;
+  output.as.view.strides[0] = 1;
+  bool admitted = true;
+  assert(b2nd_schedule_admit(schedule, &input, 1, &output, &admitted, &error) == B2ND_EXEC_SUCCESS);
+  assert(!admitted);
+  assert(b2nd_execute(schedule, &input, 1, &output, &run, &report, &error) == B2ND_EXEC_ERR_INVALID_ARG);
+  assert(report.decoded_bytes == 0);
+  b2nd_schedule_free(schedule);
+  b2nd_plan_free(plan);
+  b2nd_free(array);
+  free(values);
+  free(buffer);
+}
+
 int main(void) {
   blosc2_init();
   automatic_schedule_contract();
   compressed_reduction_sink_contract();
+  strided_storage_output_contract();
   assert(b2nd_exec_available());
 
   double x_vals[6] = {0.5, 1.0, 1.5, 2.0, 2.5, 3.0};

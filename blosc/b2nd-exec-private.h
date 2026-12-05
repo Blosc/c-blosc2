@@ -80,6 +80,17 @@ me_status b2nd_exec_execute_readers_ex(const b2nd_exec_schedule *schedule,
                                       unsigned raise_mask, size_t max_gather_bytes,
                                       const b2nd_exec_jobs *jobs,
                                       b2nd_exec_report *report, me_error *error);
+me_status b2nd_exec_execute_readers_into_ex(const b2nd_exec_schedule *schedule,
+                                      const b2nd_exec_view *views,
+                                      const b2nd_exec_reader *readers,
+                                      size_t reader_stride, size_t reader_tasks,
+                                      size_t ninputs, const b2nd_exec_output_view *output,
+                                      unsigned raise_mask, size_t max_gather_bytes,
+                                      const b2nd_exec_jobs *jobs,
+                                      b2nd_exec_report *report, me_error *error);
+me_status b2nd_exec_validate_output_view(const b2nd_exec_schedule *schedule,
+                                          const b2nd_exec_output_view *output, me_error *error);
+
 const me_kernel *b2nd_exec_schedule_kernel(const b2nd_exec_schedule *schedule,
                                            b2nd_exec_plan_info *plan_out,
                                            b2nd_exec_schedule_info *sched_out,

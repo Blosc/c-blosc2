@@ -1918,9 +1918,6 @@ b2nd_exec_status_t b2nd_schedule_admit(const b2nd_schedule_t *schedule,
       if (schedule->is_staged) {
         return B2ND_EXEC_SUCCESS;
       }
-      if (pinfo.has_where && i == pinfo.where_slot) {
-        return B2ND_EXEC_SUCCESS;
-      }
       b2nd_exec_status_t rej = B2ND_EXEC_SUCCESS;
       if (!api_admit_array_metadata(ops[i].as.array, &meta, &rej)) {
         if (rej == B2ND_EXEC_ERR_INVALID_ARG) {
@@ -2001,11 +1998,10 @@ b2nd_exec_status_t b2nd_schedule_admit(const b2nd_schedule_t *schedule,
       if (out_op.as.view.allow_alias && (schedule->is_staged || has_array || has_source)) {
         return B2ND_EXEC_SUCCESS;
       }
-      if (has_array) {
-        me_mut_buffer unused = {0};
-        if (!api_view_contiguous_mut_buffer(&out_op.as.view, sinfo.output_ndim,
-                                            sinfo.output_shape, sinfo.output_items,
-                                            pinfo.itemsize, &unused)) {
+      if (!schedule->is_staged) {
+        b2nd_exec_output_view view;
+        api_fill_native_output_view(&out_op.as.view, &view);
+        if (b2nd_exec_validate_output_view(schedule->single, &view, NULL) != ME_SUCCESS) {
           return B2ND_EXEC_SUCCESS;
         }
       }
@@ -2406,14 +2402,10 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
           ropts.raise_mask, ropts.max_decode_bytes, ropts.max_gather_bytes,
           jobs_ptr, &srep, &me_err);
     } else if (out_op.kind == B2ND_OUTPUT_VIEW && !out_op.as.view.allow_alias) {
-      me_mut_buffer out_buf = {0};
-      if (!api_view_contiguous_mut_buffer(&out_op.as.view, sinfo.output_ndim, sinfo.output_shape,
-                                          sinfo.output_items, pinfo.itemsize, &out_buf)) {
-        return api_set_error(error, B2ND_EXEC_ERR_UNSUPPORTED, 0, 0, UINT32_MAX, SIZE_MAX,
-                             "Storage array execution requires a contiguous output view");
-      }
-      mst = b2nd_exec_sink_typed_reader(
-          schedule->single, arrays, has_view ? views : NULL, ninputs, out_buf,
+      b2nd_exec_output_view view;
+      api_fill_native_output_view(&out_op.as.view, &view);
+      mst = b2nd_exec_sink_typed_reader_into(
+          schedule->single, arrays, has_view ? views : NULL, ninputs, &view,
           ropts.raise_mask, ropts.max_decode_bytes, ropts.max_gather_bytes,
           jobs_ptr, &srep, &me_err);
     } else {

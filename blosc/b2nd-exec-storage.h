@@ -95,6 +95,13 @@ me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
                                       size_t max_decode_bytes, size_t max_gather_bytes,
                                       const b2nd_exec_jobs *jobs,
                                       b2nd_exec_storage_report *report, me_error *error);
+me_status b2nd_exec_sink_typed_reader_into(const b2nd_exec_schedule *schedule,
+                                      const b2nd_array_t *const *arrays,
+                                      const b2nd_exec_view *views, size_t ninputs,
+                                      const b2nd_exec_output_view *output, unsigned raise_mask,
+                                      size_t max_decode_bytes, size_t max_gather_bytes,
+                                      const b2nd_exec_jobs *jobs,
+                                      b2nd_exec_storage_report *report, me_error *error);
 /* Materialize an elementwise schedule directly into a compressed in-memory
  * b2nd_array_t destination using a block-level Blosc2 compression prefilter.
  * Validates all inputs/outputs/budgets before mutating `output`. */
