@@ -341,6 +341,29 @@ int main(void) {
     b2nd_schedule_free(sched);
     b2nd_plan_free(plan);
   }
+  /* Explicit Boolean accumulators preserve truth, including NaNs. */
+  double truth_values[] = {0.0, NAN};
+  spec.dtype = B2ND_DTYPE_FLOAT64;
+  meta.dtype = B2ND_DTYPE_FLOAT64;
+  meta.shape[0] = 2;
+  in_op.as.view.base = truth_values;
+  in_op.as.view.capacity = sizeof(truth_values);
+  for (int product = 0; product < 2; product++) {
+    b2nd_reduce_options_t reduce = B2ND_REDUCE_OPTIONS_INITIALIZER;
+    reduce.reduction = product ? B2ND_REDUCTION_PROD : B2ND_REDUCTION_SUM;
+    reduce.accumulator = B2ND_DTYPE_BOOL;
+    b2nd_expr_options_t expr = B2ND_EXPR_OPTIONS_INITIALIZER;
+    expr.reduce = &reduce;
+    assert(b2nd_plan_from_expr("v", &spec, 1, NULL, &expr, &plan, &err) == B2ND_EXEC_SUCCESS);
+    assert(b2nd_schedule_create(plan, &meta, 1, NULL, &sched, &err) == B2ND_EXEC_SUCCESS);
+    bool result = true;
+    out_op.as.view.base = &result;
+    out_op.as.view.capacity = sizeof(result);
+    assert(b2nd_execute(sched, &in_op, 1, &out_op, NULL, NULL, &err) == B2ND_EXEC_SUCCESS);
+    assert(result == !product);
+    b2nd_schedule_free(sched);
+    b2nd_plan_free(plan);
+  }
   blosc2_destroy();
   return 0;
 }

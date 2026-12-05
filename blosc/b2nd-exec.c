@@ -123,6 +123,14 @@ static bool is_reduction_op(b2nd_exec_op op) {
     return reduction_kind(op) != ME_REDUCTION_NONE || is_argextrema_op(op) || is_moments_op(op);
 }
 
+/* NumPy sum/prod with dtype=bool are logical reductions, including real maps. */
+static me_dtype exec_accumulator_dtype(me_dtype source, me_reduction_kind reducer,
+                                        me_dtype requested) {
+    if (requested == ME_BOOL && (reducer == ME_REDUCTION_SUM || reducer == ME_REDUCTION_PROD) &&
+        numeric_width(source)) return ME_BOOL;
+    return me_reduce_accumulator_dtype(source, reducer, requested);
+}
+
 static void result_info(b2nd_exec_plan_info *out, b2nd_exec_op root_op,
                         me_dtype requested_dtype, const me_kernel_info *map) {
     out->map_dtype = map->output_dtype;
@@ -133,7 +141,7 @@ static void result_info(b2nd_exec_plan_info *out, b2nd_exec_op root_op,
         out->dtype = requested_dtype != ME_AUTO ? requested_dtype :
             (map->output_dtype == ME_FLOAT32 ? ME_FLOAT32 : ME_FLOAT64);
     } else {
-        out->dtype = me_reduce_accumulator_dtype(map->output_dtype, out->reducer, requested_dtype);
+        out->dtype = exec_accumulator_dtype(map->output_dtype, out->reducer, requested_dtype);
     }
     out->itemsize = numeric_width(out->dtype);
     out->cardinality = map->cardinality;
@@ -709,7 +717,7 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
         }
         if (status == ME_SUCCESS && plan->info.reduction && !is_moments_op(plan->root_op) &&
             plan->requested_dtype != ME_AUTO) {
-            me_dtype acc = me_reduce_accumulator_dtype(info.output_dtype, plan->info.reducer,
+            me_dtype acc = exec_accumulator_dtype(info.output_dtype, plan->info.reducer,
                                                        plan->requested_dtype);
             if (acc == ME_AUTO || !numeric_width(acc)) {
                 status = exec_error(error, ME_ERR_SIGNATURE, "Incompatible reduction dtype");
@@ -894,7 +902,7 @@ me_status b2nd_exec_prepare_kernel_ex(me_kernel **kernel, bool take_ownership,
         plan->info.dtype = accumulator;
         plan->info.itemsize = numeric_width(accumulator);
     } else if (status == ME_SUCCESS && reducer != ME_REDUCTION_NONE && accumulator != ME_AUTO) {
-        me_dtype acc = me_reduce_accumulator_dtype(plan->info.map_dtype, reducer, accumulator);
+        me_dtype acc = exec_accumulator_dtype(plan->info.map_dtype, reducer, accumulator);
         if (acc == ME_AUTO || !numeric_width(acc)) {
             status = exec_error(error, ME_ERR_SIGNATURE, "Incompatible reduction dtype");
         } else if (acc != plan->info.map_dtype) {
