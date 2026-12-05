@@ -214,7 +214,135 @@ static void backend_contracts(bool require_jit) {
     b2nd_exec_plan_free(plan);
 }
 
+static void integer_sum_contract(void) {
+    int32_t values[513];
+    uint64_t expected = 19;
+    for (size_t i = 0; i < 513; i++) {
+        uint32_t bits = UINT32_C(0x7ffffff0) + (uint32_t)i;
+        memcpy(&values[i], &bits, sizeof(bits));
+        bits += bits;
+        int32_t mapped;
+        memcpy(&mapped, &bits, sizeof(mapped));
+        expected += (uint64_t)(int64_t)mapped;
+    }
+    for (int prepared = 0; prepared < 2; prepared++) {
+        for (int narrow = 0; narrow < 2; narrow++) {
+            b2nd_exec_plan *plan = NULL;
+            b2nd_exec_schedule *schedule = NULL;
+            me_error error;
+            me_dtype acc = narrow ? ME_INT32 : ME_INT64;
+            int64_t initial = 19;
+            b2nd_exec_node nodes[3] = {node(0, B2ND_EXEC_INPUT), node(1, B2ND_EXEC_ADD),
+                                      node(2, B2ND_EXEC_SUM)};
+            nodes[0].dtype = ME_INT32;
+            nodes[0].itemsize = 4;
+            nodes[1].nargs = 2;
+            nodes[1].args[0] = nodes[1].args[1] = 0;
+            nodes[2].nargs = 1;
+            nodes[2].args[0] = 1;
+            nodes[2].dtype = acc;
+            nodes[2].itemsize = narrow ? 4 : 8;
+            nodes[2].has_initial = true;
+            nodes[2].initial_dtype = ME_INT64;
+            nodes[2].initial_category = ME_CAPTURE_TYPED;
+            nodes[2].initial_size = 8;
+            memcpy(nodes[2].initial_scalar, &initial, 8);
+            me_kernel *kernel = NULL;
+            if (prepared) {
+                me_input_spec input = {"x", ME_INT32, 4};
+                me_signature sig = ME_SIGNATURE_INITIALIZER;
+                sig.inputs = &input;
+                sig.ninputs = 1;
+                assert(me_prepare_formula("x + x", &sig, NULL, &kernel, &error) == ME_SUCCESS);
+                b2nd_exec_reduce_opts opts = {0};
+                opts.struct_size = sizeof(opts);
+                opts.has_initial = true;
+                opts.initial_dtype = ME_INT64;
+                opts.initial_category = ME_CAPTURE_TYPED;
+                opts.initial_size = 8;
+                memcpy(opts.initial_scalar, &initial, 8);
+                assert(b2nd_exec_prepare_borrowed_kernel_ex(kernel, ME_REDUCTION_SUM, &opts,
+                    acc, false, &plan, &error) == ME_SUCCESS);
+            } else {
+                b2nd_exec_descriptor desc = {sizeof(desc), nodes, 3, 1, 2};
+                assert(b2nd_exec_prepare(&desc, NULL, &plan, &error) == ME_SUCCESS);
+            }
+            b2nd_exec_plan_info info;
+            assert(b2nd_exec_describe(plan, &info) == ME_SUCCESS && info.partitionable);
+            b2nd_exec_input_meta meta = {ME_INT32, 4, 1, {513}};
+            assert(b2nd_exec_specialize(plan, &meta, 1, 16, 4096, &schedule, &error) == ME_SUCCESS);
+            for (size_t workers = 1; workers <= 4; workers++) {
+                uint64_t output = 0;
+                me_buffer buffer = {values, sizeof(values)};
+                b2nd_exec_jobs jobs = {sizeof(jobs), workers, 16384};
+                b2nd_exec_report report;
+                assert(b2nd_exec_execute(schedule, &buffer, 1,
+                    (me_mut_buffer){&output, narrow ? 4 : 8}, 0, &jobs, &report, &error) == ME_SUCCESS);
+                assert(narrow ? (uint32_t)output == (uint32_t)expected : output == expected);
+                assert(report.tasks == expected_tasks(workers));
+            }
+            b2nd_exec_schedule_free(schedule);
+            b2nd_exec_plan_free(plan);
+            me_kernel_free(kernel);
+        }
+    }
+}
+
+static void mean_contract(void) {
+    b2nd_exec_node nodes[2] = {node(0, B2ND_EXEC_INPUT), node(1, B2ND_EXEC_MEAN)};
+    nodes[0].dtype = ME_INT64;
+    nodes[0].itemsize = 8;
+    nodes[1].nargs = 1;
+    b2nd_exec_descriptor desc = {sizeof(desc), nodes, 2, 1, 1};
+    b2nd_exec_plan *plan = NULL;
+    b2nd_exec_schedule *schedule = NULL;
+    me_error error;
+    assert(b2nd_exec_prepare(&desc, NULL, &plan, &error) == ME_SUCCESS);
+    b2nd_exec_plan_info info;
+    assert(b2nd_exec_describe(plan, &info) == ME_SUCCESS && info.dtype == ME_FLOAT64);
+    b2nd_exec_input_meta meta = {ME_INT64, 8, 1, {513}};
+    assert(b2nd_exec_specialize(plan, &meta, 1, 128, 4096, &schedule, &error) == ME_SUCCESS);
+    int64_t values[513];
+    for (size_t i = 0; i < 513; i++) values[i] = INT64_MAX - (int64_t)i;
+    me_buffer input = {values, sizeof(values)};
+    for (size_t workers = 1; workers <= 4; workers++) {
+        double output = 0;
+        b2nd_exec_jobs jobs = {sizeof(jobs), workers, 16384};
+        b2nd_exec_report report;
+        assert(b2nd_exec_execute(schedule, &input, 1, (me_mut_buffer){&output, 8},
+            0, &jobs, &report, &error) == ME_SUCCESS);
+        assert(output == (double)INT64_MAX);
+        assert(report.tasks > 0);
+    }
+    b2nd_exec_schedule_free(schedule);
+    b2nd_exec_plan_free(plan);
+    /* Grouped mean must not report speculative floating exceptions. */
+    nodes[0].dtype = ME_FLOAT64;
+    nodes[1].has_axes = true;
+    nodes[1].naxes = 1;
+    nodes[1].axes[0] = 0;
+    meta.dtype = ME_FLOAT64;
+    meta.ndim = 2;
+    meta.shape[0] = 27;
+    meta.shape[1] = 19;
+    double grouped[513], means[19];
+    for (size_t i = 0; i < 513; i++) grouped[i] = (double)i;
+    input = (me_buffer){grouped, sizeof(grouped)};
+    assert(b2nd_exec_prepare(&desc, NULL, &plan, &error) == ME_SUCCESS);
+    assert(b2nd_exec_specialize(plan, &meta, 1, 128, 4096, &schedule, &error) == ME_SUCCESS);
+    b2nd_exec_jobs jobs = {sizeof(jobs), 3, 16384};
+    b2nd_exec_report report;
+    assert(b2nd_exec_execute(schedule, &input, 1, (me_mut_buffer){means, sizeof(means)},
+        0, &jobs, &report, &error) == ME_SUCCESS);
+    assert(report.fp.flags == 0);
+    for (size_t i = 0; i < 19; i++) assert(means[i] == 247.0 + (double)i);
+    b2nd_exec_schedule_free(schedule);
+    b2nd_exec_plan_free(plan);
+}
+
 int main(int argc, char **argv) {
+    integer_sum_contract();
+    mean_contract();
     borrowed_mask_contract();
     backend_contracts(argc > 1 && !strcmp(argv[1], "--require-jit"));
     /* The shared scope restores caller rounding/flags and nests collectors. */
@@ -571,16 +699,18 @@ int main(int argc, char **argv) {
         b2nd_exec_schedule_free(schedule);
         b2nd_exec_plan_free(plan);
 
-        /* Ordered sums keep serial leaves: partitioning is rejected, not reordered. */
+        /* Integer sums combine partials, with the initial applied once. */
         part[1].op = B2ND_EXEC_SUM;
         assert(b2nd_exec_prepare(&jobs_descriptor, NULL, &plan, &error) == ME_SUCCESS);
         assert(b2nd_exec_specialize(plan, &jobs_meta, 1, 16, 0, &schedule, &error) == ME_SUCCESS);
-        jobs.workers = 2;
-        assert(b2nd_exec_execute(schedule, &many_buffer, 1, (me_mut_buffer){&parallel_result, 8},
-            0, &jobs, &report, &error) == ME_ERR_UNSUPPORTED);
+        int64_t serial_sum = 0;
         jobs.workers = 1;
+        assert(b2nd_exec_execute(schedule, &many_buffer, 1, (me_mut_buffer){&serial_sum, 8},
+            0, &jobs, &report, &error) == ME_SUCCESS);
+        jobs.workers = 4;
         assert(b2nd_exec_execute(schedule, &many_buffer, 1, (me_mut_buffer){&parallel_result, 8},
             0, &jobs, &report, &error) == ME_SUCCESS);
+        assert(serial_sum == parallel_result && report.tasks == expected_tasks(4));
         b2nd_exec_schedule_free(schedule);
         b2nd_exec_plan_free(plan);
 

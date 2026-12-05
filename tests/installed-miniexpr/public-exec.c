@@ -74,6 +74,46 @@ int main(void) {
     assert(fabs(got[i] - (x_vals[i] * 3.0 + 1.0)) < 1e-12);
   }
   b2nd_schedule_free(sched);
+  /* Mean is available through both public expression and graph preparation. */
+  int64_t large[6] = {INT64_MAX, INT64_MAX, INT64_MAX, INT64_MAX, INT64_MAX, INT64_MAX};
+  spec.dtype = B2ND_DTYPE_INT64;
+  meta.dtype = B2ND_DTYPE_INT64;
+  in_op.as.view.base = large;
+  in_op.as.view.capacity = sizeof(large);
+  for (int graph_route = 0; graph_route < 2; graph_route++) {
+    if (graph_route) {
+      b2nd_exec_node_t nodes[] = {B2ND_EXEC_NODE_INITIALIZER, B2ND_EXEC_NODE_INITIALIZER};
+      nodes[0].op = B2ND_OP_INPUT;
+      nodes[0].dtype = B2ND_DTYPE_INT64;
+      nodes[0].itemsize = 8;
+      nodes[1].id = 1;
+      nodes[1].op = B2ND_OP_MEAN;
+      nodes[1].nargs = 1;
+      b2nd_exec_graph_t graph = B2ND_EXEC_GRAPH_INITIALIZER;
+      graph.nodes = nodes;
+      graph.nnodes = 2;
+      graph.ninputs = 1;
+      graph.root = 1;
+      assert(b2nd_plan_from_graph(&graph, NULL, &plan, &err) == B2ND_EXEC_SUCCESS);
+    } else {
+      b2nd_reduce_options_t reduce = B2ND_REDUCE_OPTIONS_INITIALIZER;
+      reduce.reduction = B2ND_REDUCTION_MEAN;
+      b2nd_expr_options_t expr = B2ND_EXPR_OPTIONS_INITIALIZER;
+      expr.reduce = &reduce;
+      assert(b2nd_plan_from_expr("v", &spec, 1, NULL, &expr, &plan, &err) == B2ND_EXEC_SUCCESS);
+    }
+    b2nd_plan_info_t info = B2ND_PLAN_INFO_INITIALIZER;
+    assert(b2nd_plan_describe(plan, &info) == B2ND_EXEC_SUCCESS);
+    assert(info.dtype == B2ND_DTYPE_FLOAT64 && info.reducer == B2ND_REDUCTION_MEAN);
+    assert(b2nd_schedule_create(plan, &meta, 1, NULL, &sched, &err) == B2ND_EXEC_SUCCESS);
+    double mean = 0;
+    out_op.as.view.base = &mean;
+    out_op.as.view.capacity = sizeof(mean);
+    assert(b2nd_execute(sched, &in_op, 1, &out_op, NULL, NULL, &err) == B2ND_EXEC_SUCCESS);
+    assert(mean == (double)INT64_MAX);
+    b2nd_schedule_free(sched);
+    b2nd_plan_free(plan);
+  }
   blosc2_destroy();
   return 0;
 }

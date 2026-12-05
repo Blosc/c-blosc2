@@ -377,6 +377,7 @@ static b2nd_reduction_kind_t exec_op_to_public_reducer(b2nd_exec_op op, me_reduc
     case B2ND_EXEC_ARGMAX: return B2ND_REDUCTION_ARGMAX;
     case B2ND_EXEC_VAR: return B2ND_REDUCTION_VAR;
     case B2ND_EXEC_STD: return B2ND_REDUCTION_STD;
+    case B2ND_EXEC_MEAN: return B2ND_REDUCTION_MEAN;
     default: break;
   }
   switch (kind) {
@@ -403,6 +404,7 @@ static bool public_reducer_to_exec_op(b2nd_reduction_kind_t kind, b2nd_exec_op *
     case B2ND_REDUCTION_ARGMAX: *out = B2ND_EXEC_ARGMAX; return true;
     case B2ND_REDUCTION_VAR: *out = B2ND_EXEC_VAR; return true;
     case B2ND_REDUCTION_STD: *out = B2ND_EXEC_STD; return true;
+    case B2ND_REDUCTION_MEAN: *out = B2ND_EXEC_MEAN; return true;
     default: return false;
   }
 }
@@ -882,7 +884,7 @@ b2nd_exec_status_t b2nd_plan_from_graph(const b2nd_exec_graph_t *graph,
       return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, (uint32_t)i, SIZE_MAX,
                            "Invalid graph node struct_size");
     }
-    if ((int)n.op < (int)B2ND_OP_INPUT || (int)n.op > (int)B2ND_OP_POS) {
+    if ((int)n.op < (int)B2ND_OP_INPUT || (int)n.op > (int)B2ND_OP_MEAN) {
       free(native);
       return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, (uint32_t)i, SIZE_MAX,
                            "Invalid graph node op");

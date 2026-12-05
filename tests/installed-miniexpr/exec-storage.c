@@ -305,11 +305,14 @@ int main(void) {
         assert(test_typed_reader(sc16, in16, 1, (me_mut_buffer){&sum16, sizeof(sum16)},
             0, db16, 16, &r16, &err16) == ME_SUCCESS);
         assert(sum16 == 420);
-        b2nd_exec_jobs bad_j = {sizeof(bad_j), 2, 1024};
+        b2nd_exec_jobs jobs16 = {sizeof(jobs16), 2, 1024};
         assert(b2nd_exec_sink_typed_reader(sc16, in16, NULL, 1, (me_mut_buffer){&sum16, sizeof(sum16)},
-            0, db16 * 2, 16, &bad_j, &r16, &err16) == ME_ERR_UNSUPPORTED && !r16.decodes);
+            0, db16 * 2, 16, &jobs16, &r16, &err16) == ME_SUCCESS);
+        assert(sum16 == 420 && r16.execution.tasks == expected_tasks(2));
+        /* The decoder budget admits a correct serial schedule. */
         assert(b2nd_exec_sink_typed_reader(sc16, in16, NULL, 1, (me_mut_buffer){&sum16, sizeof(sum16)},
-            0, db16, 16, &bad_j, &r16, &err16) == ME_ERR_UNSUPPORTED && !r16.decodes);
+            0, db16, 16, &jobs16, &r16, &err16) == ME_SUCCESS);
+        assert(sum16 == 420 && r16.execution.tasks == 1);
         b2nd_exec_schedule_free(sc16);
         b2nd_exec_plan_free(p16);
         b2nd_free(a16);

@@ -123,7 +123,8 @@ typedef enum {
   B2ND_OP_AND = 35,
   B2ND_OP_OR = 36,
   B2ND_OP_SELECT = 37,
-  B2ND_OP_POS = 38
+  B2ND_OP_POS = 38,
+  B2ND_OP_MEAN = 39
 } b2nd_exec_op_t;
 
 typedef enum {
@@ -173,6 +174,9 @@ typedef enum {
   B2ND_CARDINALITY_BLOCK_SCALAR = 2
 } b2nd_cardinality_t;
 
+/* Appended mean graph/reduction kinds preserve existing enum values. */
+#define B2ND_EXEC_MEAN_API 1
+
 typedef enum {
   B2ND_REDUCTION_NONE = 0,
   B2ND_REDUCTION_SUM = 1,
@@ -184,7 +188,8 @@ typedef enum {
   B2ND_REDUCTION_ARGMIN = 7,
   B2ND_REDUCTION_ARGMAX = 8,
   B2ND_REDUCTION_VAR = 9,
-  B2ND_REDUCTION_STD = 10
+  B2ND_REDUCTION_STD = 10,
+  B2ND_REDUCTION_MEAN = 11
 } b2nd_reduction_kind_t;
 
 typedef enum {

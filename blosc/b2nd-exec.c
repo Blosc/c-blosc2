@@ -11,6 +11,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Scoped exception reporting must exclude speculative floating operations. */
+#if defined(__clang__)
+#pragma STDC FENV_ACCESS ON
+#endif
+
 struct b2nd_exec_plan {
     me_kernel *kernel;
     bool owns_kernel;
@@ -72,6 +77,20 @@ static size_t numeric_width(me_dtype dtype) {
     return me_extrema_itemsize(dtype);
 }
 
+static bool integer_dtype(me_dtype dtype) {
+    switch (dtype) {
+        case ME_INT8: case ME_INT16: case ME_INT32: case ME_INT64:
+        case ME_UINT8: case ME_UINT16: case ME_UINT32: case ME_UINT64:
+            return true;
+        default: return false;
+    }
+}
+
+static bool integer_sum(const b2nd_exec_plan *plan) {
+    return plan->info.reducer == ME_REDUCTION_SUM &&
+        integer_dtype(plan->info.map_dtype) && integer_dtype(plan->info.dtype);
+}
+
 static bool gather_reserve(size_t *total, size_t *offset, size_t bytes, size_t alignment) {
     size_t padding = (alignment - *total % alignment) % alignment;
     if (*total > SIZE_MAX - padding || *total + padding > SIZE_MAX - bytes) return false;
@@ -84,7 +103,7 @@ static me_reduction_kind reduction_kind(b2nd_exec_op op) {
     switch (op) {
         case B2ND_EXEC_MIN: return ME_REDUCTION_MIN;
         case B2ND_EXEC_MAX: return ME_REDUCTION_MAX;
-        case B2ND_EXEC_SUM: return ME_REDUCTION_SUM;
+        case B2ND_EXEC_SUM: case B2ND_EXEC_MEAN: return ME_REDUCTION_SUM;
         case B2ND_EXEC_PROD: return ME_REDUCTION_PROD;
         case B2ND_EXEC_ANY: return ME_REDUCTION_ANY;
         case B2ND_EXEC_ALL: return ME_REDUCTION_ALL;
@@ -111,7 +130,8 @@ static void result_info(b2nd_exec_plan_info *out, b2nd_exec_op root_op,
     if (is_argextrema_op(root_op)) {
         out->dtype = ME_INT64;
     } else if (is_moments_op(root_op)) {
-        out->dtype = map->output_dtype == ME_FLOAT32 ? ME_FLOAT32 : ME_FLOAT64;
+        out->dtype = requested_dtype != ME_AUTO ? requested_dtype :
+            (map->output_dtype == ME_FLOAT32 ? ME_FLOAT32 : ME_FLOAT64);
     } else {
         out->dtype = me_reduce_accumulator_dtype(map->output_dtype, out->reducer, requested_dtype);
     }
@@ -212,7 +232,7 @@ me_status b2nd_exec_validate_descriptor(const b2nd_exec_descriptor *d,
             case B2ND_EXEC_SUM: case B2ND_EXEC_PROD:
             case B2ND_EXEC_ANY: case B2ND_EXEC_ALL:
             case B2ND_EXEC_ARGMIN: case B2ND_EXEC_ARGMAX:
-            case B2ND_EXEC_VAR: case B2ND_EXEC_STD: arity = 1; break;
+            case B2ND_EXEC_VAR: case B2ND_EXEC_STD: case B2ND_EXEC_MEAN: arity = 1; break;
             case B2ND_EXEC_CAST: case B2ND_EXEC_INVERT: case B2ND_EXEC_NOT:
             case B2ND_EXEC_POS: arity = 1; break;
             case B2ND_EXEC_ADD: case B2ND_EXEC_SUBTRACT: case B2ND_EXEC_MULTIPLY:
@@ -276,7 +296,8 @@ me_status b2nd_exec_validate_descriptor(const b2nd_exec_descriptor *d,
                 return exec_error(error, ME_ERR_SIGNATURE, "Invalid typed cast target");
             }
         } else if (n->op == B2ND_EXEC_SUM || n->op == B2ND_EXEC_PROD ||
-                   n->op == B2ND_EXEC_MIN || n->op == B2ND_EXEC_MAX) {
+                   n->op == B2ND_EXEC_MIN || n->op == B2ND_EXEC_MAX ||
+                   is_moments_op(n->op) || n->op == B2ND_EXEC_MEAN) {
             if (n->dtype != ME_AUTO &&
                 (!numeric_width(n->dtype) || n->itemsize != numeric_width(n->dtype) || n->scalar_size)) {
                 return exec_error(error, ME_ERR_SIGNATURE, "Invalid typed reduction dtype");
@@ -291,7 +312,7 @@ me_status b2nd_exec_validate_descriptor(const b2nd_exec_descriptor *d,
             if (n->has_where) {
                 if (n->where >= i || d->nodes[n->where].op != B2ND_EXEC_INPUT ||
                     d->nodes[n->where].dtype != ME_BOOL ||
-                    is_argextrema_op(n->op) || is_moments_op(n->op) ||
+                    is_argextrema_op(n->op) || is_moments_op(n->op) || n->op == B2ND_EXEC_MEAN ||
                     ((n->op == B2ND_EXEC_MIN || n->op == B2ND_EXEC_MAX) && !n->has_initial)) {
                     return exec_error(error, ME_ERR_UNSUPPORTED,
                                       "Reduction where requires a Boolean input and extrema initial");
@@ -317,7 +338,7 @@ me_status b2nd_exec_validate_descriptor(const b2nd_exec_descriptor *d,
             }
             if (n->has_initial) {
                 if (n->op == B2ND_EXEC_ANY || n->op == B2ND_EXEC_ALL ||
-                    is_argextrema_op(n->op) || is_moments_op(n->op)) {
+                    is_argextrema_op(n->op) || is_moments_op(n->op) || n->op == B2ND_EXEC_MEAN) {
                     return exec_error(error, ME_ERR_INVALID_ARG,
                                       "This reduction does not accept initial values");
                 }
@@ -580,9 +601,8 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
         plan->mask_slot = d->nodes[d->nodes[d->root].where].slot;
         plan->info.where_slot = plan->mask_slot;
     }
-    /* Current DAG map ops are all lane-local; ordered sums/products stay serial. */
-    plan->info.partitionable = plan->info.reducer != ME_REDUCTION_SUM &&
-        plan->info.reducer != ME_REDUCTION_PROD && !plan->info.has_where;
+    /* Integer sums may partition; ordered floating sums/products stay serial. */
+    plan->info.partitionable = plan->info.reducer != ME_REDUCTION_PROD && !plan->info.has_where;
     uint32_t map = plan->info.reduction ? d->nodes[d->root].args[0] : d->root;
     plan->info.identity = d->nodes[map].op == B2ND_EXEC_INPUT;
     plan->direct_slot = plan->info.identity ? d->nodes[map].slot : 0;
@@ -679,6 +699,14 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
             info.cardinality != ME_ELEMENTWISE || info.context_ndim)) {
             status = exec_error(error, ME_ERR_UNSUPPORTED, "Unsupported execution map result");
         }
+        if (status == ME_SUCCESS && plan->root_op == B2ND_EXEC_MEAN && plan->requested_dtype == ME_AUTO) {
+            plan->requested_dtype = info.output_dtype == ME_FLOAT32 ? ME_FLOAT32 : ME_FLOAT64;
+        }
+        if (status == ME_SUCCESS && (plan->root_op == B2ND_EXEC_MEAN || is_moments_op(plan->root_op)) &&
+            plan->requested_dtype != ME_AUTO && plan->requested_dtype != ME_FLOAT32 &&
+            plan->requested_dtype != ME_FLOAT64) {
+            status = exec_error(error, ME_ERR_SIGNATURE, "Statistical reduction requires a floating output dtype");
+        }
         if (status == ME_SUCCESS && plan->info.reduction && plan->requested_dtype != ME_AUTO) {
             me_dtype acc = me_reduce_accumulator_dtype(info.output_dtype, plan->info.reducer,
                                                        plan->requested_dtype);
@@ -702,7 +730,8 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
             if (!plan->info.itemsize) {
                 status = exec_error(error, ME_ERR_SIGNATURE, "Incompatible reduction dtype");
             } else {
-                plan->info.partitionable &= me_kernel_is_partitionable(plan->kernel);
+                plan->info.partitionable &= me_kernel_is_partitionable(plan->kernel) &&
+                    (plan->info.reducer != ME_REDUCTION_SUM || integer_sum(plan));
             }
         }
     }
@@ -811,6 +840,15 @@ me_status b2nd_exec_prepare_kernel_ex(me_kernel **kernel, bool take_ownership,
     if (has_where && count == B2ND_EXEC_MAX_INPUTS) {
         return exec_error(error, ME_ERR_UNSUPPORTED, "No input slot available for mask");
     }
+    if (root_op == B2ND_EXEC_MEAN) {
+        if (has_where || (opts && opts->has_initial)) {
+            return exec_error(error, ME_ERR_UNSUPPORTED, "Mean mask/initial is not admitted");
+        }
+        if (accumulator == ME_AUTO) accumulator = info.output_dtype == ME_FLOAT32 ? ME_FLOAT32 : ME_FLOAT64;
+        if (accumulator != ME_FLOAT32 && accumulator != ME_FLOAT64) {
+            return exec_error(error, ME_ERR_SIGNATURE, "Mean requires a floating output dtype");
+        }
+    }
     b2nd_exec_plan *plan = calloc(1, sizeof(*plan));
     if (!plan) {
         return exec_error(error, ME_ERR_OOM, "Cannot allocate execution plan");
@@ -821,7 +859,7 @@ me_status b2nd_exec_prepare_kernel_ex(me_kernel **kernel, bool take_ownership,
     plan->info.ninputs = count;
     plan->info.reducer = reducer;
     plan->info.reduction = is_red;
-    plan->info.partitionable = reducer != ME_REDUCTION_SUM && reducer != ME_REDUCTION_PROD &&
+    plan->info.partitionable = reducer != ME_REDUCTION_PROD &&
         !has_where && me_kernel_is_partitionable(*kernel);
     result_info(&plan->info, root_op, accumulator, &info);
     if (!is_red) {
@@ -873,7 +911,7 @@ me_status b2nd_exec_prepare_kernel_ex(me_kernel **kernel, bool take_ownership,
                 plan->uncast_width = plan->info.map_itemsize;
                 plan->info.map_dtype = acc;
                 plan->info.map_itemsize = numeric_width(acc);
-                plan->info.partitionable = false;
+                plan->info.partitionable &= me_kernel_is_partitionable(plan->cast_kernel);
             }
         }
         if (status == ME_SUCCESS) {
@@ -881,6 +919,7 @@ me_status b2nd_exec_prepare_kernel_ex(me_kernel **kernel, bool take_ownership,
             plan->info.itemsize = numeric_width(acc);
         }
     }
+    plan->info.partitionable &= reducer != ME_REDUCTION_SUM || integer_sum(plan);
     if (status == ME_SUCCESS && is_red && opts) {
         status = exec_setup_reduction(plan, opts->has_axes, opts->naxes, opts->axes,
                                       opts->keepdims, opts->has_initial, opts->initial_dtype,
@@ -961,8 +1000,9 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
         !numeric_width(plan->info.map_dtype)) {
         return exec_error(error, ME_ERR_UNSUPPORTED, "Resident execution requires a context-free elementwise domain");
     }
+    if (plan->root_op == B2ND_EXEC_MEAN) pairwise_sum = true;
     if (pairwise_sum &&
-        (plan->root_op != B2ND_EXEC_SUM ||
+        ((plan->root_op != B2ND_EXEC_SUM && plan->root_op != B2ND_EXEC_MEAN) ||
          (plan->info.map_dtype != ME_FLOAT32 && plan->info.map_dtype != ME_FLOAT64) ||
          plan->info.dtype != plan->info.map_dtype)) {
         return exec_error(error, ME_ERR_UNSUPPORTED,
@@ -1085,7 +1125,7 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
             !plan->info.has_initial && !red_count && groups) {
             return exec_error(error, ME_ERR_INVALID_ARG, "Extremum of an empty execution domain");
         }
-        if (is_moments_op(plan->root_op) && groups &&
+        if ((is_moments_op(plan->root_op) || plan->root_op == B2ND_EXEC_MEAN) && groups &&
             (!red_count || (double)red_count <= plan->ddof ||
              (uint64_t)red_count > UINT64_C(9007199254740992))) {
             return exec_error(error, ME_ERR_INVALID_ARG,
@@ -1753,6 +1793,10 @@ static bool exec_combine_partial(me_reduction_kind reducer, me_dtype dtype,
     if (!me_reduce_store_scalar(dtype, part, buf)) {
         return false;
     }
+    if (reducer == ME_REDUCTION_SUM && integer_dtype(dtype)) {
+        /* Unsigned addition defines modular signed accumulation without C overflow. */
+        return me_sum_span(dtype, buf, 1, *acc, false, acc);
+    }
     return me_extrema_span(dtype, buf, 1, *acc, initialized, reducer == ME_REDUCTION_MIN, acc);
 }
 
@@ -1781,6 +1825,21 @@ static uint64_t exec_pairwise_finish(me_dtype dtype, me_pairwise_sum_state *pw,
         memcpy(&out, &sum, sizeof(sum));
     }
     return out;
+}
+
+static uint64_t exec_mean_finish(me_dtype dtype, uint64_t sum, size_t count) {
+    if (dtype == ME_FLOAT32) {
+        float value;
+        memcpy(&value, &sum, sizeof(value));
+        value /= (float)count;
+        memcpy(&sum, &value, sizeof(value));
+    } else {
+        double value;
+        memcpy(&value, &sum, sizeof(value));
+        value /= (double)count;
+        memcpy(&sum, &value, sizeof(value));
+    }
+    return sum;
 }
 
 static void exec_eval_tile(exec_job *job, size_t group, size_t pos, size_t count,
@@ -2003,6 +2062,9 @@ static void exec_run(exec_job *job) {
                     if (pairwise) {
                         acc = exec_pairwise_finish(plan->info.dtype, &pw, job->has_initial,
                                                    job->initial_val, red_count > 0);
+                    }
+                    if (plan->root_op == B2ND_EXEC_MEAN) {
+                        acc = exec_mean_finish(plan->info.dtype, acc, red_count);
                     }
                     if (!me_reduce_store_scalar(plan->info.dtype, acc, out_ptr)) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL,
@@ -2280,12 +2342,16 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
         ntasks = work_items ? work_items : 1;
     }
     bool parallel_pairwise = schedule->info.pairwise_sum && groups == 1 &&
-        !plan->cast_kernel && !plan->info.has_where &&
+        (!plan->cast_kernel || me_kernel_is_partitionable(plan->cast_kernel)) && !plan->info.has_where &&
         (plan->info.identity || (plan->kernel && me_kernel_is_partitionable(plan->kernel))) &&
         schedule->info.tile_items &&
         (schedule->info.tile_items % ME_PAIRWISE_SUM_LEAF_ITEMS == 0) &&
         (((schedule->info.tile_items / ME_PAIRWISE_SUM_LEAF_ITEMS) &
           ((schedule->info.tile_items / ME_PAIRWISE_SUM_LEAF_ITEMS) - 1)) == 0);
+    /* Each group retains its serial arithmetic order on an independent job. */
+    bool parallel_groups = groups > 1 && !plan->info.has_where &&
+        (plan->info.identity || (plan->kernel && me_kernel_is_partitionable(plan->kernel))) &&
+        (!plan->cast_kernel || me_kernel_is_partitionable(plan->cast_kernel));
     if (ntasks > 1 && parallel_pairwise && work_items > 1) {
         /* Align worker boundaries to a power-of-2 tile step so each worker's
          * pairwise carry tree merges bit-for-bit identically to serial order. */
@@ -2296,13 +2362,14 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
         }
         ntasks = (work_items + step - 1) / step;
     }
-    if (ntasks > 1 && ((plan->info.reducer == ME_REDUCTION_SUM && !parallel_pairwise) ||
-                       plan->info.reducer == ME_REDUCTION_PROD)) {
+    if (ntasks > 1 && !parallel_groups &&
+        ((plan->info.reducer == ME_REDUCTION_SUM && !parallel_pairwise && !integer_sum(plan)) ||
+         plan->info.reducer == ME_REDUCTION_PROD)) {
         /* Partitioning would redefine strict serial leaves/combine order. */
         return exec_error(error, ME_ERR_UNSUPPORTED,
                           "Ordered reductions require serial execution");
     }
-    if (ntasks > 1 && !plan->info.partitionable && !parallel_pairwise) {
+    if (ntasks > 1 && !plan->info.partitionable && !parallel_pairwise && !parallel_groups) {
         return exec_error(error, ME_ERR_UNSUPPORTED,
                           "Execution plan is not proven partitionable");
     }
@@ -2600,8 +2667,13 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                                         plan->root_op == B2ND_EXEC_STD, out_ptr)) {
                     status = exec_error(error, ME_ERR_EVAL, "Moments finalization failed");
                 }
-            } else if (!me_reduce_store_scalar(plan->info.dtype, result, out_ptr)) {
-                status = exec_error(error, ME_ERR_EVAL, "Execution scalar store failed");
+            } else {
+                if (plan->root_op == B2ND_EXEC_MEAN) {
+                    result = exec_mean_finish(plan->info.dtype, result, schedule->info.reduction_lanes);
+                }
+                if (!me_reduce_store_scalar(plan->info.dtype, result, out_ptr)) {
+                    status = exec_error(error, ME_ERR_EVAL, "Execution scalar store failed");
+                }
             }
         }
     } else if (status == ME_SUCCESS && (report->fp.flags & raise_mask)) {
