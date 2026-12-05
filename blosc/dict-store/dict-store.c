@@ -1842,7 +1842,7 @@ int blosc2_dict_store_from_buffer(blosc2_dict_store** dstore, void* buffer, size
         blosc2_schunk_free(schunk);
         goto cleanup;
     }
-    estore->mode = ds->mode;
+    priv_embed_store_private(estore)->mode = ds->mode;
     ds->estore = estore;
     hash_map_remove(&ds->map, b2e_name_extensionless);
 

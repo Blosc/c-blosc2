@@ -916,7 +916,8 @@ static char* test_dict_store_embed_b2d(void) {
         rc = blosc2_dict_store_open(&ds, dir_path, mode);
         mu_assert("ERROR: Could not open DictStore B2D with inner EmbedStore", rc == 0);
         mu_assert("ERROR: DictStore should have an inner EmbedStore", ds->estore != NULL);
-        mu_assert("ERROR: EmbedStore should have the same open mode as DictStore", ds->mode == ds->estore->mode);
+        mu_assert("ERROR: EmbedStore should have the same open mode as DictStore",
+                  ds->mode == blosc2_embed_store_get_open_mode(ds->estore));
         mu_assert("ERROR: DictStore's threshold should be 0", ds->threshold == 0);
         mu_assert("ERROR: DictStore's length is wrong", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE + 1);
 

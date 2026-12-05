@@ -419,8 +419,9 @@ static char* test_serialize_embed_store() {
             .length = 10
         }
     };
+    embed_store_private* es_private = priv_embed_store_private(es);
     for (size_t i = 0; i < KEYS_LENGTH; i+=1) {
-        hash_map_set(&es->hm, keys[i], &val);
+        hash_map_set(&es_private->hm, keys[i], &val);
     }
 
     uint8_t* packed_buffer = NULL;
@@ -442,11 +443,12 @@ static char* test_serialize_matches_fixture() {
     blosc2_embed_store* fixture = NULL;
     int rc = blosc2_embed_store_new(&fixture, NULL, s_default_chunksize, s_default_blocksize);
     mu_assert("ERROR: Could not create the fixture store", rc == 0);
+    embed_store_private* fixture_private = priv_embed_store_private(fixture);
 
     rc = msgpack_embed_store_deserialize(packed, packed_size, fixture);
     //s_print_embed_store(fixture);
     mu_assert("ERROR: Could not deserialize the fixture", rc == 0);
-    mu_assert("ERROR: The fixture's current_offset should be 100", fixture->current_offset == 100);
+    mu_assert("ERROR: The fixture's current_offset should be 100", fixture_private->current_offset == 100);
 
     uint8_t* out_buffer = NULL;
     size_t out_size = 0;
@@ -459,21 +461,22 @@ static char* test_serialize_matches_fixture() {
     blosc2_embed_store* roundtrip = NULL;
     rc = blosc2_embed_store_new(&roundtrip, NULL, s_default_chunksize, s_default_blocksize);
     mu_assert("ERROR: Could not create the roundtrip store", rc == 0);
+    embed_store_private* roundtrip_private = priv_embed_store_private(roundtrip);
     rc = msgpack_embed_store_deserialize(out_buffer, out_size, roundtrip);
     free(out_buffer);
     mu_assert("ERROR: Could not deserialize the re-serialized buffer", rc == 0);
 
     mu_assert("ERROR: current_offset does not match the fixture",
-              roundtrip->current_offset == fixture->current_offset);
+              roundtrip_private->current_offset == fixture_private->current_offset);
     mu_assert("ERROR: The number of keys does not match the fixture",
-              roundtrip->hm.length == fixture->hm.length);
+              roundtrip_private->hm.length == fixture_private->hm.length);
 
     blosc2_embed_store_iter* iter = blosc2_embed_store_iter_new(fixture);
     mu_assert("ERROR: Could not allocate an iterator over the fixture", iter != NULL);
     while (blosc2_embed_store_iter_next(iter)) {
         const uint8_t* key = blosc2_embed_store_iter_get_key(iter);
-        b2_es_value* expected = (b2_es_value*)hash_map_get(&fixture->hm, key);
-        b2_es_value* obtained = (b2_es_value*)hash_map_get(&roundtrip->hm, key);
+        b2_es_value* expected = (b2_es_value*)hash_map_get(&fixture_private->hm, key);
+        b2_es_value* obtained = (b2_es_value*)hash_map_get(&roundtrip_private->hm, key);
         mu_assert("ERROR: A key from the fixture is missing in the re-serialized buffer", obtained != NULL);
         mu_assert("ERROR: Diverging tags found, they should be equal", expected->tag == obtained->tag);
         if (expected->tag == BLOSC2_STORE_VALUE_SCHUNK) {

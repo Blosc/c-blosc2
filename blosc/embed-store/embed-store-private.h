@@ -37,12 +37,23 @@ typedef struct {
     blosc2_store_value_tag tag;
 }b2_es_value;
 
-struct blosc2_embed_store {
-    blosc2_schunk *schunk;
-    int64_t current_offset;
+typedef struct {
+    blosc2_embed_store estore; // This field must always be at the top
     hash_map hm;
+    int64_t current_offset;
     blosc2_store_open_mode mode;
-};
+}embed_store_private;
+
+/* The public blosc2_embed_store handle is embedded as the first member of
+ * embed_store_private, so both pointers refer to the same address. These
+ * helpers make the aliasing explicit (and keep the const-correctness). */
+static inline embed_store_private* priv_embed_store_private(blosc2_embed_store* estore) {
+    return (embed_store_private*)estore;
+}
+
+static inline const embed_store_private* priv_embed_store_private_const(const blosc2_embed_store* estore) {
+    return (const embed_store_private*)estore;
+}
 
 struct blosc2_embed_store_iter {
     blosc2_embed_store* es;

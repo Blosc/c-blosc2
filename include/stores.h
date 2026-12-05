@@ -79,8 +79,15 @@ typedef enum {
 /** @brief Default block size of a new EmbedStore. */
 #define BLOSC2_EMBED_STORE_DEFAULT_BLOCKSIZE 64
 
-/** @brief Opaque handle to an EmbedStore. */
-typedef struct blosc2_embed_store blosc2_embed_store;
+/**
+ * @brief Handle to an EmbedStore.
+ *
+ * Only the backing @ref blosc2_schunk is public; the remaining state is private
+ * and must be accessed through the blosc2_embed_store_* API.
+ */
+typedef struct blosc2_embed_store {
+    blosc2_schunk* schunk;
+}blosc2_embed_store;
 
 /** @brief Opaque handle to an EmbedStore iterator. */
 typedef struct blosc2_embed_store_iter blosc2_embed_store_iter;
