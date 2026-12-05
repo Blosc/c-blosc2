@@ -227,6 +227,7 @@ struct b2nd_schedule_s {
   const b2nd_plan_t *owner;
   bool is_staged;
   bool is_partition;
+  bool automatic;
   b2nd_exec_schedule *single;
   b2nd_exec_staged_schedule *staged;
   size_t ninputs;
@@ -1279,6 +1280,38 @@ b2nd_exec_status_t b2nd_schedule_create(const b2nd_plan_t *plan,
     return api_set_error(error, B2ND_EXEC_ERR_OOM, 0, 0, UINT32_MAX, SIZE_MAX,
                          "Cannot allocate execution schedule");
   }
+  sched->automatic = sopts.tile_items == 0 && !sopts.partition_spec;
+  if (sched->automatic) {
+    b2nd_plan_info_t info = B2ND_PLAN_INFO_INITIALIZER;
+    if (b2nd_plan_describe(plan, &info) != B2ND_EXEC_SUCCESS) {
+      free(sched);
+      return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
+                           "Cannot describe automatic schedule plan");
+    }
+    size_t width = info.map_itemsize;
+    for (size_t i = 0; i < ninputs; i++) {
+      if (meta[i].itemsize > SIZE_MAX - width) {
+        free(sched);
+        return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
+                             "Automatic schedule width overflow");
+      }
+      width += meta[i].itemsize;
+    }
+    size_t target = info.reduction ? 4096 : 65536;
+    size_t fit = width ? sopts.max_mapped_bytes / 32 / width : target;
+    sopts.tile_items = fit < target ? fit : target;
+    if (!sopts.tile_items) sopts.tile_items = 1;
+    /* The caller permits pairwise arithmetic; the specialized plan admits it. */
+    sopts.pairwise_sum = sopts.pairwise_sum && !plan->is_staged && !info.has_where &&
+        !info.has_axes && (info.reducer == B2ND_REDUCTION_SUM || info.reducer == B2ND_REDUCTION_MEAN) &&
+        (info.dtype == B2ND_DTYPE_FLOAT32 || info.dtype == B2ND_DTYPE_FLOAT64) &&
+        info.map_dtype == info.dtype;
+    if (sopts.pairwise_sum && sopts.tile_items >= 128) {
+      size_t power = 128;
+      while (power <= sopts.tile_items / 2) power *= 2;
+      sopts.tile_items = power;
+    }
+  }
   me_error me_err = {0};
   if (sopts.partition_spec) {
     if (plan->is_staged) {
@@ -2231,6 +2264,36 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
       sources[i].read = api_source_trampoline;
       has_source = true;
     }
+  }
+
+  if (schedule->automatic && out_op.kind == B2ND_OUTPUT_VIEW &&
+      !has_array && !has_source && !schedule->is_staged && !schedule->is_partition) {
+    uintptr_t dst = (uintptr_t)out_op.as.view.base;
+    for (size_t i = 0; i < ninputs; i++) {
+      uintptr_t src = (uintptr_t)views[i].base;
+      bool overlaps = dst <= src ? src - dst < out_op.as.view.capacity : dst - src < views[i].capacity;
+      if (overlaps && views[i].capacity && out_op.as.view.capacity) {
+        out_op.as.view.allow_alias = true;
+        out_op.as.view.staging_budget = ropts.max_output_bytes;
+      }
+    }
+  }
+  if (schedule->automatic) {
+    size_t useful = sinfo.nitems / (128 * 1024);
+    if (!useful) useful = 1;
+    if (useful > 32) useful = 32;
+    bool parallel = pinfo.partitionable || (sinfo.pairwise_sum && !pinfo.has_where && !pinfo.has_axes);
+    if (sinfo.pairwise_sum) {
+      /* Preserve fixed leaves when an operand needs broadcast traversal. */
+      for (size_t i = 0; i < ninputs; i++) {
+        if (schedule->inputs[i].ndim != sinfo.ndim ||
+            memcmp(schedule->inputs[i].shape, sinfo.shape, sinfo.ndim * sizeof(int64_t))) {
+          parallel = false;
+        }
+      }
+    }
+    if (!parallel || has_source || schedule->is_staged || schedule->is_partition) useful = 1;
+    if (ropts.workers > useful) ropts.workers = useful;
   }
 
   b2nd_exec_jobs jobs = {sizeof(jobs), ropts.workers, 0};

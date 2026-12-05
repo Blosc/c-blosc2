@@ -177,6 +177,7 @@ typedef enum {
 /* Appended mean graph/reduction kinds preserve existing enum values. */
 #define B2ND_EXEC_MEAN_API 1
 #define B2ND_EXEC_MASKED_STATISTICS_API 1
+#define B2ND_EXEC_AUTOMATIC_SCHEDULE_API 1
 
 typedef enum {
   B2ND_REDUCTION_NONE = 0,
@@ -416,7 +417,7 @@ typedef struct {
 
 typedef struct {
   size_t struct_size;
-  size_t tile_items;
+  size_t tile_items; /* Zero selects native tile sizing and treats workers as a limit. */
   size_t max_mapped_bytes;
   size_t max_intermediate_bytes;
   bool pairwise_sum;

@@ -4,9 +4,81 @@
 #include <assert.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void automatic_schedule_contract(void) {
+  const size_t count = 300003;
+  int32_t *values = malloc(count * sizeof(*values));
+  assert(values);
+  for (size_t i = 0; i < count; i++) values[i] = 1;
+  b2nd_exec_input_spec_t spec = {"x", B2ND_DTYPE_INT32, 0};
+  b2nd_expr_options_t expr = B2ND_EXPR_OPTIONS_INITIALIZER;
+  b2nd_reduce_options_t reduce = B2ND_REDUCE_OPTIONS_INITIALIZER;
+  reduce.reduction = B2ND_REDUCTION_SUM;
+  expr.reduce = &reduce;
+  b2nd_exec_error_t error = B2ND_EXEC_ERROR_INITIALIZER;
+  b2nd_plan_t *plan = NULL;
+  assert(b2nd_plan_from_expr("x + x", &spec, 1, NULL, &expr, &plan, &error) == B2ND_EXEC_SUCCESS);
+  b2nd_exec_input_meta_t meta = B2ND_EXEC_INPUT_META_INITIALIZER;
+  meta.dtype = B2ND_DTYPE_INT32;
+  meta.itemsize = 4;
+  meta.ndim = 1;
+  meta.shape[0] = (int64_t)count;
+  b2nd_schedule_options_t sopts = B2ND_SCHEDULE_OPTIONS_INITIALIZER;
+  sopts.tile_items = 0;
+  sopts.pairwise_sum = true;
+  b2nd_schedule_t *schedule = NULL;
+  assert(b2nd_schedule_create(plan, &meta, 1, &sopts, &schedule, &error) == B2ND_EXEC_SUCCESS);
+  b2nd_schedule_info_t sinfo = B2ND_SCHEDULE_INFO_INITIALIZER;
+  assert(b2nd_schedule_describe(schedule, &sinfo) == B2ND_EXEC_SUCCESS);
+  assert(sinfo.tile_items > 0 && !sinfo.pairwise_sum);
+  b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+  input.kind = B2ND_OPERAND_VIEW;
+  input.as.view.base = values;
+  input.as.view.capacity = count * sizeof(*values);
+  input.as.view.strides[0] = sizeof(*values);
+  int64_t result = 0;
+  b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+  output.kind = B2ND_OUTPUT_VIEW;
+  output.as.view.base = &result;
+  output.as.view.capacity = sizeof(result);
+  b2nd_run_options_t run = B2ND_RUN_OPTIONS_INITIALIZER;
+  for (size_t limit = 1; limit <= 4; limit *= 4) {
+    run.workers = limit;
+    b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
+    assert(b2nd_execute(schedule, &input, 1, &output, &run, &report, &error) == B2ND_EXEC_SUCCESS);
+    assert(result == (int64_t)count * 2);
+#ifdef _WIN32
+    assert(report.tasks == 1);
+#else
+    assert(report.tasks == (limit == 1 ? 1 : 2));
+#endif
+  }
+  output.as.view.base = values;
+  b2nd_exec_report_t alias_report = B2ND_EXEC_REPORT_INITIALIZER;
+  assert(b2nd_execute(schedule, &input, 1, &output, &run, &alias_report, &error) == B2ND_EXEC_SUCCESS);
+  memcpy(&result, values, sizeof(result));
+  assert(result == (int64_t)count * 2 && alias_report.staging_bytes == sizeof(result));
+  values[0] = values[1] = 1;
+  output.as.view.base = &result;
+  b2nd_schedule_free(schedule);
+  b2nd_plan_free(plan);
+  /* An ordered product treats the same worker request as a serial preference. */
+  reduce.reduction = B2ND_REDUCTION_PROD;
+  assert(b2nd_plan_from_expr("x", &spec, 1, NULL, &expr, &plan, &error) == B2ND_EXEC_SUCCESS);
+  assert(b2nd_schedule_create(plan, &meta, 1, &sopts, &schedule, &error) == B2ND_EXEC_SUCCESS);
+  b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
+  assert(b2nd_execute(schedule, &input, 1, &output, &run, &report, &error) == B2ND_EXEC_SUCCESS);
+  assert(result == 1 && report.tasks == 1);
+  b2nd_schedule_free(schedule);
+  b2nd_plan_free(plan);
+  free(values);
+}
 
 int main(void) {
   blosc2_init();
+  automatic_schedule_contract();
   assert(b2nd_exec_available());
 
   double x_vals[6] = {0.5, 1.0, 1.5, 2.0, 2.5, 3.0};
