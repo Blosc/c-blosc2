@@ -1654,6 +1654,7 @@ typedef struct {
     bool pw_defer_finish;
     const uint8_t *mask;
     size_t selected_partial;
+    const b2nd_exec_writer *writer;
 } exec_job;
 
 static bool exec_moments_update(me_dtype dtype, const void *values, size_t count,
@@ -2173,10 +2174,15 @@ static void exec_run(exec_job *job) {
             double mom_state[4] = {0};
             size_t selected = 0;
             if (is_scan_op(plan->root_op) && plan->info.include_initial) {
-                size_t axis = 0;
-                size_t offset = exec_scan_offset(schedule, job->out_view, g, 0, &axis);
-                me_reduce_store_scalar(plan->info.dtype, acc,
-                    (unsigned char *)job->out_view->base + offset);
+                if (job->writer) {
+                    job->status = job->writer->write(job->writer->context, 0, 1,
+                        (me_buffer){&acc, width}, &job->error);
+                } else {
+                    size_t axis = 0;
+                    size_t offset = exec_scan_offset(schedule, job->out_view, g, 0, &axis);
+                    me_reduce_store_scalar(plan->info.dtype, acc,
+                        (unsigned char *)job->out_view->base + offset);
+                }
             }
             me_pairwise_sum_state pw;
             if (pairwise && me_pairwise_sum_init(&pw, plan->info.dtype) != ME_PAIRWISE_SUM_SUCCESS) {
@@ -2193,11 +2199,18 @@ static void exec_run(exec_job *job) {
                 }
                 if (is_scan_op(plan->root_op)) {
                     size_t axis = 0;
-                    size_t offset = exec_scan_offset(schedule, job->out_view, g,
-                        pos + (plan->info.include_initial ? 1 : 0), &axis);
+                    size_t position = pos + (plan->info.include_initial ? 1 : 0);
+                    size_t offset = job->writer ? 0 :
+                        exec_scan_offset(schedule, job->out_view, g, position, &axis);
+                    void *target = job->writer ? job->mapped :
+                        (unsigned char *)job->out_view->base + offset;
                     exec_scan_tile(plan->info.dtype, plan->root_op == B2ND_EXEC_CUMULATIVE_PROD,
                         values, count, pos == 0 && !plan->info.has_initial, &acc,
-                        (unsigned char *)job->out_view->base + offset, job->out_view->strides[axis]);
+                        target, job->writer ? (int64_t)width : job->out_view->strides[axis]);
+                    if (job->writer) {
+                        job->status = job->writer->write(job->writer->context, position, count,
+                            (me_buffer){target, count * width}, &job->error);
+                    }
                 } else if (pairwise) {
                     if (exec_pairwise_masked(job, &pw, values, count, &selected) != ME_PAIRWISE_SUM_SUCCESS) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL, "Pairwise sum update failed");
@@ -2228,7 +2241,9 @@ static void exec_run(exec_job *job) {
                     output_offset(job->out_view, schedule->info.output_ndim,
                                   schedule->info.output_shape, g) :
                     job->out_view->offset + g * width;
-                unsigned char *out_ptr = (unsigned char *)job->out_view->base + out_off;
+                uint64_t stored = 0;
+                unsigned char *out_ptr = job->writer ? (unsigned char *)&stored :
+                    (unsigned char *)job->out_view->base + out_off;
                 if (is_argextrema_op(plan->root_op)) {
                     if (!arg_state.initialized) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL,
@@ -2254,6 +2269,10 @@ static void exec_run(exec_job *job) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL,
                                                  "Execution scalar store failed");
                     }
+                }
+                if (job->writer && job->status == ME_SUCCESS) {
+                    job->status = job->writer->write(job->writer->context, g, 1,
+                        (me_buffer){&stored, width}, &job->error);
                 }
             }
         }
@@ -2447,8 +2466,12 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
                                     size_t *out_gather, size_t *out_mapped,
                                     bool *out_scatter, size_t *out_work_items,
                                     size_t *out_tasks, me_error *error,
-                                    const bool *planned_inputs, bool planned_output) {
+                                    const bool *planned_inputs, bool planned_output,
+                                    const b2nd_exec_writer *writer) {
     const b2nd_exec_plan *plan = schedule->plan;
+    if (writer && (!writer->write || !plan->info.reduction || schedule->info.output_ndim != 1)) {
+        return exec_error(error, ME_ERR_UNSUPPORTED, "Ordered writers require one-dimensional reduction output");
+    }
     if (schedule->partition.is_partition_schedule) {
         return exec_error(error, ME_ERR_INVALID_ARG,
                           "Partition schedules require partition execution");
@@ -2457,7 +2480,7 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
     size_t width = plan->info.itemsize;
     size_t output_items = schedule->info.output_items;
     size_t output_bytes = output_items * width;
-    if (!planned_output && !output_valid(output, schedule->info.output_ndim,
+    if (!writer && !planned_output && !output_valid(output, schedule->info.output_ndim,
                                          schedule->info.output_shape, width, output_items)) {
         return exec_error(error, ME_ERR_INVALID_ARG, "Invalid execution output extent, alignment or strides");
     }
@@ -2507,7 +2530,7 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
         per_job_gather > max_gather_bytes) {
         return exec_error(error, ME_ERR_INVALID_ARG, "Execution gather buffer budget exceeded");
     }
-    bool scatter = !planned_output && !output_contiguous(output, schedule->info.output_ndim,
+    bool scatter = !writer && !planned_output && !output_contiguous(output, schedule->info.output_ndim,
                                       schedule->info.output_shape, width);
     bool all_fortran = false;
     if (!plan->info.reduction && !plan->info.has_where && !planned_output && items &&
@@ -2539,6 +2562,16 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
         }
     }
     size_t per_job_mapped = all_fortran ? 0 : schedule->info.mapped_bytes;
+    if (writer && is_scan_op(plan->root_op)) {
+        if (schedule->info.tile_items > SIZE_MAX / width) {
+            return exec_error(error, ME_ERR_INVALID_ARG, "Execution writer tile size overflow");
+        }
+        size_t writer_bytes = schedule->info.tile_items * width;
+        if (writer_bytes > per_job_mapped) per_job_mapped = writer_bytes;
+        if (per_job_mapped > schedule->max_mapped_bytes) {
+            return exec_error(error, ME_ERR_INVALID_ARG, "Execution writer tile budget exceeded");
+        }
+    }
     if (!plan->info.reduction && scatter && !plan->info.identity && items) {
         per_job_mapped = schedule->info.tile_items * width;
         if (per_job_mapped > schedule->max_mapped_bytes) {
@@ -2553,7 +2586,7 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
          (schedule->info.tile_items ?
           ((plan->info.reduction ? red_count : items) + schedule->info.tile_items - 1) /
           schedule->info.tile_items : 0));
-    size_t ntasks = jobs ? jobs->workers : 1;
+    size_t ntasks = writer ? 1 : jobs ? jobs->workers : 1;
     if (ntasks > B2ND_EXEC_MAX_TASKS) {
         ntasks = B2ND_EXEC_MAX_TASKS;
     }
@@ -2622,7 +2655,8 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                                   unsigned raise_mask, size_t max_gather_bytes,
                                   const b2nd_exec_jobs *jobs, b2nd_exec_report *report,
                                   me_error *error, const b2nd_exec_reader *readers,
-                                  size_t reader_stride, size_t reader_tasks) {
+                                  size_t reader_stride, size_t reader_tasks,
+                                  const b2nd_exec_writer *writer) {
     if (report) {
         *report = (b2nd_exec_report){0};
     }
@@ -2650,7 +2684,7 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
     me_status bind_status = exec_plan_bindings(
         schedule, inputs, is_reader, ninputs, output, max_gather_bytes, jobs,
         direct, gather_offsets, &per_job_gather, &per_job_mapped, &scatter,
-        &work_items, &ntasks, error, NULL, false);
+        &work_items, &ntasks, error, NULL, false, writer);
     if (bind_status != ME_SUCCESS) {
         return bind_status;
     }
@@ -2743,7 +2777,7 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                 (plan->info.reducer != ME_REDUCTION_MIN && plan->info.reducer != ME_REDUCTION_MAX)),
             single_group_acc ? initial_val : identity_val,
             0, 0, 0, 0, 0, 0, {0}, false, false, ME_SUCCESS, {0}, task_readers, false,
-            {0}, {0}, {0}, parallel_pw, NULL, 0};
+            {0}, {0}, {0}, parallel_pw, NULL, 0, writer};
         if (gather) {
             unsigned char *base = gather + i * per_job_gather;
             for (size_t s = 0; s < ninputs; s++) {
@@ -2872,7 +2906,9 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
             status = exec_error(error, ME_ERR_EVAL, "Execution raised floating-point status");
         }
         if (status == ME_SUCCESS) {
-            unsigned char *out_ptr = (unsigned char *)output->base + output->offset;
+            uint64_t stored = 0;
+            unsigned char *out_ptr = writer ? (unsigned char *)&stored :
+                (unsigned char *)output->base + output->offset;
             bool all_axes = true;
             for (size_t a = 0; a < schedule->info.ndim; a++) {
                 if (!schedule->reduced_axis[a]) all_axes = false;
@@ -2902,6 +2938,10 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                     status = exec_error(error, ME_ERR_EVAL, "Execution scalar store failed");
                 }
             }
+            if (writer && status == ME_SUCCESS) {
+                status = writer->write(writer->context, 0, 1,
+                    (me_buffer){&stored, width}, error);
+            }
         }
     } else if (status == ME_SUCCESS && (report->fp.flags & raise_mask)) {
         status = exec_error(error, ME_ERR_EVAL, "Execution raised floating-point status");
@@ -2919,7 +2959,7 @@ me_status b2nd_exec_execute_into(const b2nd_exec_schedule *schedule,
                                  const b2nd_exec_jobs *jobs, b2nd_exec_report *report,
                                  me_error *error) {
     return exec_execute_into(schedule, inputs, ninputs, output, raise_mask,
-                             max_gather_bytes, jobs, report, error, NULL, 0, 0);
+                             max_gather_bytes, jobs, report, error, NULL, 0, 0, NULL);
 }
 
 me_status b2nd_exec_schedule_input(const b2nd_exec_schedule *schedule, size_t slot,
@@ -3064,7 +3104,7 @@ me_status b2nd_exec_plan_stage_readers_into(const b2nd_exec_schedule *schedule,
     return exec_plan_bindings(schedule, views, is_reader, ninputs, output,
                               max_gather_bytes, jobs, direct, gather_offsets,
                               &gather, &mapped, &scatter, &work_items,
-                              out_tasks, error, planned_inputs, planned_output);
+                              out_tasks, error, planned_inputs, planned_output, NULL);
 }
 
 me_status b2nd_exec_plan_stage_readers(const b2nd_exec_schedule *schedule,
@@ -3114,7 +3154,20 @@ me_status b2nd_exec_execute_readers_into_ex(const b2nd_exec_schedule *schedule,
     }
     return exec_execute_into(schedule, views, ninputs, output, raise_mask,
                              max_gather_bytes, jobs, report, error,
-                             readers, reader_stride, reader_tasks);
+                             readers, reader_stride, reader_tasks, NULL);
+}
+
+me_status b2nd_exec_execute_writer(const b2nd_exec_schedule *schedule,
+                                   const b2nd_exec_view *views,
+                                   const b2nd_exec_reader *readers, size_t ninputs,
+                                   const b2nd_exec_writer *writer,
+                                   unsigned raise_mask, size_t max_gather_bytes,
+                                   const b2nd_exec_jobs *jobs,
+                                   b2nd_exec_report *report, me_error *error) {
+    b2nd_exec_output_view unused = {.struct_size = sizeof(unused)};
+    if (!writer) return exec_error(error, ME_ERR_INVALID_ARG, "Missing output writer");
+    return exec_execute_into(schedule, views, ninputs, &unused, raise_mask,
+        max_gather_bytes, jobs, report, error, readers, 0, 1, writer);
 }
 
 me_status b2nd_exec_validate_output_view(const b2nd_exec_schedule *schedule,
@@ -3141,7 +3194,7 @@ me_status b2nd_exec_execute_readers_ex(const b2nd_exec_schedule *schedule,
     b2nd_exec_output_view out = contiguous_output_view(schedule, output);
     return exec_execute_into(schedule, views, ninputs, &out, raise_mask,
                              max_gather_bytes, jobs, report, error,
-                             readers, reader_stride, reader_tasks);
+                             readers, reader_stride, reader_tasks, NULL);
 }
 
 me_status b2nd_exec_execute_readers_into(const b2nd_exec_schedule *schedule,
@@ -3155,7 +3208,7 @@ me_status b2nd_exec_execute_readers_into(const b2nd_exec_schedule *schedule,
         return exec_error(error, ME_ERR_INVALID_ARG, "Invalid storage reader bindings");
     }
     return exec_execute_into(schedule, views, ninputs, output, raise_mask,
-                             max_gather_bytes, NULL, report, error, readers, 0, 1);
+                             max_gather_bytes, NULL, report, error, readers, 0, 1, NULL);
 }
 
 me_status b2nd_exec_execute_readers(const b2nd_exec_schedule *schedule,

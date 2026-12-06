@@ -184,6 +184,7 @@ typedef enum {
 #define B2ND_EXEC_REDUCTION_SINK_API 1
 #define B2ND_EXEC_STRIDED_STORAGE_OUTPUT_API 1
 #define B2ND_EXEC_SCAN_API 1
+#define B2ND_EXEC_STREAMED_REDUCTIONS_API 1
 
 typedef enum {
   B2ND_REDUCTION_NONE = 0,
@@ -824,6 +825,12 @@ BLOSC_EXPORT void b2nd_schedule_free(b2nd_schedule_t *schedule);
 
 /**
  * @brief Execute a specialized schedule over any mix of arrays, resident views, or callbacks.
+ *
+ * One-dimensional compressed reduction/scan destinations larger than
+ * max_output_bytes stream through bounded chunks when their chunk workspace fits.
+ * Streaming currently selects one worker and rejects input/destination aliases.
+ * Completed chunks may remain written after a later error; never replay execution
+ * through another evaluator after output writes have begun.
  */
 BLOSC_EXPORT b2nd_exec_status_t b2nd_execute(
     const b2nd_schedule_t *schedule,

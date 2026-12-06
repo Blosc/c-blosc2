@@ -88,6 +88,15 @@ typedef struct {
  * Resident-output readers grow up to eight LRU chunk slots per operand/worker,
  * using only decode budget left after task admission. A one-slot budget preserves
  * the original reader footprint. Cache policy never changes logical reduction order. */
+struct b2nd_exec_writer;
+me_status b2nd_exec_sink_typed_writer(const b2nd_exec_schedule *schedule,
+                                      const b2nd_array_t *const *arrays,
+                                      const b2nd_exec_view *views, size_t ninputs,
+                                      const struct b2nd_exec_writer *writer,
+                                      unsigned raise_mask, size_t max_decode_bytes,
+                                      size_t max_gather_bytes, const b2nd_exec_jobs *jobs,
+                                      b2nd_exec_storage_report *report, me_error *error);
+
 me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
                                       const b2nd_array_t *const *arrays,
                                       const b2nd_exec_view *views, size_t ninputs,

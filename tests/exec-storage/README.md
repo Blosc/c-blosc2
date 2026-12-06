@@ -40,6 +40,20 @@ show actual allocation, not the minimum one-slot requirement.
 The scalar result publishes only on success. Map failure can leave completed
 prefix tiles committed. Neither failure path replays another executor.
 
+One-dimensional compressed reduction and scan destinations exceeding the output
+staging budget stream through one physical chunk and an encoded chunk buffer.
+Both buffers, including codec header overhead, must fit `max_output_bytes`;
+`output_buffer_bytes` reports this workspace, excluding codec-private allocations.
+C retains the scan state and uses a private serial compression context without
+changing the destination's context. Resident and compressed operands
+share the same numerical executor. Input/destination aliases and destination
+postfilters decline before execution. Small outputs retain full-result staging;
+higher-dimensional large destinations and callback sources remain unsupported.
+A late failure may leave completed output chunks committed, and it propagates
+without replay. Installed public clients cover budget rejection, padded/tail
+chunks, persistent destinations, aliases, postfilter rejection, and late decode
+failure after partial writes.
+
 Build/install C-Blosc2 against an artifact-off miniexpr installation, then:
 
 ```sh

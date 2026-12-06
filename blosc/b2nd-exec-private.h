@@ -28,6 +28,20 @@ typedef struct {
     size_t partition_items;
 } b2nd_exec_reader;
 
+/* Ordered native output spans; the caller owns bounded compression buffering. */
+typedef struct b2nd_exec_writer {
+    void *context;
+    me_status (*write)(void *context, size_t offset, size_t count,
+                       me_buffer values, me_error *error);
+} b2nd_exec_writer;
+me_status b2nd_exec_execute_writer(const b2nd_exec_schedule *schedule,
+                                   const b2nd_exec_view *views,
+                                   const b2nd_exec_reader *readers, size_t ninputs,
+                                   const b2nd_exec_writer *writer,
+                                   unsigned raise_mask, size_t max_gather_bytes,
+                                   const b2nd_exec_jobs *jobs,
+                                   b2nd_exec_report *report, me_error *error);
+
 me_status b2nd_exec_schedule_input(const b2nd_exec_schedule *schedule, size_t slot,
                                   b2nd_exec_input_meta *out);
 void b2nd_exec_schedule_layout(const b2nd_exec_schedule *schedule, size_t slot,

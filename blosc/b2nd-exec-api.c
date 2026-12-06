@@ -1707,6 +1707,10 @@ static bool api_admit_sink_array_metadata(const b2nd_array_t *arr, const b2nd_pl
       return false;
     }
   }
+  blosc2_dparams dparams;
+  if (!arr->sc->dctx || blosc2_ctx_get_dparams(arr->sc->dctx, &dparams) < 0 || dparams.postfilter) {
+    return false;
+  }
   blosc2_cparams cparams;
   if (blosc2_ctx_get_cparams(arr->sc->cctx, &cparams) < 0 || cparams.prefilter != NULL ||
       cparams.use_dict != 0 || cparams.compcode > BLOSC_ZSTD) {
@@ -1718,6 +1722,38 @@ static bool api_admit_sink_array_metadata(const b2nd_array_t *arr, const b2nd_pl
     }
   }
   return true;
+}
+
+static size_t api_stream_output_bytes(const b2nd_array_t *array, size_t width) {
+  if (array->ndim != 1 || array->shape[0] <= 0 || array->chunkshape[0] <= 0 ||
+      array->extchunknitems < array->chunkshape[0] ||
+      (uint64_t)array->extchunknitems > (SIZE_MAX - BLOSC2_MAX_OVERHEAD) / 2 / width ||
+      (uint64_t)array->extchunknitems > BLOSC2_MAX_BUFFERSIZE / width) return 0;
+  return 2 * (size_t)array->extchunknitems * width + BLOSC2_MAX_OVERHEAD;
+}
+
+static bool api_memory_overlap(const void *a, size_t na, const void *b, size_t nb) {
+  if (!na || !nb) return false;
+  uintptr_t x = (uintptr_t)a, y = (uintptr_t)b;
+  return x <= y ? y - x < na : x - y < nb;
+}
+
+static bool api_sink_view_overlap(const b2nd_array_t *array, const void *base, size_t bytes) {
+  if (!bytes) return false;
+  if (array->sc->frame) {
+    const blosc2_frame_s *frame = (const blosc2_frame_s *)array->sc->frame;
+    return frame->cframe && frame->len > 0 &&
+        ((uint64_t)frame->len > SIZE_MAX ||
+         api_memory_overlap(base, bytes, frame->cframe, (size_t)frame->len));
+  }
+  if (!array->sc->data && array->sc->nchunks) return true;
+  for (int64_t i = 0; i < array->sc->nchunks; i++) {
+    int32_t nbytes, cbytes, blocksize;
+    const void *chunk = array->sc->data[i];
+    if (!chunk || blosc2_cbuffer_sizes(chunk, &nbytes, &cbytes, &blocksize) < 0 || cbytes <= 0 ||
+        api_memory_overlap(base, bytes, chunk, (size_t)cbytes)) return true;
+  }
+  return false;
 }
 
 static bool api_view_matches_meta(const b2nd_view_t *v, const b2nd_exec_input_meta *expected) {
@@ -1979,14 +2015,19 @@ b2nd_exec_status_t b2nd_schedule_admit(const b2nd_schedule_t *schedule,
         return B2ND_EXEC_SUCCESS;
       }
       b2nd_run_options_t defaults = B2ND_RUN_OPTIONS_INITIALIZER;
-      if (pinfo.reduction && sinfo.output_items > defaults.max_output_bytes / pinfo.itemsize) {
-        /* Admission is conservative for the default output staging budget. */
-        return B2ND_EXEC_SUCCESS;
+      bool streaming = pinfo.reduction && sinfo.output_items > defaults.max_output_bytes / pinfo.itemsize;
+      if (streaming) {
+        size_t workspace = api_stream_output_bytes(out_op.as.array, pinfo.itemsize);
+        if (!workspace || workspace > defaults.max_output_bytes) return B2ND_EXEC_SUCCESS;
       }
       for (size_t i = 0; i < ninputs; i++) {
         if (ops[i].kind == B2ND_OPERAND_ARRAY &&
             (ops[i].as.array == out_op.as.array ||
              ops[i].as.array->sc == out_op.as.array->sc)) {
+          return B2ND_EXEC_SUCCESS;
+        }
+        if (streaming && ops[i].kind == B2ND_OPERAND_VIEW &&
+            api_sink_view_overlap(out_op.as.array, ops[i].as.view.base, ops[i].as.view.capacity)) {
           return B2ND_EXEC_SUCCESS;
         }
       }
@@ -2062,6 +2103,121 @@ static void api_fill_report_cb(b2nd_exec_report_t *dst,
   dst->written_bytes = src->written_bytes;
   dst->index_buffer_bytes = src->index_buffer_bytes;
   dst->output_buffer_bytes = src->output_buffer_bytes;
+}
+
+typedef struct {
+  b2nd_array_t *array;
+  unsigned char *buffer, *compressed;
+  blosc2_context *compressor;
+  size_t width, chunk_items, chunk_bytes, nitems, next, used;
+  b2nd_exec_report_t *report;
+} api_output_stream;
+
+static me_status api_stream_error(me_error *error, me_status status, const char *message) {
+  if (error) {
+    *error = (me_error){0};
+    error->status = status;
+    snprintf(error->message, sizeof(error->message), "%s", message);
+  }
+  return status;
+}
+
+static me_status api_stream_write(void *context, size_t offset, size_t count,
+                                   me_buffer values, me_error *error) {
+  api_output_stream *stream = context;
+  if (offset != stream->next || count > stream->nitems - stream->next ||
+      count > values.capacity / stream->width || (count && !values.data)) {
+    return api_stream_error(error, ME_ERR_INVALID_ARG, "Invalid ordered output span");
+  }
+  const unsigned char *source = values.data;
+  size_t remaining = count;
+  while (remaining) {
+    size_t take = stream->chunk_items - stream->used;
+    if (take > remaining) take = remaining;
+    memcpy(stream->buffer + stream->used * stream->width, source, take * stream->width);
+    stream->used += take;
+    stream->next += take;
+    source += take * stream->width;
+    remaining -= take;
+    if (stream->used == stream->chunk_items || stream->next == stream->nitems) {
+      int64_t chunk = (int64_t)((stream->next - stream->used) / stream->chunk_items);
+      int bytes = blosc2_compress_ctx(stream->compressor, stream->buffer, (int32_t)stream->chunk_bytes,
+          stream->compressed, (int32_t)(stream->chunk_bytes + BLOSC2_MAX_OVERHEAD));
+      if (bytes <= 0 || blosc2_schunk_update_chunk(stream->array->sc, chunk, stream->compressed, true) < 0) {
+        return api_stream_error(error, ME_ERR_EVAL, "Failed writing compressed output chunk");
+      }
+      stream->array->chunk_cache.nchunk = -1;
+      memset(stream->buffer, 0, stream->chunk_bytes);
+      stream->used = 0;
+    }
+  }
+  stream->report->write_calls++;
+  stream->report->write_items += count;
+  stream->report->written_bytes += count * stream->width;
+  if (count > stream->report->max_write_items) stream->report->max_write_items = count;
+  return ME_SUCCESS;
+}
+
+static me_status api_stream_reduction(const b2nd_schedule_t *schedule,
+                                       const b2nd_array_t *const *arrays,
+                                       const b2nd_exec_view *views, size_t ninputs,
+                                       bool has_array, b2nd_array_t *output,
+                                       const b2nd_plan_info_t *pinfo,
+                                       const b2nd_schedule_info_t *sinfo,
+                                       const b2nd_run_options_t *options,
+                                       const b2nd_exec_jobs *jobs,
+                                       b2nd_exec_report_t *report, me_error *error) {
+  size_t workspace = api_stream_output_bytes(output, pinfo->itemsize);
+  if (!workspace || workspace > options->max_output_bytes) {
+    return api_stream_error(error, ME_ERR_INVALID_ARG, "Compressed output chunk budget exceeded");
+  }
+  for (size_t i = 0; i < ninputs; i++) {
+    if ((arrays[i] && arrays[i]->sc == output->sc) ||
+        api_sink_view_overlap(output, views[i].base, views[i].capacity)) {
+      return api_stream_error(error, ME_ERR_UNSUPPORTED, "Aliased compressed streaming output");
+    }
+  }
+  size_t chunk_items = (size_t)output->chunkshape[0];
+  size_t chunk_bytes = (size_t)output->extchunknitems * pinfo->itemsize;
+  unsigned char *buffer = calloc(1, chunk_bytes);
+  unsigned char *compressed = malloc(chunk_bytes + BLOSC2_MAX_OVERHEAD);
+  blosc2_cparams cp;
+  blosc2_context *compressor = NULL;
+  if (blosc2_ctx_get_cparams(output->sc->cctx, &cp) == 0) {
+    cp.nthreads = 1;
+    cp.schunk = NULL;
+    compressor = blosc2_create_cctx(cp);
+  }
+  if (!buffer || !compressed || !compressor) {
+    free(buffer);
+    free(compressed);
+    if (compressor) blosc2_free_ctx(compressor);
+    return api_stream_error(error, ME_ERR_OOM, "Cannot allocate compressed output workspace");
+  }
+  api_output_stream stream = {output, buffer, compressed, compressor, pinfo->itemsize,
+      chunk_items, chunk_bytes, sinfo->output_items, 0, 0, report};
+  b2nd_exec_writer writer = {&stream, api_stream_write};
+  me_status status;
+  if (has_array) {
+    b2nd_exec_storage_report native = {0};
+    status = b2nd_exec_sink_typed_writer(schedule->single, arrays, views, ninputs, &writer,
+        options->raise_mask, options->max_decode_bytes, options->max_gather_bytes,
+        jobs, &native, error);
+    api_fill_report_storage(report, &native);
+  } else {
+    b2nd_exec_report native = {0};
+    status = b2nd_exec_execute_writer(schedule->single, views, NULL, ninputs, &writer,
+        options->raise_mask, options->max_gather_bytes, jobs, &native, error);
+    api_fill_report_exec(report, &native);
+  }
+  report->output_buffer_bytes = workspace;
+  if (status == ME_SUCCESS && (stream.next != stream.nitems || stream.used)) {
+    status = api_stream_error(error, ME_ERR_EVAL, "Incomplete compressed output traversal");
+  }
+  blosc2_free_ctx(compressor);
+  free(compressed);
+  free(buffer);
+  return status;
 }
 
 static void api_fill_report_staged(b2nd_exec_report_t *dst,
@@ -2368,8 +2524,17 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
                            "Unsupported compressed reduction destination");
     }
     if (sinfo.output_items > SIZE_MAX / pinfo.itemsize ||
-        sinfo.output_items * pinfo.itemsize > ropts.max_output_bytes ||
-        sinfo.output_items * pinfo.itemsize > INT64_MAX) {
+        sinfo.output_items > (uint64_t)INT64_MAX / pinfo.itemsize) {
+      return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
+                           "Compressed reduction output size overflow");
+    }
+    if (sinfo.output_items > ropts.max_output_bytes / pinfo.itemsize && !has_source) {
+      mst = api_stream_reduction(schedule, arrays, views, ninputs, has_array, out_op.as.array,
+          &pinfo, &sinfo, &ropts, jobs_ptr, &local_rep, &me_err);
+      if (report) api_copy_out(&local_rep, sizeof(local_rep), B2ND_EXEC_REPORT_V1_SIZE, report, report->struct_size);
+      return api_from_me_error(error, mst, &me_err, UINT32_MAX, SIZE_MAX);
+    }
+    if (sinfo.output_items * pinfo.itemsize > ropts.max_output_bytes) {
       return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                            "Compressed reduction output budget exceeded");
     }

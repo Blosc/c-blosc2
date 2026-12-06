@@ -595,12 +595,19 @@ static me_status storage_read_into_impl(const b2nd_exec_schedule *schedule,
                                       me_mut_buffer output, const b2nd_exec_output_view *output_view, unsigned raise_mask,
                                       size_t max_decode_bytes, size_t max_gather_bytes,
                                       const b2nd_exec_jobs *jobs,
-                                      b2nd_exec_storage_report *report, me_error *error) {
+                                      b2nd_exec_storage_report *report, me_error *error,
+                                      const b2nd_exec_writer *writer) {
     if (report) *report = (b2nd_exec_storage_report){0};
     if (error) *error = (me_error){0};
     if (!schedule || (!arrays && !views) || !report || !ninputs || ninputs > B2ND_EXEC_MAX_INPUTS ||
         (jobs && (jobs->struct_size != sizeof(*jobs) || !jobs->workers))) {
         return storage_error(error, ME_ERR_INVALID_ARG, "Invalid storage execution bindings");
+    }
+    b2nd_exec_jobs writer_jobs;
+    if (writer && jobs) {
+        writer_jobs = *jobs;
+        writer_jobs.workers = 1;
+        jobs = &writer_jobs;
     }
     b2nd_exec_input_meta meta;
     if (b2nd_exec_schedule_input(schedule, ninputs, &meta) == ME_SUCCESS) {
@@ -677,7 +684,11 @@ static me_status storage_read_into_impl(const b2nd_exec_schedule *schedule,
     b2nd_exec_jobs capped_jobs;
     const b2nd_exec_jobs *eff_jobs = jobs;
     size_t ntasks = 1;
-    status = output_view ?
+    if (writer) {
+        b2nd_exec_output_view unused = {.struct_size = sizeof(unused)};
+        status = b2nd_exec_plan_stage_readers_into(schedule, bound_views, is_reader, ninputs,
+            &unused, max_gather_bytes, jobs, &ntasks, error, NULL, true);
+    } else status = output_view ?
         b2nd_exec_plan_stage_readers_into(schedule, bound_views, is_reader, ninputs, output_view,
                                           max_gather_bytes, jobs, &ntasks, error, NULL, false) :
         b2nd_exec_plan_readers(schedule, bound_views, is_reader, ninputs, output,
@@ -771,7 +782,10 @@ static me_status storage_read_into_impl(const b2nd_exec_schedule *schedule,
         }
     }
     if (status == ME_SUCCESS) {
-        status = output_view ?
+        if (writer) {
+            status = b2nd_exec_execute_writer(schedule, bound_views, readers, ninputs,
+                writer, raise_mask, max_gather_bytes, eff_jobs, &report->execution, error);
+        } else status = output_view ?
             b2nd_exec_execute_readers_into_ex(schedule, bound_views, readers,
                 ntasks > 1 ? ninputs : 0, ntasks, ninputs, output_view, raise_mask,
                 max_gather_bytes, eff_jobs, &report->execution, error) :
@@ -802,7 +816,7 @@ me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
                                       const b2nd_exec_jobs *jobs,
                                       b2nd_exec_storage_report *report, me_error *error) {
     return storage_read_into_impl(schedule, arrays, views, ninputs, output, NULL, raise_mask,
-                                   max_decode_bytes, max_gather_bytes, jobs, report, error);
+                                   max_decode_bytes, max_gather_bytes, jobs, report, error, NULL);
 }
 
 me_status b2nd_exec_sink_typed_reader_into(const b2nd_exec_schedule *schedule,
@@ -814,7 +828,19 @@ me_status b2nd_exec_sink_typed_reader_into(const b2nd_exec_schedule *schedule,
                                            b2nd_exec_storage_report *report, me_error *error) {
     if (!output) return storage_error(error, ME_ERR_INVALID_ARG, "Missing output view");
     return storage_read_into_impl(schedule, arrays, views, ninputs, (me_mut_buffer){0}, output,
-                                   raise_mask, max_decode_bytes, max_gather_bytes, jobs, report, error);
+                                   raise_mask, max_decode_bytes, max_gather_bytes, jobs, report, error, NULL);
+}
+
+me_status b2nd_exec_sink_typed_writer(const b2nd_exec_schedule *schedule,
+                                      const b2nd_array_t *const *arrays,
+                                      const b2nd_exec_view *views, size_t ninputs,
+                                      const b2nd_exec_writer *writer,
+                                      unsigned raise_mask, size_t max_decode_bytes,
+                                      size_t max_gather_bytes, const b2nd_exec_jobs *jobs,
+                                      b2nd_exec_storage_report *report, me_error *error) {
+    if (!writer) return storage_error(error, ME_ERR_INVALID_ARG, "Missing output writer");
+    return storage_read_into_impl(schedule, arrays, views, ninputs, (me_mut_buffer){0}, NULL,
+        raise_mask, max_decode_bytes, max_gather_bytes, jobs, report, error, writer);
 }
 
 typedef struct {
