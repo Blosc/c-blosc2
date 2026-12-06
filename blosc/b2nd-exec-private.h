@@ -133,6 +133,7 @@ me_status b2nd_exec_execute_readers_into_ex(const b2nd_exec_schedule *schedule,
 me_status b2nd_exec_validate_output_view(const b2nd_exec_schedule *schedule,
                                           const b2nd_exec_output_view *output, me_error *error);
 
+void b2nd_exec_set_complex_contraction(b2nd_exec_schedule *schedule, unsigned contraction);
 const me_kernel *b2nd_exec_schedule_kernel(const b2nd_exec_schedule *schedule,
                                            b2nd_exec_plan_info *plan_out,
                                            b2nd_exec_schedule_info *sched_out,

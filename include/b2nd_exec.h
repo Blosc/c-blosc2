@@ -187,7 +187,7 @@ typedef enum {
 #define B2ND_EXEC_REDUCTION_SINK_API 1
 #define B2ND_EXEC_STRIDED_STORAGE_OUTPUT_API 1
 #define B2ND_EXEC_SCAN_API 1
-#define B2ND_EXEC_COMPLEX_REDUCTIONS_API 1
+#define B2ND_EXEC_COMPLEX_REDUCTIONS_API 2
 #define B2ND_EXEC_STREAMED_REDUCTIONS_API 2
 #define B2ND_EXEC_EXPRESSION_MASK_API 1
 
@@ -441,11 +441,12 @@ typedef struct {
   bool pairwise_sum;
   uint8_t reserved[3];
   const b2nd_partition_spec_t *partition_spec;
+  uint8_t complex_contraction; /* Complex product fused terms, real in bits 0/1, imaginary in 2/3. */
 } b2nd_schedule_options_t;
 
 #define B2ND_SCHEDULE_OPTIONS_INITIALIZER \
   {sizeof(b2nd_schedule_options_t), 4096, (size_t)64 * 1024 * 1024, \
-   (size_t)64 * 1024 * 1024, false, {0}, NULL}
+   (size_t)64 * 1024 * 1024, false, {0}, NULL, 0}
 #define B2ND_SCHEDULE_OPTIONS_V1_SIZE \
   (offsetof(b2nd_schedule_options_t, partition_spec) + \
    sizeof(((b2nd_schedule_options_t *)0)->partition_spec))

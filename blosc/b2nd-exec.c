@@ -46,6 +46,7 @@ struct b2nd_exec_schedule {
     bool reduced_axis[B2ND_EXEC_MAX_RANK];
     bool suffix_reduction;
     size_t max_mapped_bytes;
+    unsigned complex_contraction;
     size_t mask_offset;
     b2nd_exec_partition_layout partition;
 };
@@ -2381,8 +2382,8 @@ static void exec_scan_writer(exec_job *job) {
             const void *values = NULL;
             exec_eval_tile(job, group, pos, count, NULL, &values);
             if (job->status != ME_SUCCESS) return;
-            if (!me_scan_span_wide(plan->info.dtype, plan->root_op == B2ND_EXEC_CUMULATIVE_PROD, values, count,
-                              pos == 0 && !plan->info.has_initial, state, target, (int64_t)width)) {
+            if (!me_scan_span_ordered(plan->info.dtype, plan->root_op == B2ND_EXEC_CUMULATIVE_PROD, values, count,
+                              pos == 0 && !plan->info.has_initial, state, target, (int64_t)width, job->schedule->complex_contraction)) {
                 job->status = exec_error(&job->error, ME_ERR_INVALID_ARG, "Invalid scan span");
                 return;
             }
@@ -2472,9 +2473,9 @@ static void exec_run(exec_job *job) {
                         exec_scan_offset(schedule, job->out_view, g, position, &axis);
                     void *target = job->writer ? job->mapped :
                         (unsigned char *)job->out_view->base + offset;
-                    if (!me_scan_span_wide(plan->info.dtype, plan->root_op == B2ND_EXEC_CUMULATIVE_PROD,
+                    if (!me_scan_span_ordered(plan->info.dtype, plan->root_op == B2ND_EXEC_CUMULATIVE_PROD,
                                       values, count, pos == 0 && !plan->info.has_initial, scan_state, target,
-                                      job->writer ? (int64_t)width : job->out_view->strides[axis])) {
+                                      job->writer ? (int64_t)width : job->out_view->strides[axis], schedule->complex_contraction)) {
                         job->status = exec_error(&job->error, ME_ERR_INVALID_ARG, "Invalid scan span");
                         break;
                     }
@@ -3260,6 +3261,10 @@ void b2nd_exec_schedule_layout(const b2nd_exec_schedule *schedule, size_t slot,
     if (reduced_axis_out) {
         memcpy(reduced_axis_out, schedule->reduced_axis, sizeof(schedule->reduced_axis));
     }
+}
+
+void b2nd_exec_set_complex_contraction(b2nd_exec_schedule *schedule, unsigned contraction) {
+    schedule->complex_contraction = contraction;
 }
 
 const me_kernel *b2nd_exec_schedule_kernel(const b2nd_exec_schedule *schedule,

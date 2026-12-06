@@ -1583,6 +1583,10 @@ b2nd_exec_status_t b2nd_schedule_create(const b2nd_plan_t *plan,
                            "Invalid schedule options struct_size");
     }
   }
+  if (sopts.complex_contraction > 10 || (sopts.complex_contraction & 3) == 3) {
+    return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
+                         "Invalid complex product contraction");
+  }
   b2nd_exec_input_meta meta[B2ND_EXEC_MAX_INPUTS] = {{0}};
   for (size_t i = 0; i < ninputs; i++) {
     b2nd_exec_input_meta_t m = B2ND_EXEC_INPUT_META_INITIALIZER;
@@ -1701,6 +1705,7 @@ b2nd_exec_status_t b2nd_schedule_create(const b2nd_plan_t *plan,
       free(sched);
       return api_from_me_error(error, mst, &me_err, UINT32_MAX, SIZE_MAX);
     }
+    b2nd_exec_set_complex_contraction(sched->single, sopts.complex_contraction);
   }
   api_plan_retain(plan);
   sched->owner = plan;
