@@ -430,6 +430,50 @@ static me_status storage_borrow(void *context, size_t group, size_t pos, size_t 
     return ME_SUCCESS;
 }
 
+static me_status storage_read_strided_axis(storage_input *state, const size_t *coords, size_t axis,
+                                           size_t count, unsigned char *dst, me_error *error) {
+    const b2nd_array_t *a = state->array;
+    size_t extent = (size_t)a->shape[axis];
+    if (coords[axis] > extent || count > extent - coords[axis]) {
+        return storage_error(error, ME_ERR_INVALID_ARG, "Invalid strided storage span");
+    }
+    size_t chunk = 0, block = 0, item = 0;
+    size_t chunk_stride = 1, block_stride = 1, item_stride = 1;
+    for (size_t d = 0; d < (size_t)a->ndim; d++) {
+        size_t cdim = (size_t)a->chunkshape[d], bdim = (size_t)a->blockshape[d];
+        chunk *= state->chunk_grid[d];
+        block *= state->block_grid[d];
+        item *= bdim;
+        if (d == axis) continue;
+        size_t coord = a->shape[d] == 1 ? 0 : coords[d], local = coord % cdim;
+        chunk += coord / cdim;
+        block += local / bdim;
+        item += local % bdim;
+        if (d > axis) {
+            chunk_stride *= state->chunk_grid[d];
+            block_stride *= state->block_grid[d];
+            item_stride *= bdim;
+        }
+    }
+    size_t cdim = (size_t)a->chunkshape[axis], bdim = (size_t)a->blockshape[axis];
+    size_t width = state->itemsize;
+    for (size_t lane = 0; lane < count;) {
+        size_t coord = coords[axis] + lane, local = coord % cdim, inside = local % bdim;
+        size_t run = count - lane;
+        if (run > cdim - local) run = cdim - local;
+        if (run > bdim - inside) run = bdim - inside;
+        bool miss = false;
+        me_status st = storage_decode_chunk(state, chunk + coord / cdim * chunk_stride, error, &miss);
+        if (st != ME_SUCCESS) return st;
+        size_t slot = (block + local / bdim * block_stride) * state->block_items + item + inside * item_stride;
+        b2nd_exec_copy_strided(dst + lane * width, width, state->decoded + slot * width,
+                              item_stride * width, run, width);
+        state->cache_hits += run - (miss ? 1 : 0);
+        lane += run;
+    }
+    return ME_SUCCESS;
+}
+
 static me_status storage_read(void *context, size_t group, size_t pos, size_t count,
                               me_mut_buffer output, me_error *error) {
     storage_input *state = context;
@@ -524,6 +568,14 @@ static me_status storage_read(void *context, size_t group, size_t pos, size_t co
     }
     size_t shift = state->dom_ndim - (size_t)a->ndim;
     size_t a_last = (size_t)a->ndim - 1;
+    if (state->is_reduction && state->reduced_axis[fast_axis] &&
+        fast_axis >= shift && fast_axis - shift < a_last && a->shape[fast_axis - shift] > 1) {
+        size_t nreduced = 0;
+        for (size_t d = 0; d < state->dom_ndim; d++) nreduced += state->reduced_axis[d];
+        if (nreduced == 1) {
+            return storage_read_strided_axis(state, coords + shift, fast_axis - shift, count, output.data, error);
+        }
+    }
     size_t lane = 0;
     while (lane < count) {
         size_t chunk = 0, block = 0, item = 0;

@@ -127,6 +127,8 @@ typedef struct {
  */
 blosc2_frame_s* frame_new(const char* urlpath);
 
+bool frame_storage_may_alias(const blosc2_frame_s* a, const blosc2_frame_s* b);
+
 /**
  * @brief Create a frame from a super-chunk.
  *

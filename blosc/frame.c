@@ -286,6 +286,38 @@ static void cache_install(void** slot, uint64_t* dev, uint64_t* ino, void* fp) {
 #endif  /* !_WIN32 */
 
 
+#if defined(_WIN32)
+static int path_identity(const char* path, uint64_t* dev, uint64_t* ino) {
+  HANDLE h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  if (h == INVALID_HANDLE_VALUE) return -1;
+  BY_HANDLE_FILE_INFORMATION info;
+  BOOL ok = GetFileInformationByHandle(h, &info);
+  CloseHandle(h);
+  if (!ok) return -1;
+  *dev = info.dwVolumeSerialNumber;
+  *ino = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+  return 0;
+}
+#else
+static int path_identity(const char* path, uint64_t* dev, uint64_t* ino) {
+  return file_identity(-1, path, dev, ino);
+}
+#endif
+
+bool frame_storage_may_alias(const blosc2_frame_s* a, const blosc2_frame_s* b) {
+  if (!a || !b || !a->urlpath || !b->urlpath) return false;
+  if (strcmp(a->urlpath, b->urlpath) == 0) return true;
+  uint64_t adev, aino, bdev, bino;
+  // A streaming write needs positive proof that the two backing stores are distinct.
+  const blosc2_io* aio = a->schunk->storage->io;
+  const blosc2_io* bio = b->schunk->storage->io;
+  if ((aio && aio->id != BLOSC2_IO_FILESYSTEM && aio->id != BLOSC2_IO_FILESYSTEM_MMAP) ||
+      (bio && bio->id != BLOSC2_IO_FILESYSTEM && bio->id != BLOSC2_IO_FILESYSTEM_MMAP)) return true;
+  return path_identity(a->urlpath, &adev, &aino) != 0 ||
+         path_identity(b->urlpath, &bdev, &bino) != 0 || (adev == bdev && aino == bino);
+}
+
 /* Whether the readers of a frame opened through @p io may be cached.  Third-party
    backends keep the documented one-handle-per-reader contract (and the mmap one
    already makes open() a cheap pointer return). */

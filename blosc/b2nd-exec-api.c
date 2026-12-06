@@ -1724,12 +1724,45 @@ static bool api_admit_sink_array_metadata(const b2nd_array_t *arr, const b2nd_pl
   return true;
 }
 
-static size_t api_stream_output_bytes(const b2nd_array_t *array, size_t width) {
-  if (array->ndim != 1 || array->shape[0] <= 0 || array->chunkshape[0] <= 0 ||
-      array->extchunknitems < array->chunkshape[0] ||
+static bool api_array_may_alias(const b2nd_array_t *input, const b2nd_array_t *output) {
+  return input->sc == output->sc ||
+         frame_storage_may_alias((const blosc2_frame_s *)input->sc->frame,
+                                 (const blosc2_frame_s *)output->sc->frame);
+}
+
+static int api_stream_scan_axis(const b2nd_array_t *array, const b2nd_plan_info_t *plan) {
+  if (array->ndim == 1 || (plan->reducer != B2ND_REDUCTION_CUMULATIVE_SUM &&
+                          plan->reducer != B2ND_REDUCTION_CUMULATIVE_PROD)) return -1;
+  int axis = plan->axes[0];
+  return axis < 0 ? axis + array->ndim : axis;
+}
+
+static size_t api_stream_output_bytes(const b2nd_array_t *array, const b2nd_plan_info_t *plan,
+                                      size_t *prefix_items) {
+  size_t width = plan->itemsize;
+  int axis = api_stream_scan_axis(array, plan);
+  if (array->extchunknitems <= 0 ||
       (uint64_t)array->extchunknitems > (SIZE_MAX - BLOSC2_MAX_OVERHEAD) / 2 / width ||
       (uint64_t)array->extchunknitems > BLOSC2_MAX_BUFFERSIZE / width) return 0;
-  return 2 * (size_t)array->extchunknitems * width + BLOSC2_MAX_OVERHEAD;
+  size_t physical = 1, chunks = 1, block_items = 1, prefixes = axis >= 0 ? 1 : 0;
+  for (int d = 0; d < array->ndim; d++) {
+    if (array->shape[d] <= 0 || (uint64_t)array->shape[d] > SIZE_MAX ||
+        array->chunkshape[d] <= 0 || array->blockshape[d] <= 0) return 0;
+    size_t s = (size_t)array->shape[d], c = (size_t)array->chunkshape[d], b = (size_t)array->blockshape[d];
+    size_t grid = 1 + (s - 1) / c, blocks = 1 + (c - 1) / b;
+    if (blocks > SIZE_MAX / b || blocks * b > (size_t)array->extchunknitems / physical ||
+        grid > SIZE_MAX / chunks || b > (size_t)array->extchunknitems / block_items) return 0;
+    physical *= blocks * b;
+    chunks *= grid;
+    block_items *= b;
+    if (axis >= 0 && d != axis) prefixes *= c < s ? c : s;
+  }
+  if ((uint64_t)array->sc->nchunks != chunks || (uint64_t)array->extchunknitems != physical ||
+      (uint64_t)array->blocknitems != block_items || (size_t)array->sc->chunksize != physical * width) return 0;
+  size_t chunk_workspace = 2 * physical * width + BLOSC2_MAX_OVERHEAD;
+  if (prefixes > (SIZE_MAX - chunk_workspace) / sizeof(uint64_t)) return 0;
+  if (prefix_items) *prefix_items = prefixes;
+  return chunk_workspace + prefixes * sizeof(uint64_t);
 }
 
 static bool api_memory_overlap(const void *a, size_t na, const void *b, size_t nb) {
@@ -2017,13 +2050,12 @@ b2nd_exec_status_t b2nd_schedule_admit(const b2nd_schedule_t *schedule,
       b2nd_run_options_t defaults = B2ND_RUN_OPTIONS_INITIALIZER;
       bool streaming = pinfo.reduction && sinfo.output_items > defaults.max_output_bytes / pinfo.itemsize;
       if (streaming) {
-        size_t workspace = api_stream_output_bytes(out_op.as.array, pinfo.itemsize);
+        size_t workspace = api_stream_output_bytes(out_op.as.array, &pinfo, NULL);
         if (!workspace || workspace > defaults.max_output_bytes) return B2ND_EXEC_SUCCESS;
       }
       for (size_t i = 0; i < ninputs; i++) {
         if (ops[i].kind == B2ND_OPERAND_ARRAY &&
-            (ops[i].as.array == out_op.as.array ||
-             ops[i].as.array->sc == out_op.as.array->sc)) {
+            api_array_may_alias(ops[i].as.array, out_op.as.array)) {
           return B2ND_EXEC_SUCCESS;
         }
         if (streaming && ops[i].kind == B2ND_OPERAND_VIEW &&
@@ -2111,6 +2143,11 @@ typedef struct {
   blosc2_context *compressor;
   size_t width, chunk_items, chunk_bytes, nitems, next, used;
   b2nd_exec_report_t *report;
+  size_t chunk, chunk_index, origin[B2ND_EXEC_MAX_RANK], extent[B2ND_EXEC_MAX_RANK];
+  size_t block, item, block_stride, item_stride;
+  size_t scan_pos, scan_group;
+  int scan_axis;
+  uint64_t *prefixes;
 } api_output_stream;
 
 static me_status api_stream_error(me_error *error, me_status status, const char *message) {
@@ -2122,6 +2159,92 @@ static me_status api_stream_error(me_error *error, me_status status, const char 
   return status;
 }
 
+static me_status api_stream_flush(api_output_stream *stream, me_error *error) {
+  int bytes = blosc2_compress_ctx(stream->compressor, stream->buffer, (int32_t)stream->chunk_bytes,
+      stream->compressed, (int32_t)(stream->chunk_bytes + BLOSC2_MAX_OVERHEAD));
+  if (bytes <= 0 || blosc2_schunk_update_chunk(stream->array->sc, (int64_t)stream->chunk_index,
+                                               stream->compressed, true) < 0) {
+    return api_stream_error(error, ME_ERR_EVAL, "Failed writing compressed output chunk");
+  }
+  stream->array->chunk_cache.nchunk = -1;
+  memset(stream->buffer, 0, stream->chunk_bytes);
+  stream->chunk++;
+  stream->used = 0;
+  stream->scan_group = 0;
+  return ME_SUCCESS;
+}
+
+static void api_stream_begin_chunk(api_output_stream *stream) {
+  const b2nd_array_t *a = stream->array;
+  size_t chunk = stream->chunk, axis_coord = 0;
+  if (stream->scan_axis >= 0) {
+    // Visit all chunks along the scan axis before reusing their prefix states.
+    int axis = stream->scan_axis;
+    size_t grid = 1 + ((size_t)a->shape[axis] - 1) / (size_t)a->chunkshape[axis];
+    axis_coord = chunk % grid;
+    chunk /= grid;
+  }
+  size_t stride = 1;
+  stream->chunk_items = 1;
+  stream->chunk_index = 0;
+  for (int d = a->ndim; d-- > 0;) {
+    size_t shape = (size_t)a->shape[d], c = (size_t)a->chunkshape[d];
+    size_t grid = 1 + (shape - 1) / c;
+    size_t coord = axis_coord;
+    if (d != stream->scan_axis) {
+      coord = chunk % grid;
+      chunk /= grid;
+    }
+    stream->chunk_index += coord * stride;
+    stride *= grid;
+    stream->origin[d] = coord * c;
+    size_t rest = shape - stream->origin[d];
+    stream->extent[d] = rest < c ? rest : c;
+    stream->chunk_items *= stream->extent[d];
+  }
+}
+
+static size_t api_stream_locate_group(api_output_stream *stream, size_t local) {
+  const b2nd_array_t *a = stream->array;
+  size_t group = 0, block = 0, item = 0;
+  size_t group_stride = 1, block_stride = 1, item_stride = 1;
+  for (int d = a->ndim; d-- > 0;) {
+    size_t b = (size_t)a->blockshape[d], c = (size_t)a->chunkshape[d];
+    if (d == stream->scan_axis) {
+      stream->block_stride = block_stride;
+      stream->item_stride = item_stride;
+    } else {
+      size_t coord = local % stream->extent[d];
+      local /= stream->extent[d];
+      group += (stream->origin[d] + coord) * group_stride;
+      block += (coord / b) * block_stride;
+      item += (coord % b) * item_stride;
+      group_stride *= (size_t)a->shape[d];
+    }
+    block_stride *= 1 + (c - 1) / b;
+    item_stride *= b;
+  }
+  stream->block = block;
+  stream->item = item;
+  return group;
+}
+
+static size_t api_stream_group(void *context) {
+  api_output_stream *stream = context;
+  if (!stream->used) api_stream_begin_chunk(stream);
+  return api_stream_locate_group(stream, stream->used);
+}
+
+static size_t api_stream_scan_span(void *context, size_t *group, size_t *pos, uint64_t **state) {
+  api_output_stream *stream = context;
+  if (stream->next == stream->nitems) return 0;
+  if (!stream->used) api_stream_begin_chunk(stream);
+  *group = api_stream_locate_group(stream, stream->scan_group);
+  *pos = stream->origin[stream->scan_axis] + stream->scan_pos;
+  *state = &stream->prefixes[stream->scan_group];
+  return stream->extent[stream->scan_axis] - stream->scan_pos;
+}
+
 static me_status api_stream_write(void *context, size_t offset, size_t count,
                                    me_buffer values, me_error *error) {
   api_output_stream *stream = context;
@@ -2129,26 +2252,61 @@ static me_status api_stream_write(void *context, size_t offset, size_t count,
       count > values.capacity / stream->width || (count && !values.data)) {
     return api_stream_error(error, ME_ERR_INVALID_ARG, "Invalid ordered output span");
   }
-  const unsigned char *source = values.data;
-  size_t remaining = count;
-  while (remaining) {
-    size_t take = stream->chunk_items - stream->used;
-    if (take > remaining) take = remaining;
-    memcpy(stream->buffer + stream->used * stream->width, source, take * stream->width);
-    stream->used += take;
-    stream->next += take;
-    source += take * stream->width;
-    remaining -= take;
-    if (stream->used == stream->chunk_items || stream->next == stream->nitems) {
-      int64_t chunk = (int64_t)((stream->next - stream->used) / stream->chunk_items);
-      int bytes = blosc2_compress_ctx(stream->compressor, stream->buffer, (int32_t)stream->chunk_bytes,
-          stream->compressed, (int32_t)(stream->chunk_bytes + BLOSC2_MAX_OVERHEAD));
-      if (bytes <= 0 || blosc2_schunk_update_chunk(stream->array->sc, chunk, stream->compressed, true) < 0) {
-        return api_stream_error(error, ME_ERR_EVAL, "Failed writing compressed output chunk");
+  if (stream->scan_axis >= 0) {
+    size_t end = stream->extent[stream->scan_axis];
+    if (count > end - stream->scan_pos) {
+      return api_stream_error(error, ME_ERR_INVALID_ARG, "Invalid scan span");
+    }
+    const unsigned char *source = values.data;
+    size_t b = (size_t)stream->array->blockshape[stream->scan_axis];
+    size_t block_items = (size_t)stream->array->blocknitems;
+    for (size_t i = 0; i < count;) {
+      size_t pos = stream->scan_pos + i;
+      size_t block = stream->block + pos / b * stream->block_stride;
+      size_t item = stream->item + pos % b * stream->item_stride;
+      size_t run = b - pos % b;
+      if (run > count - i) run = count - i;
+      b2nd_exec_copy_strided(stream->buffer + (block * block_items + item) * stream->width,
+          stream->item_stride * stream->width, source + i * stream->width, stream->width, run, stream->width);
+      i += run;
+    }
+    stream->scan_pos += count;
+    if (stream->scan_pos == end) {
+      stream->scan_pos = 0;
+      stream->scan_group++;
+    }
+    stream->used += count;
+    stream->next += count;
+    if (stream->used == stream->chunk_items) {
+      me_status status = api_stream_flush(stream, error);
+      if (status != ME_SUCCESS) return status;
+    }
+  } else if (stream->array->ndim > 1) {
+    if (count != 1) return api_stream_error(error, ME_ERR_INVALID_ARG, "Expected one output group");
+    if (stream->nitems == 1) api_stream_group(stream);
+    size_t slot = stream->block * (size_t)stream->array->blocknitems + stream->item;
+    memcpy(stream->buffer + slot * stream->width, values.data, stream->width);
+    stream->next++;
+    if (++stream->used == stream->chunk_items) {
+      me_status status = api_stream_flush(stream, error);
+      if (status != ME_SUCCESS) return status;
+    }
+  } else {
+    const unsigned char *source = values.data;
+    size_t remaining = count;
+    while (remaining) {
+      size_t take = stream->chunk_items - stream->used;
+      if (take > remaining) take = remaining;
+      memcpy(stream->buffer + stream->used * stream->width, source, take * stream->width);
+      stream->used += take;
+      stream->next += take;
+      source += take * stream->width;
+      remaining -= take;
+      if (stream->used == stream->chunk_items || stream->next == stream->nitems) {
+        stream->chunk_index = stream->chunk;
+        me_status status = api_stream_flush(stream, error);
+        if (status != ME_SUCCESS) return status;
       }
-      stream->array->chunk_cache.nchunk = -1;
-      memset(stream->buffer, 0, stream->chunk_bytes);
-      stream->used = 0;
     }
   }
   stream->report->write_calls++;
@@ -2167,12 +2325,13 @@ static me_status api_stream_reduction(const b2nd_schedule_t *schedule,
                                        const b2nd_run_options_t *options,
                                        const b2nd_exec_jobs *jobs,
                                        b2nd_exec_report_t *report, me_error *error) {
-  size_t workspace = api_stream_output_bytes(output, pinfo->itemsize);
+  size_t prefix_items = 0;
+  size_t workspace = api_stream_output_bytes(output, pinfo, &prefix_items);
   if (!workspace || workspace > options->max_output_bytes) {
     return api_stream_error(error, ME_ERR_INVALID_ARG, "Compressed output chunk budget exceeded");
   }
   for (size_t i = 0; i < ninputs; i++) {
-    if ((arrays[i] && arrays[i]->sc == output->sc) ||
+    if ((arrays[i] && api_array_may_alias(arrays[i], output)) ||
         api_sink_view_overlap(output, views[i].base, views[i].capacity)) {
       return api_stream_error(error, ME_ERR_UNSUPPORTED, "Aliased compressed streaming output");
     }
@@ -2181,6 +2340,7 @@ static me_status api_stream_reduction(const b2nd_schedule_t *schedule,
   size_t chunk_bytes = (size_t)output->extchunknitems * pinfo->itemsize;
   unsigned char *buffer = calloc(1, chunk_bytes);
   unsigned char *compressed = malloc(chunk_bytes + BLOSC2_MAX_OVERHEAD);
+  uint64_t *prefixes = prefix_items ? malloc(prefix_items * sizeof(*prefixes)) : NULL;
   blosc2_cparams cp;
   blosc2_context *compressor = NULL;
   if (blosc2_ctx_get_cparams(output->sc->cctx, &cp) == 0) {
@@ -2188,15 +2348,20 @@ static me_status api_stream_reduction(const b2nd_schedule_t *schedule,
     cp.schunk = NULL;
     compressor = blosc2_create_cctx(cp);
   }
-  if (!buffer || !compressed || !compressor) {
+  if (!buffer || !compressed || !compressor || (prefix_items && !prefixes)) {
     free(buffer);
     free(compressed);
+    free(prefixes);
     if (compressor) blosc2_free_ctx(compressor);
     return api_stream_error(error, ME_ERR_OOM, "Cannot allocate compressed output workspace");
   }
-  api_output_stream stream = {output, buffer, compressed, compressor, pinfo->itemsize,
-      chunk_items, chunk_bytes, sinfo->output_items, 0, 0, report};
-  b2nd_exec_writer writer = {&stream, api_stream_write};
+  api_output_stream stream = {.array = output, .buffer = buffer, .compressed = compressed,
+      .compressor = compressor, .width = pinfo->itemsize, .chunk_items = chunk_items,
+      .chunk_bytes = chunk_bytes, .nitems = sinfo->output_items, .report = report,
+      .scan_axis = api_stream_scan_axis(output, pinfo), .prefixes = prefixes};
+  b2nd_exec_writer writer = {&stream, api_stream_write,
+      output->ndim > 1 && !prefix_items ? api_stream_group : NULL,
+      prefix_items ? api_stream_scan_span : NULL};
   me_status status;
   if (has_array) {
     b2nd_exec_storage_report native = {0};
@@ -2217,6 +2382,7 @@ static me_status api_stream_reduction(const b2nd_schedule_t *schedule,
   blosc2_free_ctx(compressor);
   free(compressed);
   free(buffer);
+  free(prefixes);
   return status;
 }
 

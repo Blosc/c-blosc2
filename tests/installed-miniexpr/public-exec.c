@@ -743,11 +743,153 @@ static void check_streamed_reduction_outputs(void) {
       assert(report.tasks == 0 && report.decodes == 0 && report.write_items == 0);
       int16_t actual[257];
       assert(b2nd_to_cbuffer(array, actual, sizeof(actual)) == 0 && !memcmp(actual, values, sizeof(actual)));
+      char path[] = "public-exec-stream-alias.b2nd";
+      blosc2_remove_urlpath(path);
+      assert(b2nd_save(array, path) == 0);
+      b2nd_array_t *reader = NULL, *writer = NULL;
+      assert(b2nd_open(path, &reader) == 0);
+      assert(b2nd_open("./public-exec-stream-alias.b2nd", &writer) == 0);
+      input.as.array = reader;
+      output.as.array = writer;
+      bool admitted = true;
+      assert(b2nd_schedule_admit(schedule, &input, 1, &output, &admitted, &error) == B2ND_EXEC_SUCCESS);
+      assert(!admitted);
+      assert(b2nd_execute(schedule, &input, 1, &output, &run, &report, &error) == B2ND_EXEC_ERR_UNSUPPORTED);
+      assert(report.tasks == 0 && report.decodes == 0 && report.write_items == 0);
+      assert(b2nd_to_cbuffer(writer, actual, sizeof(actual)) == 0 && !memcmp(actual, values, sizeof(actual)));
+      b2nd_free(reader);
+      b2nd_free(writer);
+      blosc2_remove_urlpath(path);
       b2nd_schedule_free(schedule);
       b2nd_plan_free(plan);
     }
     b2nd_free(array);
   }
+}
+
+static void check_streamed_multidimensional_reduction(void) {
+  enum {ROWS = 11, LANES = 3, COLS = 13};
+  int32_t values[ROWS * LANES * COLS];
+  for (int i = 0; i < ROWS * LANES * COLS; i++) values[i] = i - 257;
+  b2nd_exec_input_spec_t spec = {"x", B2ND_DTYPE_INT32, sizeof(int32_t)};
+  b2nd_reduce_options_t reduce = B2ND_REDUCE_OPTIONS_INITIALIZER;
+  reduce.reduction = B2ND_REDUCTION_SUM;
+  reduce.has_axes = true;
+  reduce.naxes = 1;
+  reduce.axes[0] = 1;
+  reduce.keepdims = true;
+  b2nd_expr_options_t expr = B2ND_EXPR_OPTIONS_INITIALIZER;
+  expr.reduce = &reduce;
+  b2nd_exec_error_t error = B2ND_EXEC_ERROR_INITIALIZER;
+  b2nd_plan_t *plan = NULL;
+  assert(b2nd_plan_from_expr("x + x", &spec, 1, NULL, &expr, &plan, &error) == B2ND_EXEC_SUCCESS);
+  b2nd_exec_input_meta_t meta = B2ND_EXEC_INPUT_META_INITIALIZER;
+  meta.dtype = B2ND_DTYPE_INT32;
+  meta.itemsize = sizeof(int32_t);
+  meta.ndim = 3;
+  meta.shape[0] = ROWS;
+  meta.shape[1] = LANES;
+  meta.shape[2] = COLS;
+  b2nd_schedule_t *schedule = NULL;
+  assert(b2nd_schedule_create(plan, &meta, 1, NULL, &schedule, &error) == B2ND_EXEC_SUCCESS);
+
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  cp.typesize = sizeof(int64_t);
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+  storage.cparams = &cp;
+  int64_t shape[] = {ROWS, 1, COLS};
+  int32_t chunks[] = {4, 1, 5}, blocks[] = {3, 1, 2};
+  b2nd_context_t *ctx = b2nd_create_ctx(&storage, 3, shape, chunks, blocks, "=i8", 0, NULL, 0);
+  b2nd_array_t *target = NULL;
+  assert(ctx && b2nd_zeros(ctx, &target) == 0);
+  b2nd_free_ctx(ctx);
+  b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+  input.kind = B2ND_OPERAND_VIEW;
+  input.as.view.base = values;
+  input.as.view.capacity = sizeof(values);
+  input.as.view.strides[0] = LANES * COLS * sizeof(int32_t);
+  input.as.view.strides[1] = COLS * sizeof(int32_t);
+  input.as.view.strides[2] = sizeof(int32_t);
+  b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+  output.as.array = target;
+  b2nd_run_options_t run = B2ND_RUN_OPTIONS_INITIALIZER;
+  run.max_output_bytes = 2 * (size_t)target->extchunknitems * sizeof(int64_t) + BLOSC2_MAX_OVERHEAD;
+  int64_t actual[ROWS * COLS];
+  assert(run.max_output_bytes < sizeof(actual));
+  b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
+  assert(b2nd_execute(schedule, &input, 1, &output, &run, &report, &error) == B2ND_EXEC_SUCCESS);
+  assert(report.output_buffer_bytes == run.max_output_bytes && report.write_items == ROWS * COLS);
+  assert(b2nd_to_cbuffer(target, actual, sizeof(actual)) == 0);
+  for (int r = 0; r < ROWS; r++) {
+    for (int c = 0; c < COLS; c++) {
+      int64_t expected = 0;
+      for (int i = 0; i < LANES; i++) expected += 2 * values[(r * LANES + i) * COLS + c];
+      assert(actual[r * COLS + c] == expected);
+    }
+  }
+  b2nd_free(target);
+  b2nd_schedule_free(schedule);
+  b2nd_plan_free(plan);
+
+  reduce.reduction = B2ND_REDUCTION_CUMULATIVE_SUM;
+  reduce.include_initial = true;
+  reduce.keepdims = false;
+  cp.typesize = sizeof(int32_t);
+  int32_t source_chunks[] = {6, 2, 7}, source_blocks[] = {2, 1, 3};
+  ctx = b2nd_create_ctx(&storage, 3, meta.shape, source_chunks, source_blocks, "=i4", 0, NULL, 0);
+  b2nd_array_t *stored = NULL;
+  assert(ctx && b2nd_from_cbuffer(ctx, &stored, values, sizeof(values)) == 0);
+  b2nd_free_ctx(ctx);
+  cp.typesize = sizeof(int64_t);
+  for (int axis = 0; axis < 3; axis++) {
+    reduce.axes[0] = axis - 3;
+    assert(b2nd_plan_from_expr("x + x", &spec, 1, NULL, &expr, &plan, &error) == B2ND_EXEC_SUCCESS);
+    b2nd_schedule_options_t opts = B2ND_SCHEDULE_OPTIONS_INITIALIZER;
+    opts.tile_items = 2;
+    assert(b2nd_schedule_create(plan, &meta, 1, &opts, &schedule, &error) == B2ND_EXEC_SUCCESS);
+    int64_t scan_shape[] = {ROWS, LANES, COLS};
+    scan_shape[axis]++;
+    size_t items = (size_t)(scan_shape[0] * scan_shape[1] * scan_shape[2]);
+    ctx = b2nd_create_ctx(&storage, 3, scan_shape, chunks, blocks, "=i8", 0, NULL, 0);
+    assert(ctx && b2nd_zeros(ctx, &target) == 0);
+    b2nd_free_ctx(ctx);
+    output.as.array = target;
+    size_t prefixes = (size_t)chunks[(axis + 1) % 3] * (size_t)chunks[(axis + 2) % 3];
+    run.max_output_bytes = 2 * (size_t)target->extchunknitems * sizeof(int64_t) +
+        BLOSC2_MAX_OVERHEAD + prefixes * sizeof(uint64_t);
+    int64_t scanned[(ROWS + 1) * (LANES + 1) * (COLS + 1)];
+    assert(run.max_output_bytes < items * sizeof(int64_t));
+    b2nd_operand_t scan_input = input;
+    if (axis == 0) {
+      scan_input.kind = B2ND_OPERAND_ARRAY;
+      scan_input.as.array = stored;
+    }
+    run.max_output_bytes--;
+    assert(b2nd_execute(schedule, &scan_input, 1, &output, &run, &report, &error) == B2ND_EXEC_ERR_INVALID_ARG);
+    assert(report.tasks == 0 && report.write_items == 0);
+    run.max_output_bytes++;
+    assert(b2nd_execute(schedule, &scan_input, 1, &output, &run, &report, &error) == B2ND_EXEC_SUCCESS);
+    assert(report.output_buffer_bytes == run.max_output_bytes && report.write_items == items);
+    assert(b2nd_to_cbuffer(target, scanned, (int64_t)(items * sizeof(int64_t))) == 0);
+    for (int r = 0; r < scan_shape[0]; r++) {
+      for (int l = 0; l < scan_shape[1]; l++) {
+        for (int c = 0; c < scan_shape[2]; c++) {
+          int coord[] = {r, l, c};
+          int count = coord[axis];
+          int64_t expected = 0;
+          for (int p = 0; p < count; p++) {
+            coord[axis] = p;
+            expected += 2 * values[(coord[0] * LANES + coord[1]) * COLS + coord[2]];
+          }
+          assert(scanned[(r * scan_shape[1] + l) * scan_shape[2] + c] == expected);
+        }
+      }
+    }
+    b2nd_free(target);
+    b2nd_schedule_free(schedule);
+    b2nd_plan_free(plan);
+  }
+  b2nd_free(stored);
 }
 
 static void check_streamed_decode_failure(void) {
@@ -1141,6 +1283,7 @@ int main(void) {
   check_empty_and_single_scan_group();
   check_flattened_scans();
   check_streamed_reduction_outputs();
+  check_streamed_multidimensional_reduction();
   check_streamed_decode_failure();
   check_inplace_scans();
   check_scan_first_value_bits();

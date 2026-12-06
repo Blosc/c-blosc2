@@ -2,6 +2,26 @@
 #ifndef B2ND_EXEC_PRIVATE_H
 #define B2ND_EXEC_PRIVATE_H
 #include "b2nd-exec.h"
+#include <string.h>
+
+static inline void b2nd_exec_copy_strided(unsigned char *dst, size_t dst_stride,
+                                          const unsigned char *src, size_t src_stride,
+                                          size_t count, size_t width) {
+    if (dst_stride == width && src_stride == width) {
+        memcpy(dst, src, count * width);
+        return;
+    }
+#define COPY_LANES(bytes) \
+    for (size_t i = 0; i < count; i++) memcpy(dst + i * dst_stride, src + i * src_stride, bytes)
+    switch (width) {
+        case 1: COPY_LANES(1); break;
+        case 2: COPY_LANES(2); break;
+        case 4: COPY_LANES(4); break;
+        case 8: COPY_LANES(8); break;
+        default: COPY_LANES(width); break;
+    }
+#undef COPY_LANES
+}
 
 const me_kernel *b2nd_exec_plan_borrow_map_kernel(const b2nd_exec_plan *plan);
 bool b2nd_exec_schedule_groups_partitionable(const b2nd_exec_schedule *schedule);
@@ -28,11 +48,13 @@ typedef struct {
     size_t partition_items;
 } b2nd_exec_reader;
 
-/* Ordered native output spans; the caller owns bounded compression buffering. */
+/* Ordered native output spans; the caller can visit independent groups in storage order. */
 typedef struct b2nd_exec_writer {
     void *context;
     me_status (*write)(void *context, size_t offset, size_t count,
                        me_buffer values, me_error *error);
+    size_t (*group_at)(void *context);
+    size_t (*scan_span)(void *context, size_t *group, size_t *position, uint64_t **state);
 } b2nd_exec_writer;
 me_status b2nd_exec_execute_writer(const b2nd_exec_schedule *schedule,
                                    const b2nd_exec_view *views,

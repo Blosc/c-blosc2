@@ -16,6 +16,9 @@
 #ifndef ME_SERIAL_REDUCE_API
 #error "The typed executor requires miniexpr serial reduction primitives"
 #endif
+#ifndef ME_SCAN_SPAN_API
+#error "The typed executor requires miniexpr prefix scan spans"
+#endif
 #ifndef ME_TRUTH_REDUCE_API
 #error "The typed executor requires miniexpr truth reduction primitives"
 #endif

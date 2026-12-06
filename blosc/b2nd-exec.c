@@ -2160,46 +2160,6 @@ static int exec_pairwise_masked(exec_job *job, me_pairwise_sum_state *state,
     return ME_PAIRWISE_SUM_SUCCESS;
 }
 
-static void exec_scan_tile(me_dtype dtype, bool product, const void *values, size_t count,
-                            bool initialize, uint64_t *state, unsigned char *output, int64_t stride) {
-    if (initialize && count) {
-        size_t width = numeric_width(dtype);
-        /* Prefixes seed from the first value, preserving signed zero and NaN bits. */
-        memcpy(output, values, width);
-        load_scalar_u64(dtype, values, state);
-        if (count == 1) return;
-        values = (const unsigned char *)values + width;
-        output += stride;
-        count--;
-    }
-#define SCAN_LOOP(T, UPDATE) do { \
-    T acc; \
-    me_reduce_store_scalar(dtype, *state, &acc); \
-    for (size_t lane = 0; lane < count; lane++) { \
-        T value; \
-        memcpy(&value, (const unsigned char *)values + lane * sizeof(T), sizeof(T)); \
-        acc = (UPDATE); \
-        memcpy(output, &acc, sizeof(T)); \
-        if (lane + 1 < count) output += stride; \
-    } \
-    load_scalar_u64(dtype, &acc, state); \
-} while (0)
-#define SCAN_INTEGER(T) SCAN_LOOP(T, (T)(product ? (uint64_t)acc * (uint64_t)value : \
-                                                     (uint64_t)acc + (uint64_t)value))
-    switch (dtype) {
-        case ME_BOOL: SCAN_LOOP(uint8_t, product ? (acc && value) : (acc || value)); break;
-        case ME_INT8: case ME_UINT8: SCAN_INTEGER(uint8_t); break;
-        case ME_INT16: case ME_UINT16: SCAN_INTEGER(uint16_t); break;
-        case ME_INT32: case ME_UINT32: SCAN_INTEGER(uint32_t); break;
-        case ME_INT64: case ME_UINT64: SCAN_INTEGER(uint64_t); break;
-        case ME_FLOAT32: SCAN_LOOP(float, product ? acc * value : acc + value); break;
-        case ME_FLOAT64: SCAN_LOOP(double, product ? acc * value : acc + value); break;
-        default: break; /* Real scalar widths are validated at preparation. */
-    }
-#undef SCAN_INTEGER
-#undef SCAN_LOOP
-}
-
 static size_t exec_scan_offset(const b2nd_exec_schedule *schedule,
                                const b2nd_exec_output_view *output, size_t group,
                                size_t position, size_t *axis_out) {
@@ -2222,6 +2182,41 @@ static size_t exec_scan_offset(const b2nd_exec_schedule *schedule,
         linear = linear * (size_t)schedule->info.output_shape[a] + coords[a];
     }
     return output_offset(output, schedule->info.output_ndim, schedule->info.output_shape, linear);
+}
+
+static void exec_scan_writer(exec_job *job) {
+    const b2nd_exec_writer *writer = job->writer;
+    const b2nd_exec_plan *plan = job->schedule->plan;
+    size_t width = plan->info.itemsize;
+    size_t offset = 0, group, pos;
+    uint64_t *state;
+    size_t count;
+    while ((count = writer->scan_span(writer->context, &group, &pos, &state)) != 0) {
+        uint64_t initial = job->initial_val;
+        void *target = job->mapped;
+        if (pos == 0) *state = initial;
+        if (pos == 0 && plan->info.include_initial) {
+            count = 1;
+            target = &initial;
+            me_reduce_store_scalar(plan->info.dtype, job->initial_val, target);
+        } else {
+            pos -= plan->info.include_initial ? 1 : 0;
+            if (count > job->schedule->info.tile_items) count = job->schedule->info.tile_items;
+            const void *values = NULL;
+            exec_eval_tile(job, group, pos, count, NULL, &values);
+            if (job->status != ME_SUCCESS) return;
+            if (!me_scan_span(plan->info.dtype, plan->root_op == B2ND_EXEC_CUMULATIVE_PROD, values, count,
+                              pos == 0 && !plan->info.has_initial, state, target, (int64_t)width)) {
+                job->status = exec_error(&job->error, ME_ERR_INVALID_ARG, "Invalid scan span");
+                return;
+            }
+            job->tiles++;
+        }
+        job->status = writer->write(writer->context, offset, count,
+            (me_buffer){target, count * width}, &job->error);
+        if (job->status != ME_SUCCESS) return;
+        offset += count;
+    }
 }
 
 static void exec_run(exec_job *job) {
@@ -2251,10 +2246,14 @@ static void exec_run(exec_job *job) {
             return;
         }
     }
-    if (plan->info.reduction && (groups > 1 || is_scan_op(plan->root_op))) {
+    if (job->writer && job->writer->scan_span) {
+        exec_scan_writer(job);
+    } else if (plan->info.reduction && (groups > 1 || is_scan_op(plan->root_op))) {
         size_t tiles_g = (red_count && tile_items) ?
             (red_count + tile_items - 1) / tile_items : 0;
-        for (size_t g = job->start; g < job->end && job->status == ME_SUCCESS; g++) {
+        for (size_t ordinal = job->start; ordinal < job->end && job->status == ME_SUCCESS; ordinal++) {
+            size_t g = job->writer && job->writer->group_at ?
+                job->writer->group_at(job->writer->context) : ordinal;
             uint64_t acc = job->initial_val;
             bool acc_init = job->has_initial ||
                 (plan->info.reducer != ME_REDUCTION_MIN && plan->info.reducer != ME_REDUCTION_MAX);
@@ -2292,9 +2291,12 @@ static void exec_run(exec_job *job) {
                         exec_scan_offset(schedule, job->out_view, g, position, &axis);
                     void *target = job->writer ? job->mapped :
                         (unsigned char *)job->out_view->base + offset;
-                    exec_scan_tile(plan->info.dtype, plan->root_op == B2ND_EXEC_CUMULATIVE_PROD,
-                        values, count, pos == 0 && !plan->info.has_initial, &acc,
-                        target, job->writer ? (int64_t)width : job->out_view->strides[axis]);
+                    if (!me_scan_span(plan->info.dtype, plan->root_op == B2ND_EXEC_CUMULATIVE_PROD,
+                                      values, count, pos == 0 && !plan->info.has_initial, &acc, target,
+                                      job->writer ? (int64_t)width : job->out_view->strides[axis])) {
+                        job->status = exec_error(&job->error, ME_ERR_INVALID_ARG, "Invalid scan span");
+                        break;
+                    }
                     if (job->writer) {
                         job->status = job->writer->write(job->writer->context, position, count,
                             (me_buffer){target, count * width}, &job->error);
@@ -2359,7 +2361,7 @@ static void exec_run(exec_job *job) {
                     }
                 }
                 if (job->writer && job->status == ME_SUCCESS) {
-                    job->status = job->writer->write(job->writer->context, g, 1,
+                    job->status = job->writer->write(job->writer->context, ordinal, 1,
                         (me_buffer){&stored, width}, &job->error);
                 }
             }
@@ -2557,8 +2559,10 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
                                     const bool *planned_inputs, bool planned_output,
                                     const b2nd_exec_writer *writer) {
     const b2nd_exec_plan *plan = schedule->plan;
-    if (writer && (!writer->write || !plan->info.reduction || schedule->info.output_ndim != 1)) {
-        return exec_error(error, ME_ERR_UNSUPPORTED, "Ordered writers require one-dimensional reduction output");
+    if (writer && (!writer->write || !plan->info.reduction ||
+                   (schedule->info.output_ndim != 1 &&
+                    (is_scan_op(plan->root_op) ? !writer->scan_span : !writer->group_at)))) {
+        return exec_error(error, ME_ERR_UNSUPPORTED, "Unsupported ordered writer reduction");
     }
     if (schedule->partition.is_partition_schedule) {
         return exec_error(error, ME_ERR_INVALID_ARG,
