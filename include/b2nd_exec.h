@@ -177,8 +177,9 @@ typedef enum {
   B2ND_CARDINALITY_BLOCK_SCALAR = 2
 } b2nd_cardinality_t;
 
-/* Appended mean graph/reduction kinds preserve existing enum values. */
-#define B2ND_EXEC_MEAN_API 1
+/* V2 admits an integer accumulator for real integer maps: sum modulo its
+ * width, then return the quotient as float64. */
+#define B2ND_EXEC_MEAN_API 2
 #define B2ND_EXEC_MASKED_STATISTICS_API 1
 #define B2ND_EXEC_AUTOMATIC_SCHEDULE_API 1
 #define B2ND_EXEC_REDUCTION_SINK_API 1

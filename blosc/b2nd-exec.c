@@ -91,7 +91,7 @@ static bool integer_dtype(me_dtype dtype) {
 
 static bool integer_sum(const b2nd_exec_plan *plan) {
     return plan->info.reducer == ME_REDUCTION_SUM &&
-        integer_dtype(plan->info.map_dtype) && integer_dtype(plan->info.dtype);
+        integer_dtype(plan->info.map_dtype) && (integer_dtype(plan->info.dtype) || plan->root_op == B2ND_EXEC_MEAN);
 }
 
 static bool gather_reserve(size_t *total, size_t *offset, size_t bytes, size_t alignment) {
@@ -142,7 +142,9 @@ static void result_info(b2nd_exec_plan_info *out, b2nd_exec_op root_op,
                         me_dtype requested_dtype, const me_kernel_info *map) {
     out->map_dtype = map->output_dtype;
     out->map_itemsize = map->output_itemsize;
-    if (is_argextrema_op(root_op)) {
+    if (root_op == B2ND_EXEC_MEAN && integer_dtype(requested_dtype)) {
+        out->dtype = ME_FLOAT64;
+    } else if (is_argextrema_op(root_op)) {
         out->dtype = ME_INT64;
     } else if (is_moments_op(root_op)) {
         out->dtype = requested_dtype != ME_AUTO ? requested_dtype :
@@ -777,7 +779,8 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
         }
         if (status == ME_SUCCESS && (plan->root_op == B2ND_EXEC_MEAN || is_moments_op(plan->root_op)) &&
             plan->requested_dtype != ME_AUTO && plan->requested_dtype != ME_FLOAT32 &&
-            plan->requested_dtype != ME_FLOAT64) {
+            plan->requested_dtype != ME_FLOAT64 &&
+            !(plan->root_op == B2ND_EXEC_MEAN && integer_dtype(plan->requested_dtype))) {
             status = exec_error(error, ME_ERR_SIGNATURE, "Statistical reduction requires a floating output dtype");
         }
         if (status == ME_SUCCESS && plan->info.reduction && !is_moments_op(plan->root_op) &&
@@ -920,7 +923,7 @@ me_status b2nd_exec_prepare_kernel_ex(me_kernel **kernel, bool take_ownership,
             return exec_error(error, ME_ERR_UNSUPPORTED, "Mean initial is not admitted");
         }
         if (accumulator == ME_AUTO) accumulator = info.output_dtype == ME_FLOAT32 ? ME_FLOAT32 : ME_FLOAT64;
-        if (accumulator != ME_FLOAT32 && accumulator != ME_FLOAT64) {
+        if (accumulator != ME_FLOAT32 && accumulator != ME_FLOAT64 && !integer_dtype(accumulator)) {
             return exec_error(error, ME_ERR_SIGNATURE, "Mean requires a floating output dtype");
         }
     }
@@ -995,8 +998,8 @@ me_status b2nd_exec_prepare_kernel_ex(me_kernel **kernel, bool take_ownership,
             }
         }
         if (status == ME_SUCCESS) {
-            plan->info.dtype = acc;
-            plan->info.itemsize = numeric_width(acc);
+            plan->info.dtype = root_op == B2ND_EXEC_MEAN && integer_dtype(acc) ? ME_FLOAT64 : acc;
+            plan->info.itemsize = numeric_width(plan->info.dtype);
         }
     }
     plan->info.partitionable &= reducer != ME_REDUCTION_SUM || integer_sum(plan);
@@ -1080,7 +1083,7 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
         !numeric_width(plan->info.map_dtype)) {
         return exec_error(error, ME_ERR_UNSUPPORTED, "Resident execution requires a context-free elementwise domain");
     }
-    if (plan->root_op == B2ND_EXEC_MEAN) pairwise_sum = true;
+    if (plan->root_op == B2ND_EXEC_MEAN) pairwise_sum = !integer_dtype(plan->info.map_dtype);
     if (pairwise_sum &&
         ((plan->root_op != B2ND_EXEC_SUM && plan->root_op != B2ND_EXEC_MEAN) ||
          (plan->info.map_dtype != ME_FLOAT32 && plan->info.map_dtype != ME_FLOAT64) ||
@@ -1951,7 +1954,28 @@ static uint64_t exec_pairwise_finish(me_dtype dtype, me_pairwise_sum_state *pw,
     return out;
 }
 
-static uint64_t exec_mean_finish(me_dtype dtype, uint64_t sum, size_t count) {
+static uint64_t exec_mean_finish(me_dtype dtype, uint64_t sum, size_t count, unsigned *flags) {
+    if (!count) {
+        *flags |= ME_FP_INVALID;
+        sum = 0;
+        if (dtype == ME_FLOAT32) {
+            float empty = NAN;
+            memcpy(&sum, &empty, sizeof(empty));
+        } else {
+            double empty = NAN;
+            memcpy(&sum, &empty, sizeof(empty));
+        }
+        return sum;
+    }
+    if (integer_dtype(dtype)) {
+        uint64_t bytes = 0, wrapped = 0;
+        me_reduce_store_scalar(dtype, sum, &bytes);
+        load_scalar_u64(dtype, &bytes, &wrapped);
+        double value = dtype >= ME_UINT8 && dtype <= ME_UINT64 ? (double)wrapped : (double)(int64_t)wrapped;
+        value /= (double)count;
+        memcpy(&sum, &value, sizeof(value));
+        return sum;
+    }
     if (dtype == ME_FLOAT32) {
         float value;
         memcpy(&value, &sum, sizeof(value));
@@ -2106,9 +2130,10 @@ static void exec_eval_tile(exec_job *job, size_t group, size_t pos, size_t count
 
 /* Traverse this job's tile or group range. Each job owns its mapped tile,
  * gather scratch and FP scope, so jobs may run on different host threads. */
-static void exec_reduce_masked(exec_job *job, const void *values, size_t count,
+static size_t exec_reduce_masked(exec_job *job, const void *values, size_t count,
                                uint64_t *acc, bool *initialized) {
     size_t width = job->schedule->plan->info.map_itemsize;
+    size_t selected = 0;
     for (size_t pos = 0; pos < count;) {
         while (pos < count && job->mask && !job->mask[pos]) pos++;
         size_t start = pos;
@@ -2117,8 +2142,10 @@ static void exec_reduce_masked(exec_job *job, const void *values, size_t count,
             exec_reduce_values(job->schedule->plan, (const unsigned char *)values + start * width,
                                 pos - start, acc, *initialized, &job->error, &job->status);
             *initialized = true;
+            selected += pos - start;
         }
     }
+    return selected;
 }
 
 static bool exec_moments_masked(exec_job *job, const void *values, size_t count, double state[4]) {
@@ -2228,7 +2255,7 @@ static void exec_run(exec_job *job) {
     size_t red_count = schedule->info.reduction_lanes;
     bool pairwise = schedule->info.pairwise_sum;
     bool floating = plan->info.reduction &&
-        (is_moments_op(plan->root_op) ||
+        (is_moments_op(plan->root_op) || plan->root_op == B2ND_EXEC_MEAN ||
          plan->info.map_dtype == ME_FLOAT32 || plan->info.map_dtype == ME_FLOAT64);
     bool scoped = floating || job->raise_mask != 0;
     job->fp_scoped = scoped;
@@ -2320,7 +2347,7 @@ static void exec_run(exec_job *job) {
                         break;
                     }
                 } else {
-                    exec_reduce_masked(job, values, count, &acc, &acc_init);
+                    selected += exec_reduce_masked(job, values, count, &acc, &acc_init);
                 }
                 if (job->status == ME_SUCCESS) {
                     job->tiles++;
@@ -2353,7 +2380,7 @@ static void exec_run(exec_job *job) {
                                                    job->initial_val, red_count > 0);
                     }
                     if (plan->root_op == B2ND_EXEC_MEAN) {
-                        acc = exec_mean_finish(plan->info.dtype, acc, selected);
+                        acc = exec_mean_finish(plan->info.map_dtype, acc, selected, &job->fp.flags);
                     }
                     if (!me_reduce_store_scalar(plan->info.dtype, acc, out_ptr)) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL,
@@ -2402,7 +2429,7 @@ static void exec_run(exec_job *job) {
                         break;
                     }
                 } else {
-                    exec_reduce_masked(job, values, count, &job->partial, &job->has_init_state);
+                    job->selected_partial += exec_reduce_masked(job, values, count, &job->partial, &job->has_init_state);
                 }
             }
             if (job->status == ME_SUCCESS) {
@@ -2974,7 +3001,8 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                                                 "Moments combination failed");
                             break;
                         }
-                    } else if (!exec_combine_partial(plan->info.reducer, plan->info.dtype,
+                    } else if (!exec_combine_partial(plan->info.reducer,
+                                                     plan->root_op == B2ND_EXEC_MEAN ? plan->info.map_dtype : plan->info.dtype,
                                                      &result, parts[i].partial, initialized)) {
                         status = exec_error(error, ME_ERR_EVAL,
                                             "Execution reduction combination failed");
@@ -3023,10 +3051,12 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                 }
             } else {
                 if (plan->root_op == B2ND_EXEC_MEAN) {
-                    result = exec_mean_finish(plan->info.dtype, result, plan->info.has_where ?
-                        parts[0].selected_partial : schedule->info.reduction_lanes);
+                    result = exec_mean_finish(plan->info.map_dtype, result, plan->info.has_where ?
+                        parts[0].selected_partial : schedule->info.reduction_lanes, &report->fp.flags);
                 }
-                if (!me_reduce_store_scalar(plan->info.dtype, result, out_ptr)) {
+                if (report->fp.flags & raise_mask) {
+                    status = exec_error(error, ME_ERR_EVAL, "Execution raised floating-point status");
+                } else if (!me_reduce_store_scalar(plan->info.dtype, result, out_ptr)) {
                     status = exec_error(error, ME_ERR_EVAL, "Execution scalar store failed");
                 }
             }

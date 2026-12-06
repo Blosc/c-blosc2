@@ -1222,14 +1222,19 @@ int main(void) {
   meta.dtype = B2ND_DTYPE_INT64;
   in_op.as.view.base = large;
   in_op.as.view.capacity = sizeof(large);
-  for (int graph_route = 0; graph_route < 2; graph_route++) {
-    if (graph_route) {
+  for (int route = 0; route < 4; route++) {
+    bool integer_mean = route >= 2;
+    if (route % 2) {
       b2nd_exec_node_t nodes[] = {B2ND_EXEC_NODE_INITIALIZER, B2ND_EXEC_NODE_INITIALIZER};
       nodes[0].op = B2ND_OP_INPUT;
       nodes[0].dtype = B2ND_DTYPE_INT64;
       nodes[0].itemsize = 8;
       nodes[1].id = 1;
       nodes[1].op = B2ND_OP_MEAN;
+      if (integer_mean) {
+        nodes[1].dtype = B2ND_DTYPE_INT8;
+        nodes[1].itemsize = 1;
+      }
       nodes[1].nargs = 1;
       b2nd_exec_graph_t graph = B2ND_EXEC_GRAPH_INITIALIZER;
       graph.nodes = nodes;
@@ -1240,6 +1245,7 @@ int main(void) {
     } else {
       b2nd_reduce_options_t reduce = B2ND_REDUCE_OPTIONS_INITIALIZER;
       reduce.reduction = B2ND_REDUCTION_MEAN;
+      if (integer_mean) reduce.accumulator = B2ND_DTYPE_INT8;
       b2nd_expr_options_t expr = B2ND_EXPR_OPTIONS_INITIALIZER;
       expr.reduce = &reduce;
       assert(b2nd_plan_from_expr("v", &spec, 1, NULL, &expr, &plan, &err) == B2ND_EXEC_SUCCESS);
@@ -1252,7 +1258,7 @@ int main(void) {
     out_op.as.view.base = &mean;
     out_op.as.view.capacity = sizeof(mean);
     assert(b2nd_execute(sched, &in_op, 1, &out_op, NULL, NULL, &err) == B2ND_EXEC_SUCCESS);
-    assert(mean == (double)INT64_MAX);
+    assert(mean == (integer_mean ? -1.0 : (double)INT64_MAX));
     b2nd_schedule_free(sched);
     b2nd_plan_free(plan);
   }
