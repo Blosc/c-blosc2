@@ -89,6 +89,12 @@ static bool integer_dtype(me_dtype dtype) {
     }
 }
 
+static bool defer_integer_cast(b2nd_exec_op op, me_dtype source, me_dtype accumulator) {
+    /* Casting each integer before modular addition is equivalent to narrowing the sum once. */
+    return integer_dtype(accumulator) &&
+        ((op == B2ND_EXEC_MEAN && integer_dtype(source)) || (op == B2ND_EXEC_SUM && source == ME_BOOL));
+}
+
 static bool integer_sum(const b2nd_exec_plan *plan) {
     return plan->info.reducer == ME_REDUCTION_SUM &&
         integer_dtype(plan->info.map_dtype) && (integer_dtype(plan->info.dtype) || plan->root_op == B2ND_EXEC_MEAN);
@@ -789,7 +795,8 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
                                                        plan->requested_dtype);
             if (acc == ME_AUTO || !numeric_width(acc)) {
                 status = exec_error(error, ME_ERR_SIGNATURE, "Incompatible reduction dtype");
-            } else if (acc != info.output_dtype) {
+            } else if (acc != info.output_dtype &&
+                       !defer_integer_cast(plan->root_op, info.output_dtype, acc)) {
                 me_kernel *cast_kernel = NULL;
                 signature.output_dtype = acc;
                 signature.casting = ME_CAST_UNSAFE;
@@ -982,7 +989,8 @@ me_status b2nd_exec_prepare_kernel_ex(me_kernel **kernel, bool take_ownership,
         me_dtype acc = exec_accumulator_dtype(plan->info.map_dtype, reducer, accumulator);
         if (acc == ME_AUTO || !numeric_width(acc)) {
             status = exec_error(error, ME_ERR_SIGNATURE, "Incompatible reduction dtype");
-        } else if (acc != plan->info.map_dtype) {
+        } else if (acc != plan->info.map_dtype &&
+                   !defer_integer_cast(root_op, plan->info.map_dtype, acc)) {
             me_input_spec input = {"x", plan->info.map_dtype, plan->info.map_itemsize};
             me_signature sig = ME_SIGNATURE_INITIALIZER;
             sig.inputs = &input;
@@ -1777,6 +1785,12 @@ static bool exec_gather_tile(exec_job *job, size_t slot, size_t group,
                              size_t pos, size_t count) {
     if (job->readers && job->readers[slot].read) {
         size_t width = job->schedule->inputs[slot].itemsize;
+        if (job->mask && job->readers[slot].read_masked) {
+            job->status = job->readers[slot].read_masked(job->readers[slot].context,
+                group, pos, count, job->mask, (me_mut_buffer){job->gather_slots[slot], count * width},
+                &job->error);
+            return job->status == ME_SUCCESS;
+        }
         if (job->mask) {
             /* Preserve participation: readers never observe discarded lanes.
              * Gaps are initialized only for a well-defined core input buffer. */
@@ -1825,6 +1839,12 @@ static void view_gather_tile(const b2nd_exec_schedule *schedule, size_t input_id
     size_t width = meta->itemsize;
     size_t out_ndim = schedule->info.ndim;
     const int64_t *out_shape = schedule->info.shape;
+    if (schedule->suffix_reduction && schedule->matches_shape[input_idx] &&
+        view_native(view) && view_contiguous(view, meta)) {
+        const size_t linear = group * schedule->info.reduction_lanes + pos;
+        memcpy(dst, (const unsigned char *)view->base + view->offset + linear * width, count * width);
+        return;
+    }
     if (schedule->suffix_reduction && schedule->matches_shape[input_idx] && out_ndim == 1) {
         size_t linear = group * schedule->info.reduction_lanes + pos;
         size_t offset = view->offset;
@@ -2132,8 +2152,16 @@ static void exec_eval_tile(exec_job *job, size_t group, size_t pos, size_t count
  * gather scratch and FP scope, so jobs may run on different host threads. */
 static size_t exec_reduce_masked(exec_job *job, const void *values, size_t count,
                                uint64_t *acc, bool *initialized) {
-    size_t width = job->schedule->plan->info.map_itemsize;
+    const b2nd_exec_plan *plan = job->schedule->plan;
+    size_t width = plan->info.map_itemsize;
     size_t selected = 0;
+    if (job->mask && plan->root_op == B2ND_EXEC_MEAN && integer_dtype(plan->info.map_dtype)) {
+        if (!me_sum_masked_integer_span(plan->info.map_dtype, values, job->mask, count, acc, &selected)) {
+            job->status = exec_error(&job->error, ME_ERR_EVAL, "Masked integer sum failed");
+        }
+        *initialized |= selected != 0;
+        return selected;
+    }
     for (size_t pos = 0; pos < count;) {
         while (pos < count && job->mask && !job->mask[pos]) pos++;
         size_t start = pos;
@@ -2380,7 +2408,7 @@ static void exec_run(exec_job *job) {
                                                    job->initial_val, red_count > 0);
                     }
                     if (plan->root_op == B2ND_EXEC_MEAN) {
-                        acc = exec_mean_finish(plan->info.map_dtype, acc, selected, &job->fp.flags);
+                        acc = exec_mean_finish(plan->requested_dtype, acc, selected, &job->fp.flags);
                     }
                     if (!me_reduce_store_scalar(plan->info.dtype, acc, out_ptr)) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL,
@@ -3002,7 +3030,7 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                             break;
                         }
                     } else if (!exec_combine_partial(plan->info.reducer,
-                                                     plan->root_op == B2ND_EXEC_MEAN ? plan->info.map_dtype : plan->info.dtype,
+                                                     plan->root_op == B2ND_EXEC_MEAN ? plan->requested_dtype : plan->info.dtype,
                                                      &result, parts[i].partial, initialized)) {
                         status = exec_error(error, ME_ERR_EVAL,
                                             "Execution reduction combination failed");
@@ -3051,7 +3079,7 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                 }
             } else {
                 if (plan->root_op == B2ND_EXEC_MEAN) {
-                    result = exec_mean_finish(plan->info.map_dtype, result, plan->info.has_where ?
+                    result = exec_mean_finish(plan->requested_dtype, result, plan->info.has_where ?
                         parts[0].selected_partial : schedule->info.reduction_lanes, &report->fp.flags);
                 }
                 if (report->fp.flags & raise_mask) {

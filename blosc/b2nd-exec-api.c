@@ -15,6 +15,12 @@
 #include <stdio.h>
 #include <string.h>
 
+int b2nd_argsort(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
+                 size_t nkeys, int64_t *positions, size_t capacity, size_t scratch_budget) {
+  (void)array; (void)offsets; (void)types; (void)nkeys; (void)positions; (void)capacity; (void)scratch_budget;
+  return BLOSC2_ERROR_FAILURE;
+}
+
 static b2nd_exec_status_t stub_unsupported(b2nd_exec_error_t *error, const char *message) {
   if (error && error->struct_size >= B2ND_EXEC_ERROR_V1_SIZE) {
     size_t sz = error->struct_size;
@@ -351,6 +357,60 @@ static size_t api_dtype_width(b2nd_exec_dtype_t dtype) {
     default:
       return 0;
   }
+}
+
+int b2nd_argsort(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
+                 size_t nkeys, int64_t *positions, size_t capacity, size_t scratch_budget) {
+  if (!array || !array->sc || !nkeys || !offsets || !types || array->ndim != 1 ||
+      array->nitems < 0 || (uint64_t)array->nitems > SIZE_MAX / sizeof(int64_t) ||
+      (array->nitems && !positions)) return BLOSC2_ERROR_INVALID_PARAM;
+  size_t count = (size_t)array->nitems, max_width = 0;
+  if (capacity < count * sizeof(*positions)) return BLOSC2_ERROR_INVALID_PARAM;
+  for (size_t k = 0; k < nkeys; k++) {
+    size_t width = api_dtype_width(types[k]);
+    if (types[k] < B2ND_DTYPE_BOOL || types[k] > B2ND_DTYPE_FLOAT64 || !width ||
+        offsets[k] > (size_t)array->sc->typesize || width > (size_t)array->sc->typesize - offsets[k])
+      return BLOSC2_ERROR_INVALID_PARAM;
+    if (width > max_width) max_width = width;
+  }
+  if (!count) return 0;
+  size_t cache_bytes = (size_t)array->sc->chunksize;
+  if (cache_bytes > scratch_budget || count > (scratch_budget - cache_bytes) / (16 + max_width))
+    return BLOSC2_ERROR_INVALID_PARAM;
+  int64_t *scratch = malloc(count * sizeof(*scratch));
+  uint64_t *keys = malloc(count * sizeof(*keys));
+  uint8_t *values = malloc(count * max_width);
+  int rc = BLOSC2_ERROR_MEMORY_ALLOC;
+  if (!scratch || !keys || !values) goto done;
+  for (size_t i = 0; i < count; i++) positions[i] = (int64_t)i;
+  for (size_t k = nkeys; k-- > 0;) {
+    size_t width = api_dtype_width(types[k]);
+    b2nd_field_reader_t *reader = NULL;
+    rc = b2nd_field_reader_open(array, offsets[k], width, cache_bytes, &reader);
+    if (rc < 0) goto done;
+    for (size_t start = 0; start < count;) {
+      size_t indices[1024], lanes = count - start;
+      if (lanes > 1024) lanes = 1024;
+      for (size_t i = 0; i < lanes; i++) indices[i] = start + i;
+      rc = b2nd_field_reader_read(reader, indices, lanes, values + start * width, lanes * width);
+      if (rc < 0) break;
+      start += lanes;
+    }
+    b2nd_field_reader_free(reader);
+    if (rc < 0) goto done;
+    me_dtype dtype;
+    if (!api_to_me_dtype(types[k], &dtype) ||
+        !me_argsort_refine(dtype, values, count, positions, scratch, keys)) {
+      rc = BLOSC2_ERROR_INVALID_PARAM;
+      goto done;
+    }
+  }
+  rc = 0;
+done:
+  free(values);
+  free(keys);
+  free(scratch);
+  return rc;
 }
 
 static b2nd_exec_status_t api_resolve_itemsize(b2nd_exec_dtype_t dtype, size_t supplied,

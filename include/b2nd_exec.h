@@ -179,7 +179,8 @@ typedef enum {
 
 /* V2 admits an integer accumulator for real integer maps: sum modulo its
  * width, then return the quotient as float64. */
-#define B2ND_EXEC_MEAN_API 2
+/* V3 reads masked integer spans and defers modular narrowing to finalization. */
+#define B2ND_EXEC_MEAN_API 3
 #define B2ND_EXEC_MASKED_STATISTICS_API 1
 #define B2ND_EXEC_AUTOMATIC_SCHEDULE_API 1
 #define B2ND_EXEC_REDUCTION_SINK_API 1
@@ -819,6 +820,14 @@ BLOSC_EXPORT b2nd_exec_status_t b2nd_schedule_admit(
     const b2nd_output_t *output,
     bool *admitted,
     b2nd_exec_error_t *error);
+
+#define B2ND_ARGSORT_API 1
+/** Stable positions for a 1-D array, with native-order numeric keys in decreasing
+ * priority. Offsets are measured in bytes within a record. Output capacity and
+ * the working memory budget (including the decoded chunk) are measured in bytes.
+ * Keep the input handle stable throughout; positions must not alias input storage. */
+BLOSC_EXPORT int b2nd_argsort(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
+                              size_t nkeys, int64_t *positions, size_t capacity, size_t scratch_budget);
 
 /**
  * @brief Destroy a b2nd_schedule_t and release its retained reference to the parent plan.

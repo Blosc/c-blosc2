@@ -246,6 +246,11 @@ BLOSC_EXPORT int b2nd_full(b2nd_context_t *ctx, b2nd_array_t **array, const void
 BLOSC_EXPORT int b2nd_linspace(b2nd_context_t *ctx, b2nd_array_t **array,
                              double start, double stop, bool endpoint);
 
+/** Fill the context shape in C order with start + flat_index * step. Inputs must
+ * be finite; step may be zero. Dtypes, storage and ownership follow b2nd_linspace. */
+#define B2ND_AFFINE_API 1
+BLOSC_EXPORT int b2nd_affine(b2nd_context_t *ctx, b2nd_array_t **array, double start, double step);
+
 /**
  * @brief Create start + i * step values in logical C order, excluding stop.
  *
@@ -392,6 +397,23 @@ BLOSC_EXPORT int b2nd_from_cbuffer(b2nd_context_t *ctx, b2nd_array_t **array, co
  * @return An error code.
  */
 BLOSC_EXPORT int b2nd_to_cbuffer(const b2nd_array_t *array, void *buffer, int64_t buffersize);
+
+#define B2ND_FIELD_READER_API 1
+typedef struct b2nd_field_reader_s b2nd_field_reader_t;
+
+/** Read a fixed-width field from native record bytes by flat logical index.
+ * The reader borrows an open array; hold it stable through reader_free.
+ * Each reader caches one decoded chunk, bounded by budget. The caller supplies
+ * the byte offset and width and interprets the returned field byte order. */
+BLOSC_EXPORT int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width,
+                                        size_t budget, b2nd_field_reader_t **out);
+BLOSC_EXPORT int b2nd_field_reader_read(b2nd_field_reader_t *reader, const size_t *indices,
+                                        size_t count, void *dst, size_t capacity);
+/** Restrict logical indexing to a basic slice. Each vector has array->ndim
+ * entries. Use length=1 for an indexed axis. Valid until replaced or freed. */
+BLOSC_EXPORT int b2nd_field_reader_select(b2nd_field_reader_t *reader, const int64_t *start,
+                                          const int64_t *step, const int64_t *length);
+BLOSC_EXPORT void b2nd_field_reader_free(b2nd_field_reader_t *reader);
 
 /**
  * @brief Gather items from a b2nd array of any dimensionality by flat logical coordinates.

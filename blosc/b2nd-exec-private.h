@@ -46,6 +46,8 @@ typedef struct {
     /* Optional partition alignment for a matching single-input linear scan.
      * A hint only: the scheduler preserves its admitted task count/budgets. */
     size_t partition_items;
+    me_status (*read_masked)(void *context, size_t group, size_t pos, size_t count,
+                             const uint8_t *mask, me_mut_buffer output, me_error *error);
 } b2nd_exec_reader;
 
 /* Ordered native output spans; the caller can visit independent groups in storage order. */

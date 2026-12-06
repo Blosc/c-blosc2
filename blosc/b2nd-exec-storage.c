@@ -474,8 +474,16 @@ static me_status storage_read_strided_axis(storage_input *state, const size_t *c
     return ME_SUCCESS;
 }
 
+static me_status storage_read_masked(void *context, size_t group, size_t pos, size_t count,
+                                     const uint8_t *mask, me_mut_buffer output, me_error *error);
+
 static me_status storage_read(void *context, size_t group, size_t pos, size_t count,
                               me_mut_buffer output, me_error *error) {
+    return storage_read_masked(context, group, pos, count, NULL, output, error);
+}
+
+static me_status storage_read_masked(void *context, size_t group, size_t pos, size_t count,
+                                     const uint8_t *mask, me_mut_buffer output, me_error *error) {
     storage_input *state = context;
     const b2nd_array_t *a = state->array;
     size_t width = state->itemsize;
@@ -531,6 +539,12 @@ static me_status storage_read(void *context, size_t group, size_t pos, size_t co
             if (rem_logical < run) run = rem_logical;
             if (rem_chunk < run) run = rem_chunk;
             if (rem_block < run) run = rem_block;
+            /* No decode for a fully discarded physical span. Callers mask arithmetic on mixed spans. */
+            if (mask && !memchr(mask + lane, 1, run)) {
+                memset((unsigned char *)output.data + lane * width, 0, run * width);
+                lane += run;
+                continue;
+            }
             bool miss = false;
             me_status st = state->block_mode ?
                 storage_decode_block_linear(state, chunk, block, error, &miss) :
@@ -828,6 +842,7 @@ static me_status storage_read_into_impl(const b2nd_exec_schedule *schedule,
             }
             readers[idx] = (b2nd_exec_reader){
                 .context = &states[idx], .read = storage_read, .borrow = storage_borrow,
+                .read_masked = states[idx].fast_linear && states[idx].array->ndim ? storage_read_masked : NULL,
                 .partition_items = states[idx].fast_linear && states[idx].array->ndim == 1 ?
                     (states[idx].block_mode ? states[idx].block_items :
                      (size_t)states[idx].array->chunkshape[0]) : 0};

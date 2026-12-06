@@ -19,7 +19,7 @@
 typedef struct {
   b2nd_array_t *array;
   double start, stop, step;
-  bool endpoint, interpolate, swap;
+  bool endpoint, interpolate, swap, affine;
   int itemsize;
   int64_t nchunk;
 #ifdef BLOSC2_HAVE_MINIEXPR
@@ -87,7 +87,7 @@ static int ramp_span(ramp_state *s, uint8_t *output, int64_t origin, int64_t cou
       store_value(s, output + j * s->itemsize, value);
     }
   }
-  if (origin == 0) store_value(s, output, s->start);
+  if (!s->affine && origin == 0) store_value(s, output, s->start);
   if (s->endpoint && a->nitems > 1 && origin + count == a->nitems) {
     store_value(s, output + (count - 1) * s->itemsize, s->stop);
   }
@@ -126,7 +126,7 @@ static int ramp_prefilter(blosc2_prefilter_params *p) {
       last_lane += (info.extent[d] - 1) * stride;
       stride *= a->blockshape[d];
     }
-    if (first) store_value(s, p->output, s->start);
+    if (!s->affine && first) store_value(s, p->output, s->start);
     if (last && s->endpoint && a->nitems > 1) {
       store_value(s, p->output + last_lane * s->itemsize, s->stop);
     }
@@ -213,14 +213,14 @@ static int ramp_compile(ramp_state *s) {
 #endif
 
 static int ramp_create(b2nd_context_t *ctx, b2nd_array_t **out, double start,
-                       double stop, double step, bool endpoint, bool linspace) {
+                       double stop, double step, bool endpoint, bool linspace, bool affine) {
   if (out == NULL) return BLOSC2_ERROR_NULL_POINTER;
   *out = NULL;
   if (ctx == NULL) return BLOSC2_ERROR_NULL_POINTER;
-  ramp_state s = {.start = start, .stop = stop, .step = step, .endpoint = endpoint};
+  ramp_state s = {.start = start, .stop = stop, .step = step, .endpoint = endpoint, .affine = affine};
   int rc = ramp_dtype(ctx, &s.itemsize, &s.swap);
   if (rc < 0) return rc;
-  if (!isfinite(start) || !isfinite(stop) || (!linspace && (!isfinite(step) || step == 0))) {
+  if (!isfinite(start) || !isfinite(stop) || (!linspace && (!isfinite(step) || (!affine && step == 0)))) {
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   int64_t n = 1;
@@ -245,13 +245,13 @@ static int ramp_create(b2nd_context_t *ctx, b2nd_array_t **out, double start,
       }
     }
   }
-  if (!linspace) {
+  if (!linspace && !affine) {
     double quotient = (stop - start) / step;
     if (!isfinite(quotient) || (long double)fmax(0, ceil(quotient)) != (long double)n) {
       return BLOSC2_ERROR_INVALID_PARAM;
     }
   }
-  else {
+  else if (linspace) {
     double delta = stop - start;
     s.step = n > 1 ? delta / (double)(n - (endpoint ? 1 : 0)) : 0;
     s.interpolate = n > 1 && (!isfinite(delta) || (s.step == 0 && delta != 0));
@@ -306,10 +306,14 @@ cleanup:
 
 int b2nd_linspace(b2nd_context_t *ctx, b2nd_array_t **array,
                   double start, double stop, bool endpoint) {
-  return ramp_create(ctx, array, start, stop, 0, endpoint, true);
+  return ramp_create(ctx, array, start, stop, 0, endpoint, true, false);
 }
 
 int b2nd_arange(b2nd_context_t *ctx, b2nd_array_t **array,
                 double start, double stop, double step) {
-  return ramp_create(ctx, array, start, stop, step, false, false);
+  return ramp_create(ctx, array, start, stop, step, false, false, false);
+}
+
+int b2nd_affine(b2nd_context_t *ctx, b2nd_array_t **array, double start, double step) {
+  return ramp_create(ctx, array, start, 0, step, false, false, true);
 }
