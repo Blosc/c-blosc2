@@ -552,6 +552,11 @@ static void cache_query_init(cache_query *q, int fd, const uint8_t *map, int64_t
     return;
   }
 #endif
+#if defined(__CYGWIN__)
+  // Cygwin has no mincore(): nothing counts as cached
+  (void) map;
+  (void) hi;
+#else
   if (map != NULL) {
     q->span = map + q->lo;
   }
@@ -564,6 +569,7 @@ static void cache_query_init(cache_query *q, int fd, const uint8_t *map, int64_t
     q->span_nbytes = hi - q->lo;
   }
   q->how = CACHE_MINCORE;
+#endif
 }
 
 
@@ -587,6 +593,11 @@ static bool is_cached(const cache_query *q, int64_t start, int64_t stop) {
     return syscall(SYS_cachestat, q->fd, &range, &cs, 0) == 0 && (int64_t) cs.nr_cache >= npages;
   }
 #endif
+#if defined(__CYGWIN__)
+  (void) first;
+  (void) npages;
+  return false;
+#else
   unsigned char vec[CHECK_NBYTES / 4096];
   if (q->how != CACHE_MINCORE || npages > (int64_t) sizeof(vec) ||
       mincore((void *) (q->span + first), (size_t) (stop - q->lo - first), (void *) vec) != 0) {
@@ -598,6 +609,7 @@ static bool is_cached(const cache_query *q, int64_t start, int64_t stop) {
     }
   }
   return true;
+#endif
 }
 
 
