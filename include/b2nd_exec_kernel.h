@@ -24,6 +24,13 @@
 extern "C" {
 #endif
 
+/** Materialize an input-free elementwise kernel on the destination grid. The
+ * caller owns the kernel and specifies a native-order dtype matching its output.
+ * Optional diagonal selects only intersecting chunks/blocks for an eye kernel. */
+#define B2ND_GENERATOR_API 1
+BLOSC_EXPORT int b2nd_generate(b2nd_context_t *ctx, b2nd_array_t **out,
+                              const me_kernel *kernel, const int64_t *diagonal);
+
 /**
  * @brief Wrap an already-prepared MiniExpr me_kernel into an immutable b2nd_plan_t.
  *

@@ -12,7 +12,7 @@
 #include <string.h>
 
 #ifdef BLOSC2_HAVE_MINIEXPR
-#include "miniexpr_kernel.h"
+#include "b2nd_exec_kernel.h"
 #include "miniexpr_grid.h"
 #endif
 
@@ -236,6 +236,10 @@ static int ramp_compile(ramp_state *s) {
   if (me_prepare_menudet("0.1", source, &signature, NULL, &s->kernel, NULL) != ME_SUCCESS) {
     return BLOSC2_ERROR_FAILURE;
   }
+  return 0;
+}
+
+static int ramp_grid(ramp_state *s) {
   if (s->array->ndim) {
     me_grid_spec grid = {
         .struct_size = sizeof(grid), .ndim = s->array->ndim, .shape = s->array->shape,
@@ -248,7 +252,7 @@ static int ramp_compile(ramp_state *s) {
 
 static int ramp_create(b2nd_context_t *ctx, b2nd_array_t **out, double start,
                        double stop, double step, bool endpoint, bool linspace, bool affine,
-                       const int64_t *integer, const int64_t *diagonal) {
+                       const int64_t *integer, const int64_t *diagonal, const void *generator) {
   if (out == NULL) return BLOSC2_ERROR_NULL_POINTER;
   *out = NULL;
   if (ctx == NULL) return BLOSC2_ERROR_NULL_POINTER;
@@ -259,7 +263,22 @@ static int ramp_create(b2nd_context_t *ctx, b2nd_array_t **out, double start,
     s.diagonal = true;
     s.k = *diagonal;
   }
-  int rc = ramp_dtype(ctx, &s);
+  int rc = 0;
+#ifdef BLOSC2_HAVE_MINIEXPR
+  if (generator) {
+    me_kernel_info info = ME_KERNEL_INFO_INITIALIZER;
+    size_t ninputs;
+    if (me_describe(generator, &info) != ME_SUCCESS ||
+        me_describe_input_count(generator, &ninputs) != ME_SUCCESS || ninputs ||
+        info.cardinality != ME_ELEMENTWISE || ctx->ndim == 0 ||
+        (info.context_ndim && info.context_ndim != ctx->ndim) ||
+        !info.output_itemsize || info.output_itemsize != (size_t)ctx->b2_storage->cparams->typesize ||
+        ctx->b2_storage->cparams->prefilter) return BLOSC2_ERROR_INVALID_PARAM;
+    s.kernel = (me_kernel *)generator;
+    s.itemsize = (int)info.output_itemsize;
+  } else
+#endif
+    rc = ramp_dtype(ctx, &s);
   if (rc < 0) return rc;
   if (!isfinite(start) || !isfinite(stop) || (!linspace && (!isfinite(step) || (!affine && step == 0)))) {
     return BLOSC2_ERROR_INVALID_PARAM;
@@ -305,7 +324,8 @@ static int ramp_create(b2nd_context_t *ctx, b2nd_array_t **out, double start,
   uint8_t *dummy = NULL, *chunk = NULL;
   if (n == 0 || (s.diagonal && (s.k <= -ctx->shape[0] || s.k >= ctx->shape[1]))) goto success;
 #ifdef BLOSC2_HAVE_MINIEXPR
-  rc = ramp_compile(&s);
+  if (!generator) rc = ramp_compile(&s);
+  if (rc >= 0 && s.kernel) rc = ramp_grid(&s);
   if (rc < 0) goto cleanup;
 #endif
   blosc2_cparams cp = *ctx->b2_storage->cparams;
@@ -348,7 +368,7 @@ success:
 cleanup:
   if (compressor != NULL) blosc2_free_ctx(compressor);
 #ifdef BLOSC2_HAVE_MINIEXPR
-  me_kernel_free(s.kernel);
+  if (!generator) me_kernel_free(s.kernel);
   me_grid_free(s.grid);
 #endif
   free(dummy);
@@ -359,26 +379,37 @@ cleanup:
 
 int b2nd_linspace(b2nd_context_t *ctx, b2nd_array_t **array,
                   double start, double stop, bool endpoint) {
-  return ramp_create(ctx, array, start, stop, 0, endpoint, true, false, NULL, NULL);
+  return ramp_create(ctx, array, start, stop, 0, endpoint, true, false, NULL, NULL, NULL);
 }
 
 int b2nd_arange(b2nd_context_t *ctx, b2nd_array_t **array,
                 double start, double stop, double step) {
-  return ramp_create(ctx, array, start, stop, step, false, false, false, NULL, NULL);
+  return ramp_create(ctx, array, start, stop, step, false, false, false, NULL, NULL, NULL);
 }
 
 int b2nd_affine(b2nd_context_t *ctx, b2nd_array_t **array, double start, double step) {
-  return ramp_create(ctx, array, start, 0, step, false, false, true, NULL, NULL);
+  return ramp_create(ctx, array, start, 0, step, false, false, true, NULL, NULL, NULL);
 }
 
 int b2nd_integer_affine(b2nd_context_t *ctx, b2nd_array_t **array, int64_t start, int64_t step) {
   int64_t captures[] = {start, step};
-  return ramp_create(ctx, array, 0, 0, 0, false, false, true, captures, NULL);
+  return ramp_create(ctx, array, 0, 0, 0, false, false, true, captures, NULL, NULL);
 }
 
 int b2nd_eye(b2nd_context_t *ctx, b2nd_array_t **array, int64_t k) {
-  return ramp_create(ctx, array, 0, 0, 0, false, false, true, NULL, &k);
+  return ramp_create(ctx, array, 0, 0, 0, false, false, true, NULL, &k, NULL);
 }
+
+#ifdef BLOSC2_HAVE_MINIEXPR
+int b2nd_generate(b2nd_context_t *ctx, b2nd_array_t **out,
+                  const me_kernel *kernel, const int64_t *diagonal) {
+  if (!kernel) {
+    if (out) *out = NULL;
+    return BLOSC2_ERROR_NULL_POINTER;
+  }
+  return ramp_create(ctx, out, 0, 0, 0, false, false, true, NULL, diagonal, kernel);
+}
+#endif
 
 int b2nd_repeat_bytes(b2nd_context_t *ctx, b2nd_array_t **out,
                       const uint8_t *pattern, size_t length) {
