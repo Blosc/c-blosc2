@@ -847,7 +847,7 @@ BLOSC_EXPORT b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predic
 BLOSC_EXPORT int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
                                     size_t nkeys, const int64_t *subset, size_t count, int64_t *positions,
                                     size_t capacity, size_t scratch_budget);
-#define B2ND_ARGSORT_API 2 /* Larger permutations use temporary sorted runs. */
+#define B2ND_ARGSORT_API 3 /* Larger permutations use temporary sorted runs. */
 /** Stable positions for a 1-D array, with native-order numeric keys in decreasing
  * priority. Offsets are measured in bytes within a record. Output capacity and
  * the working memory budget (including the decoded chunk) are measured in bytes.

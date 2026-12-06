@@ -666,14 +666,36 @@ int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_e
     if (!rc && subset) for (size_t i = 0; i < count; i++) positions[i] = subset[positions[i]];
     return rc;
   }
+  size_t span = max_width;
+#if ME_ARGSORT_REFINE_API >= 2
+  size_t available = (scratch_budget - cache_bytes) / count - 16;
+  size_t contiguous = 0;
+  for (size_t k = 0; k < nkeys; k++) {
+    size_t width = api_dtype_width(types[k]);
+    if ((types[k] == B2ND_DTYPE_UINT8 || types[k] == B2ND_DTYPE_UINT32) &&
+        k && types[k] == types[k-1] && offsets[k] == offsets[k-1] + width &&
+        contiguous <= available - width) contiguous += width;
+    else contiguous = width;
+    if (contiguous > span) span = contiguous;
+  }
+#endif
   int64_t *scratch = malloc(count * sizeof(*scratch));
   uint64_t *keys = malloc(count * sizeof(*keys));
-  uint8_t *values = malloc(count * max_width);
+  uint8_t *values = malloc(count * span);
   int rc = BLOSC2_ERROR_MEMORY_ALLOC;
   if (!scratch || !keys || !values) goto done;
   for (size_t i = 0; i < count; i++) positions[i] = (int64_t)i;
   for (size_t k = nkeys; k-- > 0;) {
     size_t width = api_dtype_width(types[k]);
+#if ME_ARGSORT_REFINE_API >= 2
+    size_t unit = width;
+    if (types[k] == B2ND_DTYPE_UINT8 || types[k] == B2ND_DTYPE_UINT32) {
+      while (k && types[k-1] == types[k] && offsets[k] == offsets[k-1] + unit && width <= span - unit) {
+        width += unit;
+        k--;
+      }
+    }
+#endif
     b2nd_field_reader_t *reader = NULL;
     rc = b2nd_field_reader_open(array, offsets[k], width, cache_bytes, &reader);
     if (rc < 0) goto done;
@@ -687,6 +709,15 @@ int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_e
     }
     b2nd_field_reader_free(reader);
     if (rc < 0) goto done;
+#if ME_ARGSORT_REFINE_API >= 2
+    if (width > unit) {
+      if (!me_argsort_refine_text(values, count, width, unit, positions, scratch)) {
+        rc = BLOSC2_ERROR_INVALID_PARAM;
+        goto done;
+      }
+      continue;
+    }
+#endif
     me_dtype dtype;
     if (!api_to_me_dtype(types[k], &dtype) ||
         !me_argsort_refine(dtype, values, count, positions, scratch, keys)) {
