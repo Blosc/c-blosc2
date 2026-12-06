@@ -474,7 +474,7 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
                                       b2nd_exec_error_t *error) {
   if ((matched_capacity && !matched) || !predicate || !sources || !offsets || !types ||
       !ninputs || ninputs > B2ND_EXEC_MAX_INPUTS || !values || !values->sc || !out || !out->sc ||
-      values->ndim != 1 || out->ndim != 1 || out->shape[0] || out->sc == values->sc ||
+      values->ndim < 1 || values->ndim > B2ND_EXEC_MAX_RANK || out->ndim != 1 || out->shape[0] || out->sc == values->sc ||
       out->sc->typesize != (positions ? (int)sizeof(int64_t) : values->sc->typesize) ||
       out->chunkshape[0] <= 0) return B2ND_EXEC_ERR_INVALID_ARG;
   size_t width = out->sc->typesize, cap = out->chunkshape[0];
@@ -489,7 +489,7 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
   for (size_t i = 0; i < ninputs; i++) {
     b2nd_array_t *a = sources[i];
     size_t w = api_dtype_width(types[i]);
-    if (!a || !a->sc || a->ndim != 1 || a->shape[0] != values->shape[0] || !w || a->sc == out->sc)
+    if (!a || !a->sc || a->ndim != values->ndim || memcmp(a->shape, values->shape, a->ndim * sizeof(*a->shape)) || !w || a->sc == out->sc)
       goto done;
     size_t cache = a->nitems ? (size_t)a->sc->chunksize : 0;
     if (cache > budget || b2nd_field_reader_open(a, offsets[i], w, budget, &contexts[i].source) < 0)
@@ -503,8 +503,9 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
     }
     inputs[i] = (b2nd_operand_t)B2ND_OPERAND_INITIALIZER;
     inputs[i].kind = B2ND_OPERAND_SOURCE;
-    inputs[i].as.source = (b2nd_source_t){.dtype=types[i], .itemsize=w, .ndim=1,
-                                          .shape={a->shape[0]}, .context=ctx, .read=select_read};
+    inputs[i].as.source = (b2nd_source_t){.dtype=types[i], .itemsize=w, .ndim=a->ndim,
+                                          .context=ctx, .read=select_read};
+    memcpy(inputs[i].as.source.shape, a->shape, a->ndim * sizeof(*a->shape));
   }
   if (borrowed) {
     b2nd_schedule_info_t info = B2ND_SCHEDULE_INFO_INITIALIZER;
@@ -517,10 +518,11 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
   if (!sink.buffer) { status = B2ND_EXEC_ERR_OOM; goto done; }
   b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
   output.kind = B2ND_OUTPUT_SINK;
-  output.as.sink = (b2nd_sink_t){.dtype=B2ND_DTYPE_BOOL, .itemsize=1, .ndim=1,
-                                 .shape={values->shape[0]}, .context=&sink, .write=select_write};
+  output.as.sink = (b2nd_sink_t){.dtype=B2ND_DTYPE_BOOL, .itemsize=1, .ndim=values->ndim,
+                                 .context=&sink, .write=select_write};
+  memcpy(output.as.sink.shape, values->shape, values->ndim * sizeof(*values->shape));
   status = b2nd_execute(predicate, inputs, ninputs, &output, NULL, report, error);
-  if (!status && (sink.consumed != (uint64_t)values->shape[0] || select_flush(&sink) < 0))
+  if (!status && (sink.consumed != (uint64_t)values->nitems || select_flush(&sink) < 0))
     status = B2ND_EXEC_ERR_EVAL;
 done:
   free(sink.tile);

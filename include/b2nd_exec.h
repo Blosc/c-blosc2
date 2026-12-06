@@ -827,9 +827,9 @@ BLOSC_EXPORT b2nd_exec_status_t b2nd_schedule_admit(
     bool *admitted,
     b2nd_exec_error_t *error);
 
-#define B2ND_SELECT_API 2
-/** Stream a 1-D Boolean map into an initially empty 1-D destination. The input field and
- * gathered records must have matching lengths. An optional caller-owned matched buffer
+#define B2ND_SELECT_API 3
+/** Stream an N-D Boolean map in logical C order into an initially empty 1-D destination. The input field and
+ * gathered records must have matching shapes. An optional caller-owned matched buffer
  * receives the first matched_capacity logical positions. A late error can leave completed chunks. */
 BLOSC_EXPORT b2nd_exec_status_t b2nd_select(const b2nd_schedule_t *predicate, b2nd_array_t *source,
                                size_t offset, b2nd_exec_dtype_t dtype, b2nd_array_t *values,
