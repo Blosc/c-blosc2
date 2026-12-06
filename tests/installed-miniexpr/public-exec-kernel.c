@@ -23,7 +23,7 @@ int main(void) {
   /* Failure on take_ownership=true must leave caller's kernel pointer untouched. */
   b2nd_reduce_options_t bad_ropts = B2ND_REDUCE_OPTIONS_INITIALIZER;
   bad_ropts.reduction = B2ND_REDUCTION_VAR;
-  bad_ropts.ddof = -1.0;
+  bad_ropts.ddof = NAN;
   b2nd_plan_t *plan = NULL;
   assert(b2nd_plan_from_kernel(&owned, true, &bad_ropts, &plan, &err) ==
          B2ND_EXEC_ERR_INVALID_ARG);

@@ -97,7 +97,8 @@ static bool defer_integer_cast(b2nd_exec_op op, me_dtype source, me_dtype accumu
 
 static bool integer_sum(const b2nd_exec_plan *plan) {
     return plan->info.reducer == ME_REDUCTION_SUM &&
-        integer_dtype(plan->info.map_dtype) && (integer_dtype(plan->info.dtype) || plan->root_op == B2ND_EXEC_MEAN);
+        (integer_dtype(plan->info.map_dtype) || plan->info.map_dtype == ME_BOOL) &&
+        (integer_dtype(plan->info.dtype) || plan->root_op == B2ND_EXEC_MEAN);
 }
 
 static bool gather_reserve(size_t *total, size_t *offset, size_t bytes, size_t alignment) {
@@ -360,7 +361,7 @@ me_status b2nd_exec_validate_descriptor(const b2nd_exec_descriptor *d,
                 }
             }
             if (is_moments_op(n->op)) {
-                if (!isfinite(n->ddof) || n->ddof < 0.0) {
+                if (!isfinite(n->ddof)) {
                     return exec_error(error, ME_ERR_INVALID_ARG, "Invalid ddof for statistical reduction");
                 }
             } else if (n->ddof != 0.0) {
@@ -884,7 +885,7 @@ me_status b2nd_exec_prepare_kernel_ex(me_kernel **kernel, bool take_ownership,
         return exec_error(error, ME_ERR_INVALID_ARG, "Unexpected reduction options on non-reduction plan");
     }
     if (is_moments_op(root_op)) {
-        if (!isfinite(ddof) || ddof < 0.0) {
+        if (!isfinite(ddof)) {
             return exec_error(error, ME_ERR_INVALID_ARG, "Invalid ddof for statistical reduction");
         }
         if (accumulator != ME_AUTO && accumulator != ME_FLOAT32 && accumulator != ME_FLOAT64) {
