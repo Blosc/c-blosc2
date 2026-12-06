@@ -993,10 +993,10 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
   const unsigned minlen = 4;
 
   /* Keep at least an 8 KB (2048-entry) hash table at low levels so periodic
-   * shuffled byte streams (periods > 256 B) do not collapse, growing to 64 KB
-   * at level 7. */
+   * shuffled byte streams (periods > 256 B) do not collapse, growing to 32 KB
+   * at levels 6..8 and 64 KB at level 9. */
   static const uint8_t hashlog_[10] = {0, HASH_LOG - 3, HASH_LOG - 3, HASH_LOG - 3, HASH_LOG - 3,
-                                       HASH_LOG - 2, HASH_LOG - 1, HASH_LOG, HASH_LOG, HASH_LOG};
+                                       HASH_LOG - 2, HASH_LOG - 1, HASH_LOG - 1, HASH_LOG - 1, HASH_LOG};
   uint8_t hashlog = hashlog_[clevel];
 
   /* Miss skip acceleration:
