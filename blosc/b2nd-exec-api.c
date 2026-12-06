@@ -2016,7 +2016,7 @@ static bool api_admit_sink_array_metadata(const b2nd_array_t *arr, const b2nd_pl
   b2nd_exec_input_meta_t got;
   b2nd_exec_error_t dummy = B2ND_EXEC_ERROR_INITIALIZER;
   if (!arr || !arr->sc || arr->ndim < 1 || (size_t)arr->ndim != sinfo->output_ndim ||
-      !pinfo->itemsize || pinfo->itemsize > 8 ||
+      !pinfo->itemsize || (pinfo->itemsize > 8 && pinfo->dtype != B2ND_DTYPE_COMPLEX128) ||
       api_array_meta(arr, &got, &dummy) != B2ND_EXEC_SUCCESS ||
       got.dtype != pinfo->dtype || got.itemsize != pinfo->itemsize ||
       (arr->sc->frame && ((const blosc2_frame_s *)arr->sc->frame)->schunk != arr->sc) ||
@@ -2081,6 +2081,10 @@ static size_t api_stream_output_bytes(const b2nd_array_t *array, const b2nd_plan
   if ((uint64_t)array->sc->nchunks != chunks || (uint64_t)array->extchunknitems != physical ||
       (uint64_t)array->blocknitems != block_items || (size_t)array->sc->chunksize != physical * width) return 0;
   size_t chunk_workspace = 2 * physical * width + BLOSC2_MAX_OVERHEAD;
+  if (width > sizeof(uint64_t)) {
+    if (prefixes > SIZE_MAX / 2) return 0;
+    prefixes *= 2;
+  }
   if (prefixes > (SIZE_MAX - chunk_workspace) / sizeof(uint64_t)) return 0;
   if (prefix_items) *prefix_items = prefixes;
   return chunk_workspace + prefixes * sizeof(uint64_t);
@@ -2562,7 +2566,7 @@ static size_t api_stream_scan_span(void *context, size_t *group, size_t *pos, ui
   if (!stream->used) api_stream_begin_chunk(stream);
   *group = api_stream_locate_group(stream, stream->scan_group);
   *pos = stream->origin[stream->scan_axis] + stream->scan_pos;
-  *state = &stream->prefixes[stream->scan_group];
+  *state = &stream->prefixes[stream->scan_group * (stream->width > sizeof(uint64_t) ? 2 : 1)];
   return stream->extent[stream->scan_axis] - stream->scan_pos;
 }
 

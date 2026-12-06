@@ -80,6 +80,14 @@ static size_t numeric_width(me_dtype dtype) {
     return me_extrema_itemsize(dtype);
 }
 
+static bool complex_dtype(me_dtype dtype) {
+    return dtype == ME_COMPLEX64 || dtype == ME_COMPLEX128;
+}
+
+static size_t input_width(me_dtype dtype) {
+    return complex_dtype(dtype) ? (dtype == ME_COMPLEX64 ? 8 : 16) : numeric_width(dtype);
+}
+
 static bool integer_dtype(me_dtype dtype) {
     switch (dtype) {
         case ME_INT8: case ME_INT16: case ME_INT32: case ME_INT64:
@@ -299,7 +307,7 @@ me_status b2nd_exec_validate_descriptor(const b2nd_exec_descriptor *d,
             return exec_error(error, ME_ERR_INVALID_ARG, "Execution graph depth exceeded");
         }
         if (n->op == B2ND_EXEC_INPUT || n->op == B2ND_EXEC_CAPTURE) {
-            size_t width = numeric_width(n->dtype);
+            size_t width = n->op == B2ND_EXEC_INPUT ? input_width(n->dtype) : numeric_width(n->dtype);
             if (!width || n->itemsize != width) {
                 return exec_error(error, ME_ERR_SIGNATURE, "Unsupported dtype or invalid scalar width");
             }
@@ -324,7 +332,7 @@ me_status b2nd_exec_validate_descriptor(const b2nd_exec_descriptor *d,
                    n->op == B2ND_EXEC_MIN || n->op == B2ND_EXEC_MAX ||
                    is_moments_op(n->op) || n->op == B2ND_EXEC_MEAN || is_scan_op(n->op)) {
             if (n->dtype != ME_AUTO &&
-                (!numeric_width(n->dtype) || n->itemsize != numeric_width(n->dtype) || n->scalar_size)) {
+                (!input_width(n->dtype) || n->itemsize != input_width(n->dtype) || n->scalar_size)) {
                 return exec_error(error, ME_ERR_SIGNATURE, "Invalid typed reduction dtype");
             }
             if (n->dtype == ME_AUTO && (n->itemsize || n->scalar_size)) {
@@ -641,6 +649,34 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
     uint32_t map = plan->info.reduction ? d->nodes[d->root].args[0] : d->root;
     plan->info.identity = d->nodes[map].op == B2ND_EXEC_INPUT;
     plan->direct_slot = plan->info.identity ? d->nodes[map].slot : 0;
+    /* Complex storage has two components. Only direct same-dtype reductions have
+     * a qualified accumulator and writer; general graphs still use the real lowerer. */
+    for (size_t i = 0; i < d->nnodes; i++) {
+        if (!complex_dtype(d->nodes[i].dtype)) continue;
+        const b2nd_exec_node *root = &d->nodes[d->root];
+        const b2nd_exec_node *input = &d->nodes[map];
+        if (!plan->info.identity || !complex_dtype(input->dtype) ||
+            !(root->op == B2ND_EXEC_MEAN || is_scan_op(root->op)) ||
+            (root->dtype != ME_AUTO && root->dtype != input->dtype) || root->has_initial ||
+            (root->has_where && (root->op != B2ND_EXEC_MEAN || plan->mask_slot == UINT32_MAX ||
+             plan->mask_slot == input->slot || d->nodes[root->where].dtype != ME_BOOL)) ||
+            d->nnodes != (root->has_where ? 3u : 2u) || options->execution == ME_EXEC_REQUIRE_JIT) {
+            b2nd_exec_plan_free(plan);
+            return exec_error(error, ME_ERR_UNSUPPORTED, "Unsupported complex reduction graph");
+        }
+        plan->requested_dtype = plan->info.map_dtype = plan->info.dtype = input->dtype;
+        plan->info.itemsize = plan->info.map_itemsize = input->itemsize;
+        plan->info.cardinality = ME_ELEMENTWISE;
+        plan->info.partitionable = false;
+        plan->inputs[input->slot].dtype = input->dtype;
+        plan->inputs[input->slot].itemsize = input->itemsize;
+        if (root->has_where) {
+            plan->inputs[plan->mask_slot].dtype = ME_BOOL;
+            plan->inputs[plan->mask_slot].itemsize = 1;
+            plan->mask_only_inputs[plan->mask_slot] = true;
+        }
+        goto setup_reduction;
+    }
     bool reachable[B2ND_EXEC_MAX_NODES] = {0};
     unsigned uses[B2ND_EXEC_MAX_NODES] = {0};
     reachable[map] = true;
@@ -821,6 +857,7 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
         }
     }
     free(source);
+setup_reduction:
     if (status == ME_SUCCESS && plan->info.reduction) {
         const b2nd_exec_node *root_node = &d->nodes[d->root];
         status = exec_setup_reduction(plan, root_node->has_axes, root_node->naxes, root_node->axes,
@@ -1089,10 +1126,10 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
         return exec_error(error, ME_ERR_INVALID_ARG, "Invalid execution specialization");
     }
     if (plan->info.cardinality != ME_ELEMENTWISE || plan->info.context_ndim ||
-        !numeric_width(plan->info.map_dtype)) {
+        !(plan->kernel ? numeric_width(plan->info.map_dtype) : input_width(plan->info.map_dtype))) {
         return exec_error(error, ME_ERR_UNSUPPORTED, "Resident execution requires a context-free elementwise domain");
     }
-    if (plan->root_op == B2ND_EXEC_MEAN) pairwise_sum = !integer_dtype(plan->info.map_dtype);
+    if (plan->root_op == B2ND_EXEC_MEAN) pairwise_sum = plan->info.map_dtype == ME_FLOAT32 || plan->info.map_dtype == ME_FLOAT64;
     if (pairwise_sum &&
         ((plan->root_op != B2ND_EXEC_SUM && plan->root_op != B2ND_EXEC_MEAN) ||
          (plan->info.map_dtype != ME_FLOAT32 && plan->info.map_dtype != ME_FLOAT64) ||
@@ -1105,7 +1142,7 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
     }
     size_t out_ndim = 0;
     for (size_t i = 0; i < ninputs; i++) {
-        if (!numeric_width(inputs[i].dtype)) {
+        if (!(plan->kernel ? numeric_width(inputs[i].dtype) : input_width(inputs[i].dtype))) {
             return exec_error(error, ME_ERR_UNSUPPORTED, "Resident execution requires real numeric inputs");
         }
         if (inputs[i].dtype != plan->inputs[i].dtype ||
@@ -1313,6 +1350,9 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
         reducer_bytes = sizeof(me_argextrema_state);
     } else if (is_moments_op(plan->root_op)) {
         reducer_bytes = sizeof(double) * 4;
+    } else if (complex_dtype(plan->info.dtype)) {
+        reducer_bytes = plan->root_op == B2ND_EXEC_MEAN ?
+            2 * sizeof(me_pairwise_sum_state) + sizeof(size_t) : plan->info.itemsize;
     } else if (pairwise_sum) {
         reducer_bytes = sizeof(me_pairwise_sum_state);
     } else if (plan->info.reduction) {
@@ -2241,6 +2281,84 @@ static size_t exec_scan_offset(const b2nd_exec_schedule *schedule,
     return output_offset(output, schedule->info.output_ndim, schedule->info.output_shape, linear);
 }
 
+static void scan_identity(const b2nd_exec_plan *plan, uint64_t scalar, uint64_t state[2]) {
+    if (!complex_dtype(plan->info.dtype)) {
+        state[0] = scalar;
+    } else {
+        memset(state, 0, plan->info.itemsize);
+        if (plan->root_op == B2ND_EXEC_CUMULATIVE_PROD) {
+            if (plan->info.dtype == ME_COMPLEX64) {
+                float one = 1;
+                memcpy(state, &one, sizeof(one));
+            } else {
+                double one = 1;
+                memcpy(state, &one, sizeof(one));
+            }
+        }
+    }
+}
+
+/* Keep separate ordered pairwise states for the real and imaginary lanes.
+ * The mask is applied before arithmetic, even for discarded NaNs. */
+static void exec_complex_mean(exec_job *job) {
+    const b2nd_exec_schedule *s = job->schedule;
+    size_t width = s->plan->info.itemsize, component = width / 2;
+    me_dtype dtype = component == sizeof(float) ? ME_FLOAT32 : ME_FLOAT64;
+    for (size_t ordinal = job->start; ordinal < job->end; ordinal++) {
+        size_t group = job->writer && job->writer->group_at ? job->writer->group_at(job->writer->context) : ordinal;
+        me_pairwise_sum_state sums[2];
+        me_pairwise_sum_init(&sums[0], dtype);
+        me_pairwise_sum_init(&sums[1], dtype);
+        size_t selected = 0;
+        for (size_t pos = 0; pos < s->info.reduction_lanes;) {
+            size_t n = s->info.reduction_lanes - pos;
+            if (n > s->info.tile_items) n = s->info.tile_items;
+            const void *values = NULL;
+            exec_eval_tile(job, group, pos, n, NULL, &values);
+            if (job->status != ME_SUCCESS) return;
+            size_t accepted = 0;
+            if (!me_pairwise_sum_complex_update(sums, values, job->mask, n, &accepted)) {
+                job->status = exec_error(&job->error, ME_ERR_EVAL, "Invalid complex mean span");
+                return;
+            }
+            selected += accepted;
+            pos += n;
+            job->tiles++;
+        }
+        if (!selected && (!s->plan->info.has_axes || s->plan->info.naxes == s->info.ndim)) {
+            job->status = exec_error(&job->error, ME_ERR_EVAL, "mean of an empty array is not defined");
+            return;
+        }
+        double parts[2] = {0, 0};
+        unsigned char result[16];
+        for (size_t k = 0; k < 2; k++) {
+            if (dtype == ME_FLOAT32) {
+                float value = 0;
+                me_pairwise_sum_finish(&sums[k], &value);
+                parts[k] = value;
+            } else me_pairwise_sum_finish(&sums[k], &parts[k]);
+        }
+        /* Complex division by a positive real still mixes nonfinite components. */
+        double re = selected ? (parts[0] + parts[1]*0.0) / selected : NAN;
+        double im = selected ? (parts[1] - parts[0]*0.0) / selected : NAN;
+        if (!selected) job->fp.flags |= ME_FP_INVALID;
+        if (dtype == ME_FLOAT32) {
+            float out[2] = {(float)re, (float)im};
+            memcpy(result, out, width);
+        } else {
+            double out[2] = {re, im};
+            memcpy(result, out, width);
+        }
+        if (job->writer) {
+            job->status = job->writer->write(job->writer->context, ordinal, 1, (me_buffer){result, width}, &job->error);
+            if (job->status != ME_SUCCESS) return;
+        } else {
+            size_t off = output_offset(job->out_view, s->info.output_ndim, s->info.output_shape, group);
+            memcpy((unsigned char *)job->out_view->base + off, result, width);
+        }
+    }
+}
+
 static void exec_scan_writer(exec_job *job) {
     const b2nd_exec_writer *writer = job->writer;
     const b2nd_exec_plan *plan = job->schedule->plan;
@@ -2249,20 +2367,21 @@ static void exec_scan_writer(exec_job *job) {
     uint64_t *state;
     size_t count;
     while ((count = writer->scan_span(writer->context, &group, &pos, &state)) != 0) {
-        uint64_t initial = job->initial_val;
+        uint64_t initial[2] = {0};
         void *target = job->mapped;
-        if (pos == 0) *state = initial;
+        if (pos == 0) scan_identity(plan, job->initial_val, state);
         if (pos == 0 && plan->info.include_initial) {
             count = 1;
-            target = &initial;
-            me_reduce_store_scalar(plan->info.dtype, job->initial_val, target);
+            target = initial;
+            if (complex_dtype(plan->info.dtype)) memcpy(initial, state, width);
+            else me_reduce_store_scalar(plan->info.dtype, job->initial_val, target);
         } else {
             pos -= plan->info.include_initial ? 1 : 0;
             if (count > job->schedule->info.tile_items) count = job->schedule->info.tile_items;
             const void *values = NULL;
             exec_eval_tile(job, group, pos, count, NULL, &values);
             if (job->status != ME_SUCCESS) return;
-            if (!me_scan_span(plan->info.dtype, plan->root_op == B2ND_EXEC_CUMULATIVE_PROD, values, count,
+            if (!me_scan_span_wide(plan->info.dtype, plan->root_op == B2ND_EXEC_CUMULATIVE_PROD, values, count,
                               pos == 0 && !plan->info.has_initial, state, target, (int64_t)width)) {
                 job->status = exec_error(&job->error, ME_ERR_INVALID_ARG, "Invalid scan span");
                 return;
@@ -2285,7 +2404,7 @@ static void exec_run(exec_job *job) {
     size_t red_count = schedule->info.reduction_lanes;
     bool pairwise = schedule->info.pairwise_sum;
     bool floating = plan->info.reduction &&
-        (is_moments_op(plan->root_op) || plan->root_op == B2ND_EXEC_MEAN ||
+        (complex_dtype(plan->info.map_dtype) || is_moments_op(plan->root_op) || plan->root_op == B2ND_EXEC_MEAN ||
          plan->info.map_dtype == ME_FLOAT32 || plan->info.map_dtype == ME_FLOAT64);
     bool scoped = floating || job->raise_mask != 0;
     job->fp_scoped = scoped;
@@ -2303,7 +2422,9 @@ static void exec_run(exec_job *job) {
             return;
         }
     }
-    if (job->writer && job->writer->scan_span) {
+    if (plan->root_op == B2ND_EXEC_MEAN && complex_dtype(plan->info.dtype)) {
+        exec_complex_mean(job);
+    } else if (job->writer && job->writer->scan_span) {
         exec_scan_writer(job);
     } else if (plan->info.reduction && (groups > 1 || is_scan_op(plan->root_op))) {
         size_t tiles_g = (red_count && tile_items) ?
@@ -2311,7 +2432,9 @@ static void exec_run(exec_job *job) {
         for (size_t ordinal = job->start; ordinal < job->end && job->status == ME_SUCCESS; ordinal++) {
             size_t g = job->writer && job->writer->group_at ?
                 job->writer->group_at(job->writer->context) : ordinal;
+            uint64_t scan_state[2] = {0};
             uint64_t acc = job->initial_val;
+            if (is_scan_op(plan->root_op)) scan_identity(plan, acc, scan_state);
             bool acc_init = job->has_initial ||
                 (plan->info.reducer != ME_REDUCTION_MIN && plan->info.reducer != ME_REDUCTION_MAX);
             me_argextrema_state arg_state = {0};
@@ -2320,12 +2443,13 @@ static void exec_run(exec_job *job) {
             if (is_scan_op(plan->root_op) && plan->info.include_initial) {
                 if (job->writer) {
                     job->status = job->writer->write(job->writer->context, 0, 1,
-                        (me_buffer){&acc, width}, &job->error);
+                        (me_buffer){scan_state, width}, &job->error);
                 } else {
                     size_t axis = 0;
                     size_t offset = exec_scan_offset(schedule, job->out_view, g, 0, &axis);
-                    me_reduce_store_scalar(plan->info.dtype, acc,
-                        (unsigned char *)job->out_view->base + offset);
+                    void *target = (unsigned char *)job->out_view->base + offset;
+                    if (complex_dtype(plan->info.dtype)) memcpy(target, scan_state, width);
+                    else me_reduce_store_scalar(plan->info.dtype, acc, target);
                 }
             }
             me_pairwise_sum_state pw;
@@ -2348,8 +2472,8 @@ static void exec_run(exec_job *job) {
                         exec_scan_offset(schedule, job->out_view, g, position, &axis);
                     void *target = job->writer ? job->mapped :
                         (unsigned char *)job->out_view->base + offset;
-                    if (!me_scan_span(plan->info.dtype, plan->root_op == B2ND_EXEC_CUMULATIVE_PROD,
-                                      values, count, pos == 0 && !plan->info.has_initial, &acc, target,
+                    if (!me_scan_span_wide(plan->info.dtype, plan->root_op == B2ND_EXEC_CUMULATIVE_PROD,
+                                      values, count, pos == 0 && !plan->info.has_initial, scan_state, target,
                                       job->writer ? (int64_t)width : job->out_view->strides[axis])) {
                         job->status = exec_error(&job->error, ME_ERR_INVALID_ARG, "Invalid scan span");
                         break;
@@ -2650,6 +2774,8 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
             }
             continue;
         }
+        if (!planned && complex_dtype(schedule->inputs[i].dtype) && !view_native(&inputs[i]))
+            return exec_error(error, ME_ERR_UNSUPPORTED, "Complex views require native byte order");
         if (!planned && !view_valid(&inputs[i], &schedule->inputs[i])) {
             return exec_error(error, ME_ERR_INVALID_ARG, "Invalid execution input view or extent");
         }
@@ -2730,7 +2856,7 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
     if (out_gather) *out_gather = per_job_gather;
     size_t groups = schedule->info.reduction_groups;
     size_t red_count = schedule->info.reduction_lanes;
-    size_t work_items = (plan->info.reduction && (groups > 1 || is_scan_op(plan->root_op))) ? groups :
+    size_t work_items = (plan->info.reduction && (groups > 1 || is_scan_op(plan->root_op) || complex_dtype(plan->info.dtype))) ? groups :
         ((plan->info.reduction && !groups) ? 0 :
          (schedule->info.tile_items ?
           ((plan->info.reduction ? red_count : items) + schedule->info.tile_items - 1) /
@@ -2964,7 +3090,7 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
             }
         }
     }
-    if (status == ME_SUCCESS && plan->info.reduction && !is_scan_op(plan->root_op) && groups == 1) {
+    if (status == ME_SUCCESS && plan->info.reduction && !complex_dtype(plan->info.dtype) && !is_scan_op(plan->root_op) && groups == 1) {
         uint64_t result = initial_val;
         me_argextrema_state arg_acc = {0};
         double mom_acc[4] = {0};
