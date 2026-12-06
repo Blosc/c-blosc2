@@ -188,7 +188,7 @@ typedef enum {
 #define B2ND_EXEC_STRIDED_STORAGE_OUTPUT_API 1
 #define B2ND_EXEC_SCAN_API 1
 /* V3 admits complex64 scans with a complex128 accumulator with miniexpr scan spans V4. */
-#define B2ND_EXEC_COMPLEX_REDUCTIONS_API 3
+#define B2ND_EXEC_COMPLEX_REDUCTIONS_API 4
 #define B2ND_EXEC_STREAMED_REDUCTIONS_API 2
 #define B2ND_EXEC_EXPRESSION_MASK_API 1
 
@@ -699,13 +699,14 @@ typedef struct {
   uint32_t failed_node;
   b2nd_stage_report_t *stage_reports;
   size_t stage_reports_cap;
-  bool cast_invalid, scan_arithmetic_invalid;  /* Widened complex scan diagnostics. */
+  bool cast_invalid, scan_arithmetic_invalid;  /* Precision-changing complex scan diagnostics. */
+  unsigned cast_flags, scan_arithmetic_flags, mean_divide_flags;
 } b2nd_exec_report_t;
 
 #define B2ND_EXEC_REPORT_INITIALIZER \
   {sizeof(b2nd_exec_report_t), 0, 0, 0, 0, {0, false}, false, 0, 0, 0, 0, 0, 0, 0, \
    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, SIZE_MAX, \
-   UINT32_MAX, NULL, 0, false, false}
+   UINT32_MAX, NULL, 0, false, false, 0, 0, 0}
 #define B2ND_EXEC_REPORT_V1_SIZE \
   (offsetof(b2nd_exec_report_t, stage_reports_cap) + \
    sizeof(((b2nd_exec_report_t *)0)->stage_reports_cap))
@@ -826,7 +827,7 @@ BLOSC_EXPORT b2nd_exec_status_t b2nd_schedule_admit(
     bool *admitted,
     b2nd_exec_error_t *error);
 
-#define B2ND_SELECT_API 1
+#define B2ND_SELECT_API 2
 /** Stream a 1-D Boolean map into an initially empty 1-D destination. The input field and
  * gathered records must have matching lengths. An optional caller-owned matched buffer
  * receives the first matched_capacity logical positions. A late error can leave completed chunks. */
@@ -834,6 +835,13 @@ BLOSC_EXPORT b2nd_exec_status_t b2nd_select(const b2nd_schedule_t *predicate, b2
                                size_t offset, b2nd_exec_dtype_t dtype, b2nd_array_t *values,
                                bool positions, b2nd_array_t *out, int64_t *matched, size_t matched_capacity, size_t budget,
                                b2nd_exec_report_t *report, b2nd_exec_error_t *error);
+
+/** Compact a predicate over multiple fixed-width fields or arrays in logical row order. */
+BLOSC_EXPORT b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_array_t *const *sources,
+                                      const size_t *offsets, const b2nd_exec_dtype_t *types, size_t ninputs,
+                                      b2nd_array_t *values, bool positions, b2nd_array_t *out, int64_t *matched,
+                                      size_t matched_capacity, size_t budget, b2nd_exec_report_t *report,
+                                      b2nd_exec_error_t *error);
 
 /** Stable logical positions for a supplied subset of the input array. */
 BLOSC_EXPORT int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,

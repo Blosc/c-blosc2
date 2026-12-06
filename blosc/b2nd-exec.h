@@ -198,6 +198,7 @@ typedef struct {
     size_t jit_calls;
     bool fp_observed; /* Distinguishes absent observation from unsupported FP. */
     bool cast_invalid, scan_arithmetic_invalid;
+    unsigned cast_flags, scan_arithmetic_flags, mean_divide_flags;
 } b2nd_exec_report;
 
 /* Writable, native-endian, provably injective destination view. */

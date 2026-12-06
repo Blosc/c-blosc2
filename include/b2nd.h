@@ -256,6 +256,13 @@ BLOSC_EXPORT int b2nd_integer_affine(b2nd_context_t *ctx, b2nd_array_t **array, 
 /** Create a rank-two numeric identity matrix with ones at column - row == k. */
 BLOSC_EXPORT int b2nd_eye(b2nd_context_t *ctx, b2nd_array_t **array, int64_t k);
 
+/** Fill a 1-D uint8 destination with repetitions of a nonempty byte pattern.
+ * The final repetition may end at the logical extent. */
+#define B2ND_REPEAT_BYTES_API 1
+BLOSC_EXPORT int b2nd_repeat_bytes(b2nd_context_t *ctx, b2nd_array_t **out,
+                                  const uint8_t *pattern, size_t length);
+
+
 /**
  * @brief Create start + i * step values in logical C order, excluding stop.
  *

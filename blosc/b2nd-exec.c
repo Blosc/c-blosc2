@@ -656,11 +656,14 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
         if (!complex_dtype(d->nodes[i].dtype)) continue;
         const b2nd_exec_node *root = &d->nodes[d->root];
         const b2nd_exec_node *input = &d->nodes[map];
-        bool widen = ME_SCAN_SPAN_API >= 4 && is_scan_op(root->op) &&
+        bool widen = ((ME_SCAN_SPAN_API >= 4 && is_scan_op(root->op)) ||
+                      (ME_SCAN_SPAN_API >= 5 && root->op == B2ND_EXEC_MEAN)) &&
                      input->dtype == ME_COMPLEX64 && root->dtype == ME_COMPLEX128;
+        bool narrow = ME_SCAN_SPAN_API >= 5 && (is_scan_op(root->op) || root->op == B2ND_EXEC_MEAN) &&
+                      input->dtype == ME_COMPLEX128 && root->dtype == ME_COMPLEX64;
         if (!plan->info.identity || !complex_dtype(input->dtype) ||
             !(root->op == B2ND_EXEC_MEAN || is_scan_op(root->op)) ||
-            (!widen && root->dtype != ME_AUTO && root->dtype != input->dtype) || root->has_initial ||
+            (!widen && !narrow && root->dtype != ME_AUTO && root->dtype != input->dtype) || root->has_initial ||
             (root->has_where && (root->op != B2ND_EXEC_MEAN || plan->mask_slot == UINT32_MAX ||
              plan->mask_slot == input->slot || d->nodes[root->where].dtype != ME_BOOL)) ||
             d->nnodes != (root->has_where ? 3u : 2u) || options->execution == ME_EXEC_REQUIRE_JIT) {
@@ -669,7 +672,7 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
         }
         plan->info.map_dtype = input->dtype;
         plan->info.map_itemsize = input->itemsize;
-        plan->requested_dtype = plan->info.dtype = widen ? ME_COMPLEX128 : input->dtype;
+        plan->requested_dtype = plan->info.dtype = widen || narrow ? root->dtype : input->dtype;
         plan->info.itemsize = input_width(plan->info.dtype);
         plan->info.cardinality = ME_ELEMENTWISE;
         plan->info.partitionable = false;
@@ -1769,6 +1772,7 @@ typedef struct {
     size_t selected_partial;
     const b2nd_exec_writer *writer;
     bool cast_invalid;
+    unsigned cast_flags, mean_divide_flags;
 } exec_job;
 
 static bool exec_moments_update(me_dtype dtype, const void *values, size_t count,
@@ -2323,7 +2327,12 @@ static void exec_complex_mean(exec_job *job) {
             exec_eval_tile(job, group, pos, n, NULL, &values);
             if (job->status != ME_SUCCESS) return;
             size_t accepted = 0;
-            if (!me_pairwise_sum_complex_update(sums, values, job->mask, n, &accepted)) {
+#if ME_SCAN_SPAN_API >= 5
+            bool fed = me_pairwise_sum_complex_update_as(sums, s->plan->info.map_dtype, values, job->mask, n, &accepted);
+#else
+            bool fed = me_pairwise_sum_complex_update(sums, values, job->mask, n, &accepted);
+#endif
+            if (!fed) {
                 job->status = exec_error(&job->error, ME_ERR_EVAL, "Invalid complex mean span");
                 return;
             }
@@ -2345,9 +2354,13 @@ static void exec_complex_mean(exec_job *job) {
             } else me_pairwise_sum_finish(&sums[k], &parts[k]);
         }
         /* Complex division by a positive real still mixes nonfinite components. */
+        me_fp_scope div_scope;
+        me_fp_status div_status;
+        job->status = me_fp_scope_begin(&div_scope, &div_status, &job->error);
+        if (job->status != ME_SUCCESS) return;
         double re = selected ? (parts[0] + parts[1]*0.0) / selected : NAN;
         double im = selected ? (parts[1] - parts[0]*0.0) / selected : NAN;
-        if (!selected) job->fp.flags |= ME_FP_INVALID;
+        if (!selected) job->mean_divide_flags |= ME_FP_INVALID;
         if (dtype == ME_FLOAT32) {
             float out[2] = {(float)re, (float)im};
             memcpy(result, out, width);
@@ -2355,6 +2368,9 @@ static void exec_complex_mean(exec_job *job) {
             double out[2] = {re, im};
             memcpy(result, out, width);
         }
+        job->status = me_fp_scope_end(&div_scope, &job->error);
+        if (job->status != ME_SUCCESS) return;
+        job->mean_divide_flags |= div_status.flags;
         if (job->writer) {
             job->status = job->writer->write(job->writer->context, ordinal, 1, (me_buffer){result, width}, &job->error);
             if (job->status != ME_SUCCESS) return;
@@ -2370,6 +2386,11 @@ static bool exec_scan_span(exec_job *job, const void *values, size_t count,
     const b2nd_exec_schedule *schedule = job->schedule;
     const b2nd_exec_plan *plan = schedule->plan;
     bool product = plan->root_op == B2ND_EXEC_CUMULATIVE_PROD;
+#if ME_SCAN_SPAN_API >= 5
+    if (plan->info.map_dtype == ME_COMPLEX128 && plan->info.dtype == ME_COMPLEX64)
+        return me_scan_span_c128_to_c64(product, values, count, seed_first, state, target, stride,
+                                        schedule->complex_contraction, &job->cast_flags);
+#endif
 #if ME_SCAN_SPAN_API >= 4
     if (plan->info.map_dtype == ME_COMPLEX64 && plan->info.dtype == ME_COMPLEX128)
         return me_scan_span_c64_to_c128(product, values, count, seed_first, state, target, stride,
@@ -2702,8 +2723,11 @@ static void exec_combine(b2nd_exec_report *report, const exec_job *jobs, size_t 
         report->direct_tiles += jobs[i].direct_tiles;
         report->gathered_bytes += jobs[i].gathered_bytes;
         report->scan_arithmetic_invalid |= (jobs[i].fp.flags & ME_FP_INVALID) != 0;
-        report->cast_invalid |= jobs[i].cast_invalid;
-        report->fp.flags |= jobs[i].fp.flags | (jobs[i].cast_invalid ? ME_FP_INVALID : 0);
+        report->scan_arithmetic_flags |= jobs[i].fp.flags;
+        report->cast_flags |= jobs[i].cast_flags | (jobs[i].cast_invalid ? ME_FP_INVALID : 0);
+        report->cast_invalid |= (report->cast_flags & ME_FP_INVALID) != 0;
+        report->mean_divide_flags |= jobs[i].mean_divide_flags;
+        report->fp.flags |= jobs[i].fp.flags | report->cast_flags | jobs[i].mean_divide_flags;
         if (jobs[i].fp_seen || jobs[i].fp_scoped) {
             report->fp_observed = true;
             report->fp.supported = seen ? report->fp.supported && jobs[i].fp.supported :
@@ -3073,7 +3097,7 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                 (plan->info.reducer != ME_REDUCTION_MIN && plan->info.reducer != ME_REDUCTION_MAX)),
             single_group_acc ? initial_val : identity_val,
             0, 0, 0, 0, 0, 0, {0}, false, false, ME_SUCCESS, {0}, task_readers, false,
-            {0}, {0}, {0}, parallel_pw, NULL, 0, writer, false};
+            {0}, {0}, {0}, parallel_pw, NULL, 0, writer, false, 0, 0};
         if (gather) {
             unsigned char *base = gather + i * per_job_gather;
             for (size_t s = 0; s < ninputs; s++) {

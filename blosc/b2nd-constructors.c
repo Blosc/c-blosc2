@@ -379,3 +379,44 @@ int b2nd_integer_affine(b2nd_context_t *ctx, b2nd_array_t **array, int64_t start
 int b2nd_eye(b2nd_context_t *ctx, b2nd_array_t **array, int64_t k) {
   return ramp_create(ctx, array, 0, 0, 0, false, false, true, NULL, &k);
 }
+
+int b2nd_repeat_bytes(b2nd_context_t *ctx, b2nd_array_t **out,
+                      const uint8_t *pattern, size_t length) {
+  if (!out) return BLOSC2_ERROR_NULL_POINTER;
+  *out = NULL;
+  if (!ctx || !pattern || !length || ctx->ndim != 1 || ctx->shape[0] < 0 ||
+      ctx->chunkshape[0] <= 0 || !ctx->b2_storage || !ctx->b2_storage->cparams ||
+      ctx->b2_storage->cparams->typesize != 1) return BLOSC2_ERROR_INVALID_PARAM;
+  if (length == 1) return b2nd_full(ctx, out, pattern);
+  int64_t total = ctx->shape[0];
+  size_t capacity = (size_t)(total < ctx->chunkshape[0] ? total : ctx->chunkshape[0]);
+  uint8_t *buffer = capacity ? malloc(capacity) : NULL;
+  if (capacity && !buffer) return BLOSC2_ERROR_MEMORY_ALLOC;
+  int rc = b2nd_uninit(ctx, out);
+  if (rc >= 0) {
+    for (int64_t start = 0; start < total;) {
+      int64_t n = total-start < (int64_t)capacity ? total-start : (int64_t)capacity;
+      size_t phase = (size_t)((uint64_t)start % length);
+      size_t used = length-phase < (size_t)n ? length-phase : (size_t)n;
+      memcpy(buffer, pattern+phase, used);
+      size_t tail = phase < (size_t)n-used ? phase : (size_t)n-used;
+      memcpy(buffer+used, pattern, tail);
+      used += tail;
+      while (used < (size_t)n) {
+        size_t copy = used < (size_t)n-used ? used : (size_t)n-used;
+        memcpy(buffer+used, buffer, copy);
+        used += copy;
+      }
+      int64_t end = start+n;
+      rc = b2nd_set_slice_cbuffer(buffer, &n, n, &start, &end, *out);
+      if (rc < 0) {
+        b2nd_free(*out);
+        *out = NULL;
+        break;
+      }
+      start = end;
+    }
+  }
+  free(buffer);
+  return rc;
+}

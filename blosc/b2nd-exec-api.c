@@ -23,6 +23,15 @@ b2nd_exec_status_t b2nd_select(const b2nd_schedule_t *predicate, b2nd_array_t *s
   (void)out; (void)matched; (void)matched_capacity; (void)budget; (void)report; (void)error;
   return B2ND_EXEC_ERR_UNSUPPORTED;
 }
+b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_array_t *const *sources,
+                                      const size_t *offsets, const b2nd_exec_dtype_t *types, size_t ninputs,
+                                      b2nd_array_t *values, bool positions, b2nd_array_t *out, int64_t *matched,
+                                      size_t matched_capacity, size_t budget, b2nd_exec_report_t *report,
+                                      b2nd_exec_error_t *error) {
+  (void)predicate; (void)sources; (void)offsets; (void)types; (void)ninputs; (void)values;
+  (void)positions; (void)out; (void)matched; (void)matched_capacity; (void)budget; (void)report; (void)error;
+  return B2ND_EXEC_ERR_UNSUPPORTED;
+}
 int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
                         size_t nkeys, const int64_t *subset, size_t count, int64_t *positions,
                         size_t capacity, size_t scratch_budget) {
@@ -454,53 +463,70 @@ b2nd_exec_status_t b2nd_select(const b2nd_schedule_t *predicate, b2nd_array_t *s
                                size_t offset, b2nd_exec_dtype_t dtype, b2nd_array_t *values,
                                bool positions, b2nd_array_t *out, int64_t *matched, size_t matched_capacity, size_t budget,
                                b2nd_exec_report_t *report, b2nd_exec_error_t *error) {
-  if ((matched_capacity && !matched) || !predicate || !source || !source->sc || !values || !values->sc || !out || !out->sc ||
-      source->ndim != 1 || values->ndim != 1 || out->ndim != 1 || out->shape[0] ||
-      source->shape[0] != values->shape[0] || out->sc == values->sc || out->sc == source->sc ||
+  return b2nd_select_fields(predicate, &source, &offset, &dtype, 1, values, positions, out, matched,
+                            matched_capacity, budget, report, error);
+}
+
+b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_array_t *const *sources,
+                                      const size_t *offsets, const b2nd_exec_dtype_t *types, size_t ninputs,
+                                      b2nd_array_t *values, bool positions, b2nd_array_t *out, int64_t *matched,
+                                      size_t matched_capacity, size_t budget, b2nd_exec_report_t *report,
+                                      b2nd_exec_error_t *error) {
+  if ((matched_capacity && !matched) || !predicate || !sources || !offsets || !types ||
+      !ninputs || ninputs > B2ND_EXEC_MAX_INPUTS || !values || !values->sc || !out || !out->sc ||
+      values->ndim != 1 || out->ndim != 1 || out->shape[0] || out->sc == values->sc ||
       out->sc->typesize != (positions ? (int)sizeof(int64_t) : values->sc->typesize) ||
-      out->chunkshape[0] <= 0 || !api_dtype_width(dtype))
-    return B2ND_EXEC_ERR_INVALID_ARG;
+      out->chunkshape[0] <= 0) return B2ND_EXEC_ERR_INVALID_ARG;
   size_t width = out->sc->typesize, cap = out->chunkshape[0];
-  if (width == 0 || cap > budget / width) return B2ND_EXEC_ERR_INVALID_ARG;
+  if (!width || cap > budget / width) return B2ND_EXEC_ERR_INVALID_ARG;
   budget -= cap*width;
-  b2nd_field_reader_t *reader = NULL;
-  select_sink sink = {.matched=matched, .matched_capacity=matched_capacity, .positions=positions, .output=out, .width=width, .capacity=cap};
-  int rc = b2nd_field_reader_open(source, offset, api_dtype_width(dtype), budget, &reader);
-  if (rc < 0) return B2ND_EXEC_ERR_INVALID_ARG;
+  select_sink sink = {.matched=matched, .matched_capacity=matched_capacity, .positions=positions,
+                      .output=out, .width=width, .capacity=cap};
+  select_sink contexts[B2ND_EXEC_MAX_INPUTS] = {0};
+  b2nd_operand_t inputs[B2ND_EXEC_MAX_INPUTS];
+  bool borrowed = false;
   b2nd_exec_status_t status = B2ND_EXEC_ERR_INVALID_ARG;
-  sink.source = reader;
-  if (!positions) {
-    if (values == source && offset == 0 && width == api_dtype_width(dtype)) {
-      sink.values = reader;
-      b2nd_schedule_info_t info = B2ND_SCHEDULE_INFO_INITIALIZER;
-      size_t remaining = budget - (source->nitems ? (size_t)source->sc->chunksize : 0);
-      if (b2nd_schedule_describe(predicate, &info) == 0 && info.tile_items <= remaining / width) {
-        sink.tile_capacity = info.tile_items;
-        sink.tile = malloc(info.tile_items * width);
-      }
-    } else {
-      size_t remaining = budget - (source->nitems ? (size_t)source->sc->chunksize : 0);
-      if (b2nd_field_reader_open(values, 0, width, remaining, &sink.values) < 0) goto done;
+  for (size_t i = 0; i < ninputs; i++) {
+    b2nd_array_t *a = sources[i];
+    size_t w = api_dtype_width(types[i]);
+    if (!a || !a->sc || a->ndim != 1 || a->shape[0] != values->shape[0] || !w || a->sc == out->sc)
+      goto done;
+    size_t cache = a->nitems ? (size_t)a->sc->chunksize : 0;
+    if (cache > budget || b2nd_field_reader_open(a, offsets[i], w, budget, &contexts[i].source) < 0)
+      goto done;
+    budget -= cache;
+    select_sink *ctx = &contexts[i];
+    if (!positions && !borrowed && a == values && !offsets[i] && width == w) {
+      sink.values = sink.source = ctx->source;
+      borrowed = true;
+      ctx = &sink;
     }
+    inputs[i] = (b2nd_operand_t)B2ND_OPERAND_INITIALIZER;
+    inputs[i].kind = B2ND_OPERAND_SOURCE;
+    inputs[i].as.source = (b2nd_source_t){.dtype=types[i], .itemsize=w, .ndim=1,
+                                          .shape={a->shape[0]}, .context=ctx, .read=select_read};
   }
+  if (borrowed) {
+    b2nd_schedule_info_t info = B2ND_SCHEDULE_INFO_INITIALIZER;
+    if (b2nd_schedule_describe(predicate, &info) == 0 && info.tile_items <= budget / width) {
+      sink.tile_capacity = info.tile_items;
+      sink.tile = malloc(info.tile_items * width);
+    }
+  } else if (!positions && b2nd_field_reader_open(values, 0, width, budget, &sink.values) < 0) goto done;
   sink.buffer = malloc(cap*width);
   if (!sink.buffer) { status = B2ND_EXEC_ERR_OOM; goto done; }
-  b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
-  input.kind = B2ND_OPERAND_SOURCE;
-  input.as.source = (b2nd_source_t){.dtype=dtype, .itemsize=api_dtype_width(dtype), .ndim=1,
-                                     .shape={source->shape[0]}, .context=&sink, .read=select_read};
   b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
   output.kind = B2ND_OUTPUT_SINK;
   output.as.sink = (b2nd_sink_t){.dtype=B2ND_DTYPE_BOOL, .itemsize=1, .ndim=1,
-                                 .shape={source->shape[0]}, .context=&sink, .write=select_write};
-  status = b2nd_execute(predicate, &input, 1, &output, NULL, report, error);
-  if (!status && (sink.consumed != (uint64_t)source->shape[0] || select_flush(&sink) < 0))
+                                 .shape={values->shape[0]}, .context=&sink, .write=select_write};
+  status = b2nd_execute(predicate, inputs, ninputs, &output, NULL, report, error);
+  if (!status && (sink.consumed != (uint64_t)values->shape[0] || select_flush(&sink) < 0))
     status = B2ND_EXEC_ERR_EVAL;
 done:
   free(sink.tile);
   free(sink.buffer);
-  if (sink.values != reader) b2nd_field_reader_free(sink.values);
-  b2nd_field_reader_free(reader);
+  if (!borrowed) b2nd_field_reader_free(sink.values);
+  for (size_t i = 0; i < ninputs; i++) b2nd_field_reader_free(contexts[i].source);
   return status;
 }
 
@@ -2430,6 +2456,9 @@ static void api_fill_report_exec(b2nd_exec_report_t *dst, const b2nd_exec_report
   dst->fp.flags = src->fp.flags;
   dst->fp.supported = src->fp.supported;
   dst->fp_observed = src->fp_observed;
+  dst->mean_divide_flags = src->mean_divide_flags;
+  dst->cast_flags = src->cast_flags;
+  dst->scan_arithmetic_flags = src->scan_arithmetic_flags;
   dst->cast_invalid = src->cast_invalid;
   dst->scan_arithmetic_invalid = src->scan_arithmetic_invalid;
   dst->tasks = src->tasks;
@@ -2731,6 +2760,9 @@ static void api_fill_report_staged(b2nd_exec_report_t *dst,
   bool seen_fp = false;
   for (size_t s = 0; s < src->entered_stages && s < nstages; s++) {
     const b2nd_exec_callback_report *sr = &src->stages[s];
+    dst->mean_divide_flags |= sr->execution.mean_divide_flags;
+    dst->cast_flags |= sr->execution.cast_flags;
+    dst->scan_arithmetic_flags |= sr->execution.scan_arithmetic_flags;
     dst->cast_invalid |= sr->execution.cast_invalid;
     dst->scan_arithmetic_invalid |= sr->execution.scan_arithmetic_invalid;
     dst->tiles += sr->execution.tiles;

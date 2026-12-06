@@ -259,6 +259,23 @@ static int check_integer_and_diagonal(void) {
   return 0;
 }
 
+static int check_repeat_bytes(void) {
+  int64_t shape[] = {41};
+  int32_t chunks[] = {7}, blocks[] = {3};
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  cp.typesize = 1;
+  blosc2_storage storage = {.cparams = &cp};
+  b2nd_context_t *ctx = b2nd_create_ctx(&storage, 1, shape, chunks, blocks, "|u1", 0, NULL, 0);
+  uint8_t bytes[41], pattern[] = {1, 0, 3, 5, 9};
+  b2nd_array_t *array = NULL;
+  CHECK(ctx != NULL && b2nd_repeat_bytes(ctx, &array, pattern, 0) < 0 && !array);
+  CHECK(b2nd_repeat_bytes(ctx, &array, pattern, sizeof(pattern)) == 0);
+  CHECK(b2nd_to_cbuffer(array, bytes, sizeof(bytes)) == 0);
+  for (size_t i = 0; i < sizeof(bytes); ++i) CHECK(bytes[i] == pattern[i % sizeof(pattern)]);
+  CHECK(b2nd_free(array) == 0 && b2nd_free_ctx(ctx) == 0);
+  return 0;
+}
+
 int main(void) {
   blosc2_init();
   for (size_t g = 0; g < sizeof(geometries) / sizeof(*geometries); ++g) {
@@ -273,6 +290,7 @@ int main(void) {
   CHECK(check_errors() == 0);
   CHECK(check_extremes() == 0);
   CHECK(check_integer_and_diagonal() == 0);
+  CHECK(check_repeat_bytes() == 0);
   blosc2_destroy();
   puts("b2nd constructors: all checks passed");
   return 0;
