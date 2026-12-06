@@ -1014,8 +1014,11 @@ int b2nd_field_reader_read(b2nd_field_reader_t *r, const size_t *indices, size_t
       uint64_t pos = indices[offset + i], flat = 0;
       if (pos >= (uint64_t)r->selection_items) return BLOSC2_ERROR_INVALID_INDEX;
       for (int d = r->array->ndim; d-- > 0;) {
-        int64_t local = (int64_t)(pos % (uint64_t)r->length[d]);
-        pos /= (uint64_t)r->length[d];
+        int64_t local = (int64_t)pos;
+        if (d) {
+          local = (int64_t)(pos % (uint64_t)r->length[d]);
+          pos /= (uint64_t)r->length[d];
+        }
         flat += (uint64_t)(r->start[d] + local * r->step[d]) * (uint64_t)r->array->item_array_strides[d];
       }
       if (flat > SIZE_MAX) return BLOSC2_ERROR_INVALID_INDEX;

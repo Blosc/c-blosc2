@@ -1732,7 +1732,8 @@ static bool exec_moments_update(me_dtype dtype, const void *values, size_t count
     if (dtype == ME_FLOAT32 || dtype == ME_FLOAT64) {
         return me_moments_span(dtype, values, count, part) && me_moments_merge(acc, part);
     }
-    double scratch[256];
+    /* Merge conversion batches locally to limit rounding in long-running group states. */
+    double scratch[256], tile[4] = {0};
     size_t width = numeric_width(dtype);
     if (!width) return false;
     for (size_t done = 0; done < count;) {
@@ -1749,12 +1750,12 @@ static bool exec_moments_update(me_dtype dtype, const void *values, size_t count
                 scratch[i] = (double)(int64_t)raw;
             }
         }
-        if (!me_moments_span(ME_FLOAT64, scratch, chunk, part) || !me_moments_merge(acc, part)) {
+        if (!me_moments_span(ME_FLOAT64, scratch, chunk, part) || !me_moments_merge(tile, part)) {
             return false;
         }
         done += chunk;
     }
-    return true;
+    return me_moments_merge(acc, tile);
 }
 
 static bool exec_store_moments(me_dtype out_dtype, const double acc[4], double ddof,
