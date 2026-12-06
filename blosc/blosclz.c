@@ -84,8 +84,10 @@
 
 #if defined(_MSC_VER)
 #define BLOSCLZ_ALWAYS_INLINE static __forceinline
+#define BLOSCLZ_NOINLINE static __declspec(noinline)
 #else
 #define BLOSCLZ_ALWAYS_INLINE static inline __attribute__((always_inline))
+#define BLOSCLZ_NOINLINE static __attribute__((noinline))
 #endif
 
 BLOSCLZ_ALWAYS_INLINE uint64_t blosclz_readu64(const uint8_t *p) {
@@ -1312,40 +1314,38 @@ bool blosc_get_run_avx2(const uint8_t* ip, const uint8_t* ip_bound) {
 #endif /* defined(BLOSCLZ_BUILD_AVX2) */
 
 #if defined(__aarch64__) || defined(_M_ARM64) || defined(__AVX2__) || defined(__SSSE3__)
+static const uint8_t blosclz_repeat[16][16] = {
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+  {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+  {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1},
+  {0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0},
+  {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3},
+  {0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0},
+  {0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3},
+  {0, 1, 2, 3, 4, 5, 6, 0, 1, 2, 3, 4, 5, 6, 0, 1},
+  {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7},
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 2, 3, 4, 5, 6},
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5},
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1, 2, 3, 4},
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3},
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 1, 2},
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 1},
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0},
+};
+
 BLOSCLZ_ALWAYS_INLINE void blosclz_copy_short_match(uint8_t *op, const uint8_t *ref, int32_t len) {
   ptrdiff_t dist = op - ref;
-  /* Row d repeats the first d bytes. Row zero is the identity for distances
-   * of at least 16, where each vector load already contains the next 16 bytes. */
-  static const uint8_t repeat[16][16] = {
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
-    {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1},
-    {0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0},
-    {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3},
-    {0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0},
-    {0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3},
-    {0, 1, 2, 3, 4, 5, 6, 0, 1, 2, 3, 4, 5, 6, 0, 1},
-    {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7},
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 2, 3, 4, 5, 6},
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5},
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1, 2, 3, 4},
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3},
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 1, 2},
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 1},
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0},
-  };
-
   /* Compute the repeat-table row branchlessly (row 0 is identity for dist >= 16)
    * so GCC does not emit a mispredicting branch on dist < 16. */
   size_t row = (size_t)dist & ((size_t)0 - (size_t)(dist < 16));
 #if defined(__aarch64__) || defined(_M_ARM64)
-  uint8x16_t index = vld1q_u8(repeat[row]);
+  uint8x16_t index = vld1q_u8(blosclz_repeat[row]);
   vst1q_u8(op, vqtbl1q_u8(vld1q_u8(ref), index));
   if (len > 16) {
     vst1q_u8(op + 16, vqtbl1q_u8(vld1q_u8(ref + 16), index));
   }
-#else
-  __m128i index = _mm_loadu_si128((const __m128i *)repeat[row]);
+#elif defined(__AVX2__) || defined(__SSSE3__)
+  __m128i index = _mm_loadu_si128((const __m128i *)blosclz_repeat[row]);
   _mm_storeu_si128((__m128i *)op, _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)ref), index));
   if (len > 16) {
     _mm_storeu_si128((__m128i *)(op + 16), _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(ref + 16)), index));
@@ -1353,6 +1353,21 @@ BLOSCLZ_ALWAYS_INLINE void blosclz_copy_short_match(uint8_t *op, const uint8_t *
 #endif
 }
 #endif
+
+BLOSCLZ_ALWAYS_INLINE void blosclz_copy_short_match_8(uint8_t *op, const uint8_t *ref, ptrdiff_t dist) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+  uint8x16_t index = vld1q_u8(blosclz_repeat[dist]);
+  vst1q_u8(op, vqtbl1q_u8(vld1q_u8(ref), index));
+#elif defined(__AVX2__) || defined(__SSSE3__)
+  __m128i index = _mm_loadu_si128((const __m128i *)blosclz_repeat[dist]);
+  _mm_storeu_si128((__m128i *)op, _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)ref), index));
+#else
+  (void)dist;
+  for (int32_t k = 0; k < 8; k++) {
+    op[k] = ref[k];
+  }
+#endif
+}
 
 #if defined(__AVX2__)
 /* x86-64 AVX2 match copier: uses 128B/64B/32B ordered vector copies with exact
@@ -1938,8 +1953,12 @@ BLOSCLZ_ALWAYS_INLINE uint8_t *blosclz_copy_match_neon(
 }
 #endif
 
-#if defined(__aarch64__) || defined(_M_ARM64) || defined(__x86_64__) || defined(_M_X64)
-#define BLOSCLZ_WIDE_DECODE
+#if defined(__GNUC__) || defined(__clang__)
+#define DECODE_LIKELY(c)   __builtin_expect(!!(c), 1)
+#define DECODE_UNLIKELY(c) __builtin_expect(!!(c), 0)
+#else
+#define DECODE_LIKELY(c)   (c)
+#define DECODE_UNLIKELY(c) (c)
 #endif
 
 #if !defined(__aarch64__) && !defined(_M_ARM64) && !defined(__AVX2__) && !defined(__SSE2__) && !defined(__x86_64__) && !defined(_M_X64)
@@ -1953,55 +1972,101 @@ static inline void wild_copy(uint8_t *out, const uint8_t* from, uint8_t* end) {
 }
 #endif
 
-static inline int blosclz_decompress_impl(const void* input, int length, void* output, int maxout) {
-  const uint8_t* ip = (const uint8_t*)input;
-  const uint8_t* ip_limit = ip + length;
-  uint8_t* op = (uint8_t*)output;
-  uint32_t ctrl;
-  uint8_t* op_limit = op + maxout;
-  if (BLOSCLZ_UNLIKELY(length == 0)) {
-    return 0;
+BLOSCLZ_ALWAYS_INLINE uint8_t *blosclz_copy_match_dispatch(
+    uint8_t *op, const uint8_t *ref, int32_t len, uint8_t *op_limit) {
+#if defined(__AVX2__)
+  if (len <= 32 && op_limit - op >= 32) {
+    ptrdiff_t dist = op - ref;
+    if (dist >= 32) {
+      _mm256_storeu_si256((__m256i *)op, _mm256_loadu_si256((const __m256i *)ref));
+    } else if (len <= 16 && dist >= 16) {
+      _mm_storeu_si128((__m128i *)op, _mm_loadu_si128((const __m128i *)ref));
+    } else {
+      blosclz_copy_short_match(op, ref, len);
+    }
+    return op + len;
   }
-  ctrl = (*ip++) & 31U;
+  return blosclz_copy_match_avx2(op, ref, len, op_limit);
+#elif defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64)
+#if defined(__SSSE3__)
+  if (len <= 32 && op_limit - op >= 32) {
+    blosclz_copy_short_match(op, ref, len);
+    return op + len;
+  }
+#endif
+  return blosclz_copy_match_sse2(op, ref, len, op_limit);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  if (len <= 32 && op_limit - op >= 32) {
+    blosclz_copy_short_match(op, ref, len);
+    return op + len;
+  }
+  return blosclz_copy_match_neon(op, ref, len, op_limit);
+#else
+  if (ref == op - 1) {
+    /* optimized copy for a run */
+    memset(op, *ref, (size_t)len);
+    return op + len;
+  }
+  else if ((op - ref >= 8) && (op_limit - op - len >= 8)) {
+    /* copy with an overlap not larger than 8 */
+    wild_copy(op, ref, op + len);
+    return op + len;
+  }
+  else {
+    return copy_match(op, ref, (unsigned)len);
+  }
+#endif
+}
 
+BLOSCLZ_NOINLINE const uint8_t *blosclz_decode_ext_len(
+    const uint8_t *ip, const uint8_t *ip_limit, int32_t *len_inout, int maxout) {
+  int32_t len = *len_inout;
+  uint8_t code;
+
+  while (ip_limit - ip >= 9) {
+    uint64_t extensions;
+    memcpy(&extensions, ip, sizeof(extensions));
+    if (extensions != UINT64_MAX) {
+      break;
+    }
+    if (DECODE_UNLIKELY(len > maxout - 8 * 255)) {
+      return NULL;
+    }
+    len += 8 * 255;
+    ip += 8;
+  }
+  do {
+    if (DECODE_UNLIKELY(ip + 1 >= ip_limit)) {
+      return NULL;
+    }
+    code = *ip++;
+    /* Guard before the addition so that `len` can never wrap past INT32_MAX. */
+    if (DECODE_UNLIKELY(len > maxout - code)) {
+      return NULL;
+    }
+    len += code;
+  } while (code == 255);
+
+  *len_inout = len;
+  return ip;
+}
+
+BLOSCLZ_NOINLINE int blosclz_decompress_tail(
+    const uint8_t *ip, const uint8_t *ip_limit, uint8_t *op,
+    uint8_t *out_base, uint8_t *op_limit, int maxout, uint32_t ctrl) {
   while (1) {
     if (ctrl >= 32) {
       // match
-      int32_t len = (int32_t)(ctrl >> 5U) - 1 ;
+      int32_t len = (int32_t)(ctrl >> 5U) - 1;
       int32_t ofs = (int32_t)(ctrl & 31U) << 8U;
       uint8_t code;
-      const uint8_t* ref;
+      const uint8_t *ref;
 
       if (len == 7 - 1) {
-#ifdef BLOSCLZ_WIDE_DECODE
-        /* Long runs encode their lengths as consecutive 255-byte extensions.
-         * Consume eight together, keeping an offset byte in reserve. */
-        while (ip_limit - ip >= 9) {
-          uint64_t extensions;
-          memcpy(&extensions, ip, sizeof(extensions));
-          if (extensions != UINT64_MAX) {
-            break;
-          }
-          if (BLOSCLZ_UNLIKELY(len > maxout - 8 * 255)) {
-            return 0;
-          }
-          len += 8 * 255;
-          ip += 8;
+        ip = blosclz_decode_ext_len(ip, ip_limit, &len, maxout);
+        if (BLOSCLZ_UNLIKELY(ip == NULL)) {
+          return 0;
         }
-#endif
-        do {
-          if (BLOSCLZ_UNLIKELY(ip + 1 >= ip_limit)) {
-            return 0;
-          }
-          code = *ip++;
-          /* Guard before the addition so that `len` can never wrap past
-             INT32_MAX.  The subsequent `len += 3` adds at most 3 more,
-             so capping at maxout here is safe and sufficient. */
-          if (BLOSCLZ_UNLIKELY(len > maxout - code)) {
-            return 0;
-          }
-          len += code;
-        } while (code == 255);
       }
       else {
         if (BLOSCLZ_UNLIKELY(ip + 1 >= ip_limit)) {
@@ -2027,7 +2092,7 @@ static inline int blosclz_decompress_impl(const void* input, int length, void* o
         return 0;
       }
 
-      if (BLOSCLZ_UNLIKELY(ref <= (uint8_t*)output)) {
+      if (BLOSCLZ_UNLIKELY(ref <= out_base)) {
         return 0;
       }
 
@@ -2035,51 +2100,15 @@ static inline int blosclz_decompress_impl(const void* input, int length, void* o
       ctrl = *ip++;
 
       ref--;
-#if defined(__aarch64__) || defined(_M_ARM64) || defined(__AVX2__) || defined(__SSSE3__)
-      if (len <= 32 && op_limit - op >= 32) {
-        blosclz_copy_short_match(op, ref, len);
-        op += len;
-        continue;
-      }
-#endif
-#if defined(__AVX2__)
-      op = blosclz_copy_match_avx2(op, ref, len, op_limit);
-#elif defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64)
-      op = blosclz_copy_match_sse2(op, ref, len, op_limit);
-#elif defined(__aarch64__) || defined(_M_ARM64)
-      op = blosclz_copy_match_neon(op, ref, len, op_limit);
-#else
-      if (ref == op - 1) {
-        /* optimized copy for a run */
-        memset(op, *ref, len);
-        op += len;
-      }
-      else if ((op - ref >= 8) && (op_limit - op - len >= 8)) {
-        // copy with an overlap not larger than 8
-        wild_copy(op, ref, op + len);
-        op += len;
-      }
-      else {
-        op = copy_match(op, ref, (unsigned) len);
-      }
-#endif
+      op = blosclz_copy_match_dispatch(op, ref, len, op_limit);
     }
     else {
       // literal
       ctrl++;
-#ifdef BLOSCLZ_WIDE_DECODE
-      /* All literal lengths fit in one fixed-size copy when both buffers have room. */
-      if (op_limit - op >= 32 && ip_limit - ip >= 32) {
-        memcpy(op, ip, 32);
+      if (BLOSCLZ_UNLIKELY(ctrl > op_limit - op || ctrl > ip_limit - ip)) {
+        return 0;
       }
-      else
-#endif
-      {
-        if (BLOSCLZ_UNLIKELY(ctrl > op_limit - op || ctrl > ip_limit - ip)) {
-          return 0;
-        }
-        memcpy(op, ip, ctrl);
-      }
+      memcpy(op, ip, ctrl);
       op += ctrl; ip += ctrl;
 
       if (BLOSCLZ_UNLIKELY(ip >= ip_limit)) break;
@@ -2087,7 +2116,104 @@ static inline int blosclz_decompress_impl(const void* input, int length, void* o
     }
   }
 
-  return (int)(op - (uint8_t*)output);
+  return (int)(op - out_base);
+}
+
+static inline int blosclz_decompress_impl(const void* input, int length, void* output, int maxout) {
+  const uint8_t* ip = (const uint8_t*)input;
+  const uint8_t* ip_limit = ip + length;
+  uint8_t* op = (uint8_t*)output;
+  uint8_t* const out_base = op;
+  uint32_t ctrl;
+  uint8_t* op_limit = op + maxout;
+  if (BLOSCLZ_UNLIKELY(length == 0)) {
+    return 0;
+  }
+  ctrl = (*ip++) & 31U;
+
+  /* Fused literal -> match fast loop with slack guarantees (39 B input, 65 B output). */
+  if (DECODE_LIKELY(length >= 40 && maxout >= 64)) {
+    const uint8_t* const ip_fast_limit = ip_limit - 38;
+    const uint8_t* const op_fast_limit = op_limit - 64;
+    while (ip < ip_fast_limit && op < op_fast_limit) {
+      if (ctrl < 32) {
+        uint32_t lit_len = ctrl + 1U;
+        memcpy(op, ip, 32);
+        op += lit_len;
+        ip += lit_len;
+        ctrl = *ip++;
+        if (DECODE_UNLIKELY(ctrl < 32)) {
+          continue;
+        }
+      }
+      /* At this point: ctrl >= 32, ip_limit - ip >= 6, op_limit - op >= 33. */
+      if (DECODE_LIKELY(ctrl < 224)) {
+        int32_t len = (int32_t)(ctrl >> 5U) + 2;
+        int32_t ofs = ((int32_t)(ctrl & 31U) << 8U) + *ip++;
+        if (DECODE_UNLIKELY(ofs == MAX_DISTANCE)) {
+          ofs = (((int32_t)ip[0] << 8U) | ip[1]) + MAX_DISTANCE;
+          ip += 2;
+        }
+        if (DECODE_UNLIKELY((size_t)(op - out_base) <= (size_t)ofs)) {
+          return 0;
+        }
+        const uint8_t* ref = op - ofs - 1;
+        ctrl = *ip++;
+        if (DECODE_LIKELY(ofs >= 7)) {
+          memcpy(op, ref, 8);
+        } else {
+          blosclz_copy_short_match_8(op, ref, (ptrdiff_t)ofs + 1);
+        }
+        op += len;
+        continue;
+      }
+
+      /* Long match (ctrl >= 224): len >= 9 */
+      {
+        int32_t len = (int32_t)(ctrl >> 5U) - 1;
+        int32_t ofs = (int32_t)(ctrl & 31U) << 8U;
+        uint8_t code = *ip++;
+        const uint8_t* ref;
+
+        len += code;
+        if (DECODE_UNLIKELY(code == 255)) {
+          ip = blosclz_decode_ext_len(ip, ip_limit, &len, maxout);
+          if (DECODE_UNLIKELY(ip == NULL)) {
+            return 0;
+          }
+        }
+
+        if (DECODE_UNLIKELY(ip >= ip_limit)) {
+          return 0;
+        }
+        code = *ip++;
+        len += 3;
+        ofs += code;
+
+        if (DECODE_UNLIKELY(ofs == MAX_DISTANCE)) {
+          if (DECODE_UNLIKELY(ip + 1 >= ip_limit)) {
+            return 0;
+          }
+          ofs = (((int32_t)ip[0] << 8U) | ip[1]) + MAX_DISTANCE;
+          ip += 2;
+        }
+        if (DECODE_UNLIKELY(len > op_limit - op)) {
+          return 0;
+        }
+        if (DECODE_UNLIKELY((size_t)(op - out_base) <= (size_t)ofs)) {
+          return 0;
+        }
+        ref = op - ofs - 1;
+        if (DECODE_UNLIKELY(ip >= ip_limit)) {
+          return (int)(op - out_base);
+        }
+        ctrl = *ip++;
+        op = blosclz_copy_match_dispatch(op, ref, len, op_limit);
+      }
+    }
+  }
+
+  return blosclz_decompress_tail(ip, ip_limit, op, out_base, op_limit, maxout, ctrl);
 }
 
 #if defined(BLOSCLZ_BUILD_AVX2)
