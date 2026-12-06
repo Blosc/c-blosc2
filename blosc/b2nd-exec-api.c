@@ -15,6 +15,21 @@
 #include <stdio.h>
 #include <string.h>
 
+b2nd_exec_status_t b2nd_select(const b2nd_schedule_t *predicate, b2nd_array_t *source,
+                               size_t offset, b2nd_exec_dtype_t dtype, b2nd_array_t *values,
+                               bool positions, b2nd_array_t *out, int64_t *matched, size_t matched_capacity, size_t budget,
+                               b2nd_exec_report_t *report, b2nd_exec_error_t *error) {
+  (void)predicate; (void)source; (void)offset; (void)dtype; (void)values; (void)positions;
+  (void)out; (void)matched; (void)matched_capacity; (void)budget; (void)report; (void)error;
+  return B2ND_EXEC_ERR_UNSUPPORTED;
+}
+int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
+                        size_t nkeys, const int64_t *subset, size_t count, int64_t *positions,
+                        size_t capacity, size_t scratch_budget) {
+  (void)subset; (void)count;
+  return b2nd_argsort(array, offsets, types, nkeys, positions, capacity, scratch_budget);
+}
+
 int b2nd_argsort(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
                  size_t nkeys, int64_t *positions, size_t capacity, size_t scratch_budget) {
   (void)array; (void)offsets; (void)types; (void)nkeys; (void)positions; (void)capacity; (void)scratch_budget;
@@ -359,12 +374,246 @@ static size_t api_dtype_width(b2nd_exec_dtype_t dtype) {
   }
 }
 
-int b2nd_argsort(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
-                 size_t nkeys, int64_t *positions, size_t capacity, size_t scratch_budget) {
+typedef struct {
+  b2nd_field_reader_t *source, *values;
+  b2nd_array_t *output;
+  uint8_t *buffer, *tile;
+  int64_t *matched;
+  size_t matched_capacity, nmatched;
+  size_t width, used, capacity, consumed, tile_capacity, tile_start, tile_length;
+  bool positions;
+} select_sink;
+
+static b2nd_exec_status_t select_read(void *ctx, const size_t *indices, size_t count,
+                                      void *dst, size_t bytes, b2nd_exec_error_t *error) {
+  (void)error;
+  select_sink *s = ctx;
+  if (b2nd_field_reader_read(s->source, indices, count, dst, bytes) < 0) return B2ND_EXEC_ERR_EVAL;
+  s->tile_length = 0;
+  if (s->tile && count && count <= s->tile_capacity) {
+    for (size_t j = 1; j < count; j++) if (indices[j] != indices[0] + j) return B2ND_EXEC_SUCCESS;
+    memcpy(s->tile, dst, count * s->width);
+    s->tile_start = indices[0];
+    s->tile_length = count;
+  }
+  return B2ND_EXEC_SUCCESS;
+}
+
+static int select_flush(select_sink *s) {
+  if (!s->used) return 0;
+  int64_t start = s->output->shape[0];
+  if (s->used > (uint64_t)(INT64_MAX - start)) return BLOSC2_ERROR_INVALID_PARAM;
+  int64_t end = start + (int64_t)s->used;
+  int rc = b2nd_resize(s->output, &end, NULL);
+  int64_t n = (int64_t)s->used;
+  if (rc >= 0) rc = b2nd_set_slice_cbuffer(s->buffer, &n, n*(int64_t)s->width, &start, &end, s->output);
+  s->used = 0;
+  return rc;
+}
+
+static b2nd_exec_status_t select_write(void *ctx, size_t offset, size_t count, const void *src,
+                                       size_t bytes, b2nd_exec_error_t *error) {
+  (void)error;
+  select_sink *s = ctx;
+  if (offset != s->consumed || bytes < count) return B2ND_EXEC_ERR_INVALID_ARG;
+  s->consumed += count;
+  const uint8_t *mask = src;
+  if (s->tile_length == count && s->tile_start == offset) {
+    for (size_t i = 0; i < count; i++) {
+      if (!mask[i]) continue;
+      if (s->nmatched < s->matched_capacity) s->matched[s->nmatched++] = (int64_t)(offset + i);
+      memcpy(s->buffer + s->used * s->width, s->tile + i * s->width, s->width);
+      if (++s->used == s->capacity && select_flush(s) < 0) return B2ND_EXEC_ERR_EVAL;
+    }
+    return B2ND_EXEC_SUCCESS;
+  }
+  for (size_t t = 0; t < count;) {
+    size_t indices[256], n = 0, room = s->capacity - s->used;
+    while (t < count && n < 256 && n < room) {
+      if (mask[t]) indices[n++] = offset + t;
+      t++;
+    }
+    for (size_t i = 0; i < n && s->nmatched < s->matched_capacity; ++i)
+      s->matched[s->nmatched++] = (int64_t)indices[i];
+    uint8_t *dest = s->buffer + s->used * s->width;
+    if (s->positions) {
+      for (size_t i = 0; i < n; i++) {
+        int64_t pos = (int64_t)indices[i];
+        memcpy(dest + i*sizeof(pos), &pos, sizeof(pos));
+      }
+    } else if (b2nd_field_reader_read(s->values, indices, n, dest, n*s->width) < 0) {
+      return B2ND_EXEC_ERR_EVAL;
+    }
+    s->used += n;
+    if (s->used == s->capacity && select_flush(s) < 0) return B2ND_EXEC_ERR_EVAL;
+  }
+  return B2ND_EXEC_SUCCESS;
+}
+
+b2nd_exec_status_t b2nd_select(const b2nd_schedule_t *predicate, b2nd_array_t *source,
+                               size_t offset, b2nd_exec_dtype_t dtype, b2nd_array_t *values,
+                               bool positions, b2nd_array_t *out, int64_t *matched, size_t matched_capacity, size_t budget,
+                               b2nd_exec_report_t *report, b2nd_exec_error_t *error) {
+  if ((matched_capacity && !matched) || !predicate || !source || !source->sc || !values || !values->sc || !out || !out->sc ||
+      source->ndim != 1 || values->ndim != 1 || out->ndim != 1 || out->shape[0] ||
+      source->shape[0] != values->shape[0] || out->sc == values->sc || out->sc == source->sc ||
+      out->sc->typesize != (positions ? (int)sizeof(int64_t) : values->sc->typesize) ||
+      out->chunkshape[0] <= 0 || !api_dtype_width(dtype))
+    return B2ND_EXEC_ERR_INVALID_ARG;
+  size_t width = out->sc->typesize, cap = out->chunkshape[0];
+  if (width == 0 || cap > budget / width) return B2ND_EXEC_ERR_INVALID_ARG;
+  budget -= cap*width;
+  b2nd_field_reader_t *reader = NULL;
+  select_sink sink = {.matched=matched, .matched_capacity=matched_capacity, .positions=positions, .output=out, .width=width, .capacity=cap};
+  int rc = b2nd_field_reader_open(source, offset, api_dtype_width(dtype), budget, &reader);
+  if (rc < 0) return B2ND_EXEC_ERR_INVALID_ARG;
+  b2nd_exec_status_t status = B2ND_EXEC_ERR_INVALID_ARG;
+  sink.source = reader;
+  if (!positions) {
+    if (values == source && offset == 0 && width == api_dtype_width(dtype)) {
+      sink.values = reader;
+      b2nd_schedule_info_t info = B2ND_SCHEDULE_INFO_INITIALIZER;
+      size_t remaining = budget - (source->nitems ? (size_t)source->sc->chunksize : 0);
+      if (b2nd_schedule_describe(predicate, &info) == 0 && info.tile_items <= remaining / width) {
+        sink.tile_capacity = info.tile_items;
+        sink.tile = malloc(info.tile_items * width);
+      }
+    } else {
+      size_t remaining = budget - (source->nitems ? (size_t)source->sc->chunksize : 0);
+      if (b2nd_field_reader_open(values, 0, width, remaining, &sink.values) < 0) goto done;
+    }
+  }
+  sink.buffer = malloc(cap*width);
+  if (!sink.buffer) { status = B2ND_EXEC_ERR_OOM; goto done; }
+  b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+  input.kind = B2ND_OPERAND_SOURCE;
+  input.as.source = (b2nd_source_t){.dtype=dtype, .itemsize=api_dtype_width(dtype), .ndim=1,
+                                     .shape={source->shape[0]}, .context=&sink, .read=select_read};
+  b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+  output.kind = B2ND_OUTPUT_SINK;
+  output.as.sink = (b2nd_sink_t){.dtype=B2ND_DTYPE_BOOL, .itemsize=1, .ndim=1,
+                                 .shape={source->shape[0]}, .context=&sink, .write=select_write};
+  status = b2nd_execute(predicate, &input, 1, &output, NULL, report, error);
+  if (!status && (sink.consumed != (uint64_t)source->shape[0] || select_flush(&sink) < 0))
+    status = B2ND_EXEC_ERR_EVAL;
+done:
+  free(sink.tile);
+  free(sink.buffer);
+  if (sink.values != reader) b2nd_field_reader_free(sink.values);
+  b2nd_field_reader_free(reader);
+  return status;
+}
+
+/* Runs contain normalized numeric keys followed by the logical position. Runs
+ * alternate between two streams, so every merge pass uses only sequential I/O. */
+static bool sort_row_first(const uint64_t *a, const uint64_t *b, size_t nkeys) {
+  for (size_t k = 0; k < nkeys; k++) {
+    if (a[k] != b[k]) return a[k] < b[k];
+  }
+  return a[nkeys] < b[nkeys];
+}
+
+static int sort_spilled(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
+                        size_t nkeys, int64_t *positions, size_t count, size_t width, size_t budget, const int64_t *subset) {
+  if (nkeys > (SIZE_MAX - 64) / 24) return BLOSC2_ERROR_INVALID_PARAM;
+  size_t rowbytes = (nkeys + 1) * sizeof(uint64_t);
+  size_t per_item = rowbytes + width + 3 * sizeof(uint64_t);
+  if (budget < 2 * rowbytes || (budget - 2 * rowbytes) / per_item == 0)
+    return BLOSC2_ERROR_INVALID_PARAM;
+  size_t run = (budget - 2 * rowbytes) / per_item;
+  if (run > count) run = count;
+  int rc = BLOSC2_ERROR_MEMORY_ALLOC;
+  FILE *files[4] = {NULL};
+  uint64_t *rows = malloc(run * rowbytes), *heads = malloc(2 * rowbytes);
+  uint8_t *values = malloc(run * width);
+  int64_t *order = malloc(run * sizeof(*order)), *scratch = malloc(run * sizeof(*scratch));
+  uint64_t *keys = malloc(run * sizeof(*keys));
+  if (!rows || !heads || !values || !order || !scratch || !keys) goto done;
+  rc = BLOSC2_ERROR_FILE_OPEN;
+  for (int f = 0; f < 4; f++) if (!(files[f] = tmpfile())) goto done;
+  unsigned bank = 0, stream = 0;
+  for (size_t start = 0; start < count; stream ^= 1) {
+    size_t n = count - start < run ? count - start : run;
+    for (size_t i = 0; i < n; i++) order[i] = (int64_t)i;
+    for (size_t k = nkeys; k-- > 0;) {
+      b2nd_field_reader_t *reader = NULL;
+      size_t w = api_dtype_width(types[k]);
+      rc = b2nd_field_reader_open(array, offsets[k], w, array->sc->chunksize, &reader);
+      if (rc < 0) goto done;
+      for (size_t j = 0; j < n;) {
+        size_t indices[256], lanes = n - j < 256 ? n - j : 256;
+        for (size_t i = 0; i < lanes; i++) indices[i] = subset ? (size_t)subset[start+j+i] : start+j+i;
+        rc = b2nd_field_reader_read(reader, indices, lanes, values + j*w, lanes*w);
+        if (rc < 0) break;
+        j += lanes;
+      }
+      b2nd_field_reader_free(reader);
+      if (rc < 0) goto done;
+      if (!me_argsort_refine((me_dtype)types[k], values, n, order, scratch, keys)) {
+        rc = BLOSC2_ERROR_INVALID_PARAM; goto done;
+      }
+      for (size_t i = 0; i < n; i++) rows[i*(nkeys+1)+k] = keys[i];
+    }
+    for (size_t i = 0; i < n; i++) {
+      size_t index = (size_t)order[i];
+      uint64_t *row = rows + index*(nkeys+1);
+      row[nkeys] = start + index;
+      if (fwrite(row, rowbytes, 1, files[stream]) != 1) { rc = BLOSC2_ERROR_FILE_WRITE; goto done; }
+    }
+    start += n;
+  }
+  for (; run < count; run = run > count / 2 ? count : 2 * run) {
+    for (int f = 0; f < 4; f++) {
+      if (fseek(files[f], 0, SEEK_SET)) { rc = BLOSC2_ERROR_FILE_READ; goto done; }
+    }
+    stream = 0;
+    for (size_t start = 0; start < count; stream ^= 1) {
+      size_t nleft = count - start < run ? count - start : run;
+      size_t nright = count - start - nleft < run ? count - start - nleft : run;
+      size_t left[] = {nleft, nright};
+      bool ready[] = {false, false};
+      while (left[0] || left[1]) {
+        for (unsigned f = 0; f < 2; f++) {
+          if (left[f] && !ready[f]) {
+            if (fread(heads + f*(nkeys+1), rowbytes, 1, files[bank+f]) != 1) {
+              rc = BLOSC2_ERROR_FILE_READ; goto done;
+            }
+            ready[f] = true;
+          }
+        }
+        unsigned f = !ready[0] || (ready[1] && !sort_row_first(heads, heads+nkeys+1, nkeys));
+        if (fwrite(heads + f*(nkeys+1), rowbytes, 1, files[(bank^2)+stream]) != 1) {
+          rc = BLOSC2_ERROR_FILE_WRITE; goto done;
+        }
+        left[f]--;
+        ready[f] = false;
+      }
+      start += nleft + nright;
+    }
+    bank ^= 2;
+  }
+  if (fseek(files[bank], 0, SEEK_SET)) { rc = BLOSC2_ERROR_FILE_READ; goto done; }
+  for (size_t i = 0; i < count; i++) {
+    if (fread(heads, rowbytes, 1, files[bank]) != 1) { rc = BLOSC2_ERROR_FILE_READ; goto done; }
+    positions[i] = (int64_t)heads[nkeys];
+  }
+  rc = 0;
+done:
+  for (int f = 0; f < 4; f++) if (files[f]) fclose(files[f]);
+  free(keys); free(scratch); free(order); free(values); free(heads); free(rows);
+  return rc;
+}
+
+int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
+                 size_t nkeys, const int64_t *subset, size_t count, int64_t *positions, size_t capacity, size_t scratch_budget) {
   if (!array || !array->sc || !nkeys || !offsets || !types || array->ndim != 1 ||
       array->nitems < 0 || (uint64_t)array->nitems > SIZE_MAX / sizeof(int64_t) ||
-      (array->nitems && !positions)) return BLOSC2_ERROR_INVALID_PARAM;
-  size_t count = (size_t)array->nitems, max_width = 0;
+      (count && !positions) || (!subset && count != (size_t)array->nitems) || count > SIZE_MAX / sizeof(int64_t)) return BLOSC2_ERROR_INVALID_PARAM;
+  size_t max_width = 0;
+  if (subset && subset == positions) return BLOSC2_ERROR_INVALID_PARAM;
+  if (subset) for (size_t i = 0; i < count; i++) {
+    if (subset[i] < 0 || subset[i] >= array->nitems) return BLOSC2_ERROR_INVALID_INDEX;
+  }
   if (capacity < count * sizeof(*positions)) return BLOSC2_ERROR_INVALID_PARAM;
   for (size_t k = 0; k < nkeys; k++) {
     size_t width = api_dtype_width(types[k]);
@@ -375,8 +624,12 @@ int b2nd_argsort(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dty
   }
   if (!count) return 0;
   size_t cache_bytes = (size_t)array->sc->chunksize;
-  if (cache_bytes > scratch_budget || count > (scratch_budget - cache_bytes) / (16 + max_width))
-    return BLOSC2_ERROR_INVALID_PARAM;
+  if (cache_bytes > scratch_budget) return BLOSC2_ERROR_INVALID_PARAM;
+  if (count > (scratch_budget - cache_bytes) / (16 + max_width)) {
+    int rc = sort_spilled(array, offsets, types, nkeys, positions, count, max_width, scratch_budget - cache_bytes, subset);
+    if (!rc && subset) for (size_t i = 0; i < count; i++) positions[i] = subset[positions[i]];
+    return rc;
+  }
   int64_t *scratch = malloc(count * sizeof(*scratch));
   uint64_t *keys = malloc(count * sizeof(*keys));
   uint8_t *values = malloc(count * max_width);
@@ -391,7 +644,7 @@ int b2nd_argsort(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dty
     for (size_t start = 0; start < count;) {
       size_t indices[1024], lanes = count - start;
       if (lanes > 1024) lanes = 1024;
-      for (size_t i = 0; i < lanes; i++) indices[i] = start + i;
+      for (size_t i = 0; i < lanes; i++) indices[i] = subset ? (size_t)subset[start+i] : start+i;
       rc = b2nd_field_reader_read(reader, indices, lanes, values + start * width, lanes * width);
       if (rc < 0) break;
       start += lanes;
@@ -405,12 +658,20 @@ int b2nd_argsort(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dty
       goto done;
     }
   }
+  if (subset) for (size_t i = 0; i < count; i++) positions[i] = subset[positions[i]];
   rc = 0;
 done:
   free(values);
   free(keys);
   free(scratch);
   return rc;
+}
+
+int b2nd_argsort(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
+                 size_t nkeys, int64_t *positions, size_t capacity, size_t budget) {
+  if (!array || array->nitems < 0) return BLOSC2_ERROR_INVALID_PARAM;
+  return b2nd_argsort_subset(array, offsets, types, nkeys, NULL, (size_t)array->nitems,
+                             positions, capacity, budget);
 }
 
 static b2nd_exec_status_t api_resolve_itemsize(b2nd_exec_dtype_t dtype, size_t supplied,

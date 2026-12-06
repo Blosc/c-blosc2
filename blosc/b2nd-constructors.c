@@ -20,6 +20,9 @@ typedef struct {
   b2nd_array_t *array;
   double start, stop, step;
   bool endpoint, interpolate, swap, affine;
+  bool integer, diagonal;
+  int64_t istart, istep, k;
+  char kind;
   int itemsize;
   int64_t nchunk;
 #ifdef BLOSC2_HAVE_MINIEXPR
@@ -28,23 +31,25 @@ typedef struct {
 #endif
 } ramp_state;
 
-/* Only accept explicit floating NumPy dtypes, not a size-compatible integer or
- * opaque dtype. b2nd itself intentionally treats dtype as opaque metadata. */
-static int ramp_dtype(b2nd_context_t *ctx, int *itemsize, bool *swap) {
+/* b2nd storage treats dtype metadata as opaque. Generators need its numeric kind and width. */
+static int ramp_dtype(b2nd_context_t *ctx, ramp_state *s) {
   if (ctx->dtype_format != DTYPE_NUMPY_FORMAT || ctx->dtype == NULL) {
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   const char *dtype = ctx->dtype;
   char order = '=';
   if (strchr("<>=|", dtype[0]) && dtype[0]) order = *dtype++;
-  if (strcmp(dtype, "f4") == 0) *itemsize = 4;
-  else if (strcmp(dtype, "f8") == 0) *itemsize = 8;
-  else return BLOSC2_ERROR_INVALID_PARAM;
-  if (ctx->b2_storage->cparams->typesize != *itemsize ||
+  if (strlen(dtype) != 2 || !strchr("1248", dtype[1])) return BLOSC2_ERROR_INVALID_PARAM;
+  s->kind = dtype[0];
+  s->itemsize = dtype[1] - '0';
+  if (!(s->kind == 'f' && !s->integer && s->itemsize >= 4) &&
+      !((s->integer || s->diagonal) && (s->kind == 'i' || s->kind == 'u' ||
+        (s->kind == 'b' && s->itemsize == 1)))) return BLOSC2_ERROR_INVALID_PARAM;
+  if (ctx->b2_storage->cparams->typesize != s->itemsize ||
       ctx->b2_storage->cparams->prefilter != NULL) return BLOSC2_ERROR_INVALID_PARAM;
   const uint16_t one = 1;
   bool little = *(const uint8_t *)&one == 1;
-  *swap = (order == '<' && !little) || (order == '>' && little);
+  s->swap = (order == '<' && !little) || (order == '>' && little);
   return 0;
 }
 
@@ -74,6 +79,17 @@ static int ramp_span(ramp_state *s, uint8_t *output, int64_t origin, int64_t cou
   {
     for (int64_t j = 0; j < count; ++j) {
       int64_t i = origin + j;
+      if (s->integer || s->diagonal) {
+        uint64_t bits = s->diagonal ? (uint64_t)(i % a->shape[1] - i / a->shape[1] == s->k) :
+                        (uint64_t)s->istart + (uint64_t)i * (uint64_t)s->istep;
+        uint8_t *dst = output + j * s->itemsize;
+        if (s->kind == 'f') store_value(s, dst, (double)bits);
+        else if (s->itemsize == 1) *dst = s->kind == 'b' ? bits != 0 : (uint8_t)bits;
+        else if (s->itemsize == 2) { uint16_t v = (uint16_t)bits; memcpy(dst, &v, 2); }
+        else if (s->itemsize == 4) { uint32_t v = (uint32_t)bits; memcpy(dst, &v, 4); }
+        else memcpy(dst, &bits, 8);
+        continue;
+      }
       double value;
       if (s->interpolate) {
         double t = (double)i / (double)(a->nitems - (s->endpoint ? 1 : 0));
@@ -112,8 +128,14 @@ static int ramp_prefilter(blosc2_prefilter_params *p) {
 #ifdef BLOSC2_HAVE_MINIEXPR
   if (s->grid != NULL) {
     me_grid_block_info info = ME_GRID_BLOCK_INFO_INITIALIZER;
-    if (me_grid_describe_block(s->grid, s->nchunk, p->nblock, &info, NULL) != ME_SUCCESS ||
-        me_grid_eval_block(s->grid, s->kernel, s->nchunk, p->nblock, NULL, 0,
+    if (me_grid_describe_block(s->grid, s->nchunk, p->nblock, &info, NULL) != ME_SUCCESS) return BLOSC2_ERROR_FAILURE;
+    if (s->diagonal && (!info.valid_nitems ||
+        info.origin[1] - (info.origin[0] + info.extent[0] - 1) > s->k ||
+        info.origin[1] + info.extent[1] - 1 - info.origin[0] < s->k)) {
+      memset(p->output, 0, (size_t)p->output_size);
+      return 0;
+    }
+    if (me_grid_eval_block(s->grid, s->kernel, s->nchunk, p->nblock, NULL, 0,
             (me_mut_buffer){p->output, (size_t)p->output_size}, NULL, NULL) != ME_SUCCESS) {
       return BLOSC2_ERROR_FAILURE;
     }
@@ -196,9 +218,21 @@ static int ramp_compile(ramp_state *s) {
   signature.captures = captures;
   signature.ncaptures = 2;
   signature.output_dtype = s->itemsize == 4 ? ME_FLOAT32 : ME_FLOAT64;
+  if (s->integer || s->diagonal) {
+    if (s->kind != 'f') {
+      int width_index = s->itemsize == 8 ? 3 : s->itemsize == 4 ? 2 : s->itemsize == 2;
+      signature.output_dtype = s->kind == 'b' ? ME_BOOL :
+          (me_dtype)((s->kind == 'i' ? ME_INT8 : ME_UINT8) + width_index);
+    }
+    captures[0] = (me_capture){{s->diagonal ? "k" : "start", ME_INT64, 0},
+                               s->diagonal ? &s->k : &s->istart, ME_CAPTURE_TYPED};
+    captures[1] = (me_capture){{"step", ME_INT64, 0}, &s->istep, ME_CAPTURE_TYPED};
+    signature.ncaptures = s->diagonal ? 1 : 2;
+  }
   signature.cardinality = ME_ELEMENTWISE;
   signature.context_ndim = s->array->ndim ? s->array->ndim : 1;
   const char *source = "def ramp(start, step):\n    return start + _flat_idx * step\n";
+  if (s->diagonal) source = "def eye(k):\n    return _i1 - _i0 == k\n";
   if (me_prepare_menudet("0.1", source, &signature, NULL, &s->kernel, NULL) != ME_SUCCESS) {
     return BLOSC2_ERROR_FAILURE;
   }
@@ -213,12 +247,19 @@ static int ramp_compile(ramp_state *s) {
 #endif
 
 static int ramp_create(b2nd_context_t *ctx, b2nd_array_t **out, double start,
-                       double stop, double step, bool endpoint, bool linspace, bool affine) {
+                       double stop, double step, bool endpoint, bool linspace, bool affine,
+                       const int64_t *integer, const int64_t *diagonal) {
   if (out == NULL) return BLOSC2_ERROR_NULL_POINTER;
   *out = NULL;
   if (ctx == NULL) return BLOSC2_ERROR_NULL_POINTER;
   ramp_state s = {.start = start, .stop = stop, .step = step, .endpoint = endpoint, .affine = affine};
-  int rc = ramp_dtype(ctx, &s.itemsize, &s.swap);
+  if (integer) { s.integer = true; s.istart = integer[0]; s.istep = integer[1]; }
+  if (diagonal) {
+    if (ctx->ndim != 2) return BLOSC2_ERROR_INVALID_PARAM;
+    s.diagonal = true;
+    s.k = *diagonal;
+  }
+  int rc = ramp_dtype(ctx, &s);
   if (rc < 0) return rc;
   if (!isfinite(start) || !isfinite(stop) || (!linspace && (!isfinite(step) || (!affine && step == 0)))) {
     return BLOSC2_ERROR_INVALID_PARAM;
@@ -258,11 +299,11 @@ static int ramp_create(b2nd_context_t *ctx, b2nd_array_t **out, double start,
   }
   /* Validation precedes allocation/storage creation, especially for bad arange
    * lengths. Use a temporary compressor so no callback or stack state escapes. */
-  rc = b2nd_uninit(ctx, &s.array);
+  rc = s.diagonal ? b2nd_zeros(ctx, &s.array) : b2nd_uninit(ctx, &s.array);
   if (rc < 0) return rc;
   blosc2_context *compressor = NULL;
   uint8_t *dummy = NULL, *chunk = NULL;
-  if (n == 0) goto success;
+  if (n == 0 || (s.diagonal && (s.k <= -ctx->shape[0] || s.k >= ctx->shape[1]))) goto success;
 #ifdef BLOSC2_HAVE_MINIEXPR
   rc = ramp_compile(&s);
   if (rc < 0) goto cleanup;
@@ -280,7 +321,19 @@ static int ramp_create(b2nd_context_t *ctx, b2nd_array_t **out, double start,
   dummy = calloc(1, (size_t)bytes);
   chunk = malloc((size_t)bytes + BLOSC2_MAX_OVERHEAD);
   if (dummy == NULL || chunk == NULL) { rc = BLOSC2_ERROR_MEMORY_ALLOC; goto cleanup; }
+  int64_t row = s.diagonal && s.k < 0 ? -s.k : 0;
   for (s.nchunk = 0; s.nchunk < s.array->sc->nchunks; ++s.nchunk) {
+    if (s.diagonal) {
+      if (row >= ctx->shape[0] || (s.k >= 0 && row >= ctx->shape[1] - s.k)) break;
+      int64_t col = row + s.k;
+      if (col >= ctx->shape[1]) break;
+      s.nchunk = row / ctx->chunkshape[0] * (1 + (ctx->shape[1] - 1) / ctx->chunkshape[1]) +
+                 col / ctx->chunkshape[1];
+      int64_t dr = ctx->chunkshape[0] - row % ctx->chunkshape[0];
+      int64_t dc = ctx->chunkshape[1] - col % ctx->chunkshape[1];
+      int64_t advance = dr < dc ? dr : dc;
+      row += advance < ctx->shape[0] - row ? advance : ctx->shape[0] - row;
+    }
     int cbytes = blosc2_compress_ctx(compressor, dummy, bytes, chunk, bytes + BLOSC2_MAX_OVERHEAD);
     if (cbytes <= 0) { rc = cbytes < 0 ? cbytes : BLOSC2_ERROR_FAILURE; goto cleanup; }
     if (blosc2_schunk_update_chunk(s.array->sc, s.nchunk, chunk, true) < 0) {
@@ -306,14 +359,23 @@ cleanup:
 
 int b2nd_linspace(b2nd_context_t *ctx, b2nd_array_t **array,
                   double start, double stop, bool endpoint) {
-  return ramp_create(ctx, array, start, stop, 0, endpoint, true, false);
+  return ramp_create(ctx, array, start, stop, 0, endpoint, true, false, NULL, NULL);
 }
 
 int b2nd_arange(b2nd_context_t *ctx, b2nd_array_t **array,
                 double start, double stop, double step) {
-  return ramp_create(ctx, array, start, stop, step, false, false, false);
+  return ramp_create(ctx, array, start, stop, step, false, false, false, NULL, NULL);
 }
 
 int b2nd_affine(b2nd_context_t *ctx, b2nd_array_t **array, double start, double step) {
-  return ramp_create(ctx, array, start, 0, step, false, false, true);
+  return ramp_create(ctx, array, start, 0, step, false, false, true, NULL, NULL);
+}
+
+int b2nd_integer_affine(b2nd_context_t *ctx, b2nd_array_t **array, int64_t start, int64_t step) {
+  int64_t captures[] = {start, step};
+  return ramp_create(ctx, array, 0, 0, 0, false, false, true, captures, NULL);
+}
+
+int b2nd_eye(b2nd_context_t *ctx, b2nd_array_t **array, int64_t k) {
+  return ramp_create(ctx, array, 0, 0, 0, false, false, true, NULL, &k);
 }

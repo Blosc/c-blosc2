@@ -237,6 +237,28 @@ static int check_extremes(void) {
   return 0;
 }
 
+static int check_integer_and_diagonal(void) {
+  int64_t shape[] = {7, 9}, values[63];
+  int32_t chunks[] = {4, 5}, blocks[] = {3, 2};
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  cp.typesize = sizeof(int64_t);
+  blosc2_storage storage = {.cparams = &cp};
+  b2nd_context_t *ctx = b2nd_create_ctx(&storage, 2, shape, chunks, blocks, "=i8", 0, NULL, 0);
+  CHECK(ctx != NULL);
+  b2nd_array_t *array = NULL;
+  int64_t start = (INT64_C(1) << 53) + 1;
+  CHECK(b2nd_integer_affine(ctx, &array, start, -3) == 0);
+  CHECK(b2nd_to_cbuffer(array, values, sizeof(values)) == 0);
+  for (int i = 0; i < 63; i++) CHECK(values[i] == start - 3*i);
+  CHECK(b2nd_free(array) == 0);
+  CHECK(b2nd_eye(ctx, &array, -2) == 0);
+  CHECK(b2nd_to_cbuffer(array, values, sizeof(values)) == 0);
+  for (int i = 0; i < 63; i++) CHECK(values[i] == (i % 9 - i / 9 == -2));
+  CHECK(b2nd_free(array) == 0);
+  CHECK(b2nd_free_ctx(ctx) == 0);
+  return 0;
+}
+
 int main(void) {
   blosc2_init();
   for (size_t g = 0; g < sizeof(geometries) / sizeof(*geometries); ++g) {
@@ -250,6 +272,7 @@ int main(void) {
   }
   CHECK(check_errors() == 0);
   CHECK(check_extremes() == 0);
+  CHECK(check_integer_and_diagonal() == 0);
   blosc2_destroy();
   puts("b2nd constructors: all checks passed");
   return 0;

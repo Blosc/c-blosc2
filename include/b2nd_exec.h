@@ -822,11 +822,25 @@ BLOSC_EXPORT b2nd_exec_status_t b2nd_schedule_admit(
     bool *admitted,
     b2nd_exec_error_t *error);
 
-#define B2ND_ARGSORT_API 1
+#define B2ND_SELECT_API 1
+/** Stream a 1-D Boolean map into an initially empty 1-D destination. The input field and
+ * gathered records must have matching lengths. An optional caller-owned matched buffer
+ * receives the first matched_capacity logical positions. A late error can leave completed chunks. */
+BLOSC_EXPORT b2nd_exec_status_t b2nd_select(const b2nd_schedule_t *predicate, b2nd_array_t *source,
+                               size_t offset, b2nd_exec_dtype_t dtype, b2nd_array_t *values,
+                               bool positions, b2nd_array_t *out, int64_t *matched, size_t matched_capacity, size_t budget,
+                               b2nd_exec_report_t *report, b2nd_exec_error_t *error);
+
+/** Stable logical positions for a supplied subset of the input array. */
+BLOSC_EXPORT int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
+                                    size_t nkeys, const int64_t *subset, size_t count, int64_t *positions,
+                                    size_t capacity, size_t scratch_budget);
+#define B2ND_ARGSORT_API 2 /* Larger permutations use temporary sorted runs. */
 /** Stable positions for a 1-D array, with native-order numeric keys in decreasing
  * priority. Offsets are measured in bytes within a record. Output capacity and
  * the working memory budget (including the decoded chunk) are measured in bytes.
- * Keep the input handle stable throughout; positions must not alias input storage. */
+ * The budget excludes fixed stack and standard I/O buffering. Keep the input
+ * handle stable throughout; positions must not alias input storage. */
 BLOSC_EXPORT int b2nd_argsort(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
                               size_t nkeys, int64_t *positions, size_t capacity, size_t scratch_budget);
 

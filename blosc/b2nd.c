@@ -868,7 +868,7 @@ int b2nd_to_cbuffer(const b2nd_array_t *array, void *buffer,
 
 struct b2nd_field_reader_s {
   b2nd_array_t *array;
-  size_t offset, width;
+  size_t offset, width, decodes;
   bool linear, selected;
   int64_t selection_items, start[B2ND_MAX_DIM], step[B2ND_MAX_DIM], length[B2ND_MAX_DIM];
   int64_t cached_chunk, chunk_strides[B2ND_MAX_DIM];
@@ -916,6 +916,10 @@ int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, siz
   return BLOSC2_ERROR_SUCCESS;
 }
 
+size_t b2nd_field_reader_decodes(const b2nd_field_reader_t *reader) {
+  return reader ? reader->decodes : 0;
+}
+
 void b2nd_field_reader_free(b2nd_field_reader_t *r) {
   if (r) free(r->decoded);
   free(r);
@@ -933,6 +937,7 @@ static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t
     if (r->cached_chunk != 0) {
       int rc = blosc2_schunk_decompress_chunk(a->sc, 0, r->decoded, a->sc->chunksize);
       if (rc != a->sc->chunksize) return rc < 0 ? rc : BLOSC2_ERROR_FAILURE;
+      r->decodes++;
       r->cached_chunk = 0;
     }
     for (size_t i = 0; i < count; i++) {
@@ -966,13 +971,18 @@ static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t
       r->cached_chunk = -1;
       int rc = blosc2_schunk_decompress_chunk(a->sc, chunk, r->decoded, a->sc->chunksize);
       if (rc != a->sc->chunksize) return rc < 0 ? rc : BLOSC2_ERROR_FAILURE;
+      r->decodes++;
       r->cached_chunk = chunk;
     }
     size_t byte = (size_t)(block * a->blocknitems + item) * stride + r->offset;
     if (byte > (size_t)a->sc->chunksize || r->width > (size_t)a->sc->chunksize - byte ||
         run - 1 > ((size_t)a->sc->chunksize - byte - r->width) / stride) return BLOSC2_ERROR_INVALID_PARAM;
-    for (size_t j = 0; j < run; j++) {
-      memcpy((uint8_t *)dst + (i + j) * r->width, r->decoded + byte + j * stride, r->width);
+    if (r->width == stride) {
+      memcpy((uint8_t *)dst + i * stride, r->decoded + byte, run * stride);
+    } else {
+      for (size_t j = 0; j < run; j++) {
+        memcpy((uint8_t *)dst + (i + j) * r->width, r->decoded + byte + j * stride, r->width);
+      }
     }
     i += run;
   }
@@ -1029,6 +1039,41 @@ int b2nd_field_reader_read(b2nd_field_reader_t *r, const size_t *indices, size_t
     offset += lanes;
   }
   return 0;
+}
+
+int b2nd_take_rows(b2nd_array_t *src, const int64_t *positions, size_t count,
+                   b2nd_array_t *dst, size_t batch_items) {
+  if (!src || !dst || !src->sc || !dst->sc || src->sc == dst->sc || !batch_items ||
+      src->ndim != 1 || dst->ndim != 1 || src->sc->typesize <= 0 ||
+      src->sc->typesize != dst->sc->typesize || (count && !positions))
+    return BLOSC2_ERROR_INVALID_PARAM;
+  BLOSC_ERROR(refresh_if_stale(src));
+  BLOSC_ERROR(refresh_if_stale(dst));
+  if (dst->shape[0] < 0 || count != (uint64_t)dst->shape[0]) return BLOSC2_ERROR_INVALID_PARAM;
+  if (!count) return 0;
+  if (dst->chunkshape[0] <= 0) return BLOSC2_ERROR_INVALID_PARAM;
+  for (size_t i = 0; i < count; i++) {
+    if (positions[i] < 0 || positions[i] >= src->shape[0]) return BLOSC2_ERROR_INVALID_INDEX;
+  }
+  size_t batch = (size_t)dst->chunkshape[0];
+  if (batch > count) batch = count;
+  if (batch > batch_items) batch = batch_items;
+  size_t width = (size_t)src->sc->typesize;
+  if (batch > SIZE_MAX / width || batch > INT64_MAX / width) return BLOSC2_ERROR_INVALID_PARAM;
+  void *buffer = malloc(batch * width);
+  if (!buffer) return BLOSC2_ERROR_MEMORY_ALLOC;
+  int rc = 0;
+  for (size_t start = 0; start < count;) {
+    int64_t n = (int64_t)(count - start < batch ? count - start : batch);
+    int64_t lo = (int64_t)start, hi = lo + n, bytes = n * (int64_t)width;
+    rc = b2nd_get_sparse_cbuffer(src, n, positions + start, buffer, bytes);
+    if (rc < 0) break;
+    rc = b2nd_set_slice_cbuffer(buffer, &n, bytes, &lo, &hi, dst);
+    if (rc < 0) break;
+    start += (size_t)n;
+  }
+  free(buffer);
+  return rc;
 }
 
 int b2nd_get_sparse_cbuffer(const b2nd_array_t *array, int64_t ncoords,

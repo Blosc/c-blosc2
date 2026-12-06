@@ -1188,6 +1188,39 @@ int main(void) {
   assert(b2nd_argsort(ramp, &offset, &sort_type, 1, order, sizeof(order), 1) < 0);
   assert(b2nd_argsort(ramp, &offset, &sort_type, 1, order, sizeof(order), 1024) == 0);
   for (int i = 0; i < 6; i++) assert(order[i] == 5 - i);
+  /* With a one-row run budget, ties must survive multiple merge passes. */
+  int64_t subset[] = {2, 5, 2, 1, 0, 3};
+  assert(b2nd_argsort_subset(ramp, &offset, &sort_type, 1, subset, 6, order, sizeof(order), 124) == 0);
+  int64_t expected_order[] = {5, 3, 2, 2, 1, 0};
+  assert(memcmp(order, expected_order, sizeof(order)) == 0);
+  subset[0] = 6;
+  assert(b2nd_argsort_subset(ramp, &offset, &sort_type, 1, subset, 6, order, sizeof(order), 124) < 0);
+  b2nd_exec_input_spec_t filter_spec = {"v", B2ND_DTYPE_FLOAT64, 0};
+  b2nd_exec_input_meta_t filter_meta = B2ND_EXEC_INPUT_META_INITIALIZER;
+  filter_meta.ndim = 1;
+  filter_meta.shape[0] = 6;
+  filter_meta.dtype = B2ND_DTYPE_FLOAT64;
+  filter_meta.itemsize = sizeof(double);
+  b2nd_plan_t *filter = NULL;
+  b2nd_schedule_t *selection = NULL;
+  assert(b2nd_plan_from_expr("v > 3", &filter_spec, 1, NULL, NULL, &filter, NULL) == 0);
+  assert(b2nd_schedule_create(filter, &filter_meta, 1, NULL, &selection, NULL) == 0);
+  int64_t empty_shape[] = {0};
+  b2nd_context_t *empty_ctx = b2nd_create_ctx(&storage, 1, empty_shape, chunkshape, blockshape,
+                                              "<f8", DTYPE_NUMPY_FORMAT, NULL, 0);
+  b2nd_array_t *compact = NULL;
+  assert(empty_ctx && b2nd_empty(empty_ctx, &compact) == 0);
+  assert(b2nd_select(selection, ramp, 0, sort_type, x, false, compact, NULL, 0, 1, NULL, NULL) < 0);
+  assert(compact->nitems == 0);
+  assert(b2nd_select(selection, ramp, 0, sort_type, x, false, compact, order, 2, 1024, NULL, NULL) == 0);
+  assert(order[0] == 0 && order[1] == 1);
+  double matches[4];
+  assert(compact->nitems == 4 && b2nd_to_cbuffer(compact, matches, sizeof(matches)) == 0);
+  assert(memcmp(matches, x_vals, sizeof(matches)) == 0);
+  b2nd_free(compact);
+  b2nd_free_ctx(empty_ctx);
+  b2nd_schedule_free(selection);
+  b2nd_plan_free(filter);
   b2nd_free(ramp);
   b2nd_free_ctx(ctx);
 

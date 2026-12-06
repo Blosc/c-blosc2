@@ -248,8 +248,13 @@ BLOSC_EXPORT int b2nd_linspace(b2nd_context_t *ctx, b2nd_array_t **array,
 
 /** Fill the context shape in C order with start + flat_index * step. Inputs must
  * be finite; step may be zero. Dtypes, storage and ownership follow b2nd_linspace. */
-#define B2ND_AFFINE_API 1
+#define B2ND_AFFINE_API 2
 BLOSC_EXPORT int b2nd_affine(b2nd_context_t *ctx, b2nd_array_t **array, double start, double step);
+
+/** Exact integer affine ramp. Results narrow modulo the specified integer dtype. */
+BLOSC_EXPORT int b2nd_integer_affine(b2nd_context_t *ctx, b2nd_array_t **array, int64_t start, int64_t step);
+/** Create a rank-two numeric identity matrix with ones at column - row == k. */
+BLOSC_EXPORT int b2nd_eye(b2nd_context_t *ctx, b2nd_array_t **array, int64_t k);
 
 /**
  * @brief Create start + i * step values in logical C order, excluding stop.
@@ -398,7 +403,7 @@ BLOSC_EXPORT int b2nd_from_cbuffer(b2nd_context_t *ctx, b2nd_array_t **array, co
  */
 BLOSC_EXPORT int b2nd_to_cbuffer(const b2nd_array_t *array, void *buffer, int64_t buffersize);
 
-#define B2ND_FIELD_READER_API 1
+#define B2ND_FIELD_READER_API 2
 typedef struct b2nd_field_reader_s b2nd_field_reader_t;
 
 /** Read a fixed-width field from native record bytes by flat logical index.
@@ -413,6 +418,12 @@ BLOSC_EXPORT int b2nd_field_reader_read(b2nd_field_reader_t *reader, const size_
  * entries. Use length=1 for an indexed axis. Valid until replaced or freed. */
 BLOSC_EXPORT int b2nd_field_reader_select(b2nd_field_reader_t *reader, const int64_t *start,
                                           const int64_t *step, const int64_t *length);
+/** Copy ordered logical rows between distinct rank-one arrays of equal item width.
+ * The caller owns positions and the preallocated output. Writes are batched by
+ * destination chunk, with at most batch_items positions passed to sparse I/O. */
+BLOSC_EXPORT int b2nd_take_rows(b2nd_array_t *src, const int64_t *positions, size_t count,
+                                b2nd_array_t *dst, size_t batch_items);
+BLOSC_EXPORT size_t b2nd_field_reader_decodes(const b2nd_field_reader_t *reader);
 BLOSC_EXPORT void b2nd_field_reader_free(b2nd_field_reader_t *reader);
 
 /**
