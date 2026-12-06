@@ -1292,7 +1292,12 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
             return exec_error(error, ME_ERR_INVALID_ARG, "Extremum of an empty execution domain");
         }
         if ((is_moments_op(plan->root_op) || plan->root_op == B2ND_EXEC_MEAN) && groups &&
-            (!red_count || (double)red_count <= plan->ddof ||
+            (!red_count ||
+#ifdef ME_MOMENTS_SIGNED_DENOMINATOR_API
+             ((double)red_count <= plan->ddof && (plan->info.has_where || !is_moments_op(plan->root_op))) ||
+#else
+             (double)red_count <= plan->ddof ||
+#endif
              (uint64_t)red_count > UINT64_C(9007199254740992))) {
             return exec_error(error, ME_ERR_INVALID_ARG,
                               "Moments require more items than ddof within 2**53");
@@ -1809,8 +1814,15 @@ static bool exec_moments_update(me_dtype dtype, const void *values, size_t count
 }
 
 static bool exec_store_moments(me_dtype out_dtype, const double acc[4], double ddof,
-                               bool is_std, bool masked, void *dst) {
+                               bool is_std, bool masked, void *dst, unsigned *flags) {
     double result = 0.0;
+#ifdef ME_MOMENTS_SIGNED_DENOMINATOR_API
+    if (!masked && acc[0] && ddof >= acc[0]) {
+        if (!me_moments_finish_signed(acc, ddof, is_std, &result, flags)) return false;
+    } else
+#else
+    (void)flags;
+#endif
     if (masked) {
         result = acc[3] / (acc[0] ? acc[0] - ddof : acc[0]);
         if (is_std) result = sqrt(result);
@@ -2564,7 +2576,7 @@ static void exec_run(exec_job *job) {
                     }
                 } else if (is_moments_op(plan->root_op)) {
                     if (!exec_store_moments(plan->info.dtype, mom_state, plan->ddof,
-                                            plan->root_op == B2ND_EXEC_STD, plan->info.has_where, out_ptr)) {
+                                            plan->root_op == B2ND_EXEC_STD, plan->info.has_where, out_ptr, &job->mean_divide_flags)) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL,
                                                  "Moments finalization failed");
                     }
@@ -3247,7 +3259,7 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                 }
             } else if (is_moments_op(plan->root_op)) {
                 if (!exec_store_moments(plan->info.dtype, mom_acc, plan->ddof,
-                                        plan->root_op == B2ND_EXEC_STD, plan->info.has_where, out_ptr)) {
+                                        plan->root_op == B2ND_EXEC_STD, plan->info.has_where, out_ptr, &report->mean_divide_flags)) {
                     status = exec_error(error, ME_ERR_EVAL, "Moments finalization failed");
                 }
             } else {
@@ -3261,6 +3273,9 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                     status = exec_error(error, ME_ERR_EVAL, "Execution scalar store failed");
                 }
             }
+            report->fp.flags |= report->mean_divide_flags;
+            if (status == ME_SUCCESS && (report->fp.flags & raise_mask))
+                status = exec_error(error, ME_ERR_EVAL, "Execution raised floating-point status");
             if (writer && status == ME_SUCCESS) {
                 status = writer->write(writer->context, 0, 1,
                     (me_buffer){&stored, width}, error);
