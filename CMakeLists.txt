@@ -339,7 +339,19 @@ if(NOT DEACTIVATE_ZLIB)
                 URL "https://github.com/zlib-ng/zlib-ng/archive/refs/tags/${BLOSC_ZLIBNG_VERSION}.tar.gz"
                 DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
         endif()
+        # The fetched zlib-ng is merged into libblosc2.a, so it has to be a
+        # static library even when the parent project builds shared libraries.
+        if(DEFINED BUILD_SHARED_LIBS)
+            set(BLOSC_SAVED_BUILD_SHARED_LIBS "${BUILD_SHARED_LIBS}")
+        endif()
+        set(BUILD_SHARED_LIBS OFF)
         FetchContent_MakeAvailable(zlib_ng)
+        if(DEFINED BLOSC_SAVED_BUILD_SHARED_LIBS)
+            set(BUILD_SHARED_LIBS "${BLOSC_SAVED_BUILD_SHARED_LIBS}")
+            unset(BLOSC_SAVED_BUILD_SHARED_LIBS)
+        else()
+            unset(BUILD_SHARED_LIBS)
+        endif()
 
         set(HAVE_ZLIB_NG TRUE)
         set(ZLIB_NG_FETCHED TRUE)
