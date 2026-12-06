@@ -37,7 +37,8 @@ static void stage_diag(b2nd_exec_stage_diagnostic *diag, size_t stage, uint32_t 
 }
 
 static bool stage_reduction(b2nd_exec_op op) {
-    return (op >= B2ND_EXEC_MIN && op <= B2ND_EXEC_STD) || op == B2ND_EXEC_MEAN;
+    return (op >= B2ND_EXEC_MIN && op <= B2ND_EXEC_STD) || op == B2ND_EXEC_MEAN ||
+        op == B2ND_EXEC_CUMULATIVE_SUM || op == B2ND_EXEC_CUMULATIVE_PROD;
 }
 
 static void stage_region(const b2nd_exec_descriptor *d, uint32_t root,

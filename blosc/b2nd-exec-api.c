@@ -379,6 +379,8 @@ static b2nd_reduction_kind_t exec_op_to_public_reducer(b2nd_exec_op op, me_reduc
     case B2ND_EXEC_VAR: return B2ND_REDUCTION_VAR;
     case B2ND_EXEC_STD: return B2ND_REDUCTION_STD;
     case B2ND_EXEC_MEAN: return B2ND_REDUCTION_MEAN;
+    case B2ND_EXEC_CUMULATIVE_SUM: return B2ND_REDUCTION_CUMULATIVE_SUM;
+    case B2ND_EXEC_CUMULATIVE_PROD: return B2ND_REDUCTION_CUMULATIVE_PROD;
     default: break;
   }
   switch (kind) {
@@ -406,6 +408,8 @@ static bool public_reducer_to_exec_op(b2nd_reduction_kind_t kind, b2nd_exec_op *
     case B2ND_REDUCTION_VAR: *out = B2ND_EXEC_VAR; return true;
     case B2ND_REDUCTION_STD: *out = B2ND_EXEC_STD; return true;
     case B2ND_REDUCTION_MEAN: *out = B2ND_EXEC_MEAN; return true;
+    case B2ND_REDUCTION_CUMULATIVE_SUM: *out = B2ND_EXEC_CUMULATIVE_SUM; return true;
+    case B2ND_REDUCTION_CUMULATIVE_PROD: *out = B2ND_EXEC_CUMULATIVE_PROD; return true;
     default: return false;
   }
 }
@@ -513,6 +517,7 @@ static void api_fill_plan_info(const b2nd_exec_plan_info *native, size_t nstages
   out->has_axes = native->has_axes;
   out->keepdims = native->keepdims;
   out->has_initial = native->has_initial;
+  out->include_initial = native->include_initial;
   out->has_where = native->has_where;
   out->naxes = native->naxes;
   if (native->naxes && native->naxes <= B2ND_EXEC_MAX_RANK) {
@@ -623,6 +628,7 @@ static b2nd_exec_status_t api_convert_reduce_opts(const b2nd_reduce_options_t *p
     memcpy(native_out->axes, pub->axes, pub->naxes * sizeof(int));
   }
   native_out->keepdims = pub->keepdims;
+  native_out->include_initial = pub->include_initial;
   native_out->has_initial = pub->has_initial;
   native_out->initial_dtype = init_dtype;
   native_out->initial_category = pub->initial_category == B2ND_CAPTURE_WEAK
@@ -885,7 +891,7 @@ b2nd_exec_status_t b2nd_plan_from_graph(const b2nd_exec_graph_t *graph,
       return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, (uint32_t)i, SIZE_MAX,
                            "Invalid graph node struct_size");
     }
-    if ((int)n.op < (int)B2ND_OP_INPUT || (int)n.op > (int)B2ND_OP_MEAN) {
+    if ((int)n.op < (int)B2ND_OP_INPUT || (int)n.op > (int)B2ND_OP_CUMULATIVE_PROD) {
       free(native);
       return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, (uint32_t)i, SIZE_MAX,
                            "Invalid graph node op");
@@ -911,6 +917,7 @@ b2nd_exec_status_t b2nd_plan_from_graph(const b2nd_exec_graph_t *graph,
     native[i].naxes = n.naxes;
     memcpy(native[i].axes, n.axes, sizeof(native[i].axes));
     native[i].keepdims = n.keepdims;
+    native[i].include_initial = n.include_initial;
     native[i].has_initial = n.has_initial;
     native[i].initial_dtype = init_dt;
     native[i].initial_category = n.initial_category == B2ND_CAPTURE_WEAK
@@ -2270,10 +2277,13 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
   if (schedule->automatic && out_op.kind == B2ND_OUTPUT_VIEW &&
       !has_array && !has_source && !schedule->is_staged && !schedule->is_partition) {
     uintptr_t dst = (uintptr_t)out_op.as.view.base;
+    b2nd_exec_output_view native_output;
+    api_fill_native_output_view(&out_op.as.view, &native_output);
     for (size_t i = 0; i < ninputs; i++) {
       uintptr_t src = (uintptr_t)views[i].base;
       bool overlaps = dst <= src ? src - dst < out_op.as.view.capacity : dst - src < views[i].capacity;
-      if (overlaps && views[i].capacity && out_op.as.view.capacity) {
+      if (overlaps && views[i].capacity && out_op.as.view.capacity &&
+          !b2nd_exec_scan_input_alias_safe(schedule->single, i, &views[i], &native_output)) {
         out_op.as.view.allow_alias = true;
         out_op.as.view.staging_budget = ropts.max_output_bytes;
       }
@@ -2283,7 +2293,8 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
     size_t useful = sinfo.nitems / (128 * 1024);
     if (!useful) useful = 1;
     if (useful > 32) useful = 32;
-    bool parallel = pinfo.partitionable || (sinfo.pairwise_sum && !pinfo.has_where && !pinfo.has_axes);
+    bool parallel = pinfo.partitionable || b2nd_exec_schedule_groups_partitionable(schedule->single) ||
+        (sinfo.pairwise_sum && !pinfo.has_where && !pinfo.has_axes);
     if (sinfo.pairwise_sum) {
       /* Preserve fixed leaves when an operand needs broadcast traversal. */
       for (size_t i = 0; i < ninputs; i++) {

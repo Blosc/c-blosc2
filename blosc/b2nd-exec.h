@@ -68,7 +68,7 @@ typedef enum {
     B2ND_EXEC_FLOORDIV, B2ND_EXEC_MOD, B2ND_EXEC_POWER,
     B2ND_EXEC_LSHIFT, B2ND_EXEC_RSHIFT,
     B2ND_EXEC_INVERT, B2ND_EXEC_NOT, B2ND_EXEC_AND, B2ND_EXEC_OR, B2ND_EXEC_SELECT,
-    B2ND_EXEC_POS, B2ND_EXEC_MEAN
+    B2ND_EXEC_POS, B2ND_EXEC_MEAN, B2ND_EXEC_CUMULATIVE_SUM, B2ND_EXEC_CUMULATIVE_PROD
 } b2nd_exec_op;
 
 typedef struct {
@@ -96,6 +96,7 @@ typedef struct {
     char function[32]; /* Identifier only; numerical arity/inference are core-owned. */
     bool has_where;
     uint32_t where; /* Earlier Boolean input node; never an interchange reference. */
+    bool include_initial;
 } b2nd_exec_node;
 
 typedef struct {
@@ -157,6 +158,7 @@ typedef struct {
     const char *fp_mode; /* Effective immutable core preparation policy. */
     const char *math_backend;
     const char *sleef_accuracy;
+    bool include_initial;
 } b2nd_exec_plan_info;
 
 typedef struct {
@@ -239,6 +241,7 @@ typedef struct {
     me_capture_category initial_category;
     uint8_t initial_scalar[16];
     size_t initial_size;
+    bool include_initial;
 } b2nd_exec_reduce_opts;
 
 /* Optional resident Boolean mask is appended after the kernel's input slots.

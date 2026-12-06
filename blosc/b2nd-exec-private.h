@@ -4,6 +4,10 @@
 #include "b2nd-exec.h"
 
 const me_kernel *b2nd_exec_plan_borrow_map_kernel(const b2nd_exec_plan *plan);
+bool b2nd_exec_schedule_groups_partitionable(const b2nd_exec_schedule *schedule);
+bool b2nd_exec_scan_input_alias_safe(const b2nd_exec_schedule *schedule, size_t slot,
+                                     const b2nd_exec_view *input,
+                                     const b2nd_exec_output_view *output);
 
 /* Shared descriptor validation; staged admission additionally validates its
  * supported region topology before preparing any child kernels. */

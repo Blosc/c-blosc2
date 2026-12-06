@@ -124,7 +124,10 @@ typedef enum {
   B2ND_OP_OR = 36,
   B2ND_OP_SELECT = 37,
   B2ND_OP_POS = 38,
-  B2ND_OP_MEAN = 39
+  B2ND_OP_MEAN = 39,
+  /* Prefix nodes accept one axis; no axes flattens the logical C-order domain. */
+  B2ND_OP_CUMULATIVE_SUM = 40,
+  B2ND_OP_CUMULATIVE_PROD = 41
 } b2nd_exec_op_t;
 
 typedef enum {
@@ -180,6 +183,7 @@ typedef enum {
 #define B2ND_EXEC_AUTOMATIC_SCHEDULE_API 1
 #define B2ND_EXEC_REDUCTION_SINK_API 1
 #define B2ND_EXEC_STRIDED_STORAGE_OUTPUT_API 1
+#define B2ND_EXEC_SCAN_API 1
 
 typedef enum {
   B2ND_REDUCTION_NONE = 0,
@@ -193,7 +197,11 @@ typedef enum {
   B2ND_REDUCTION_ARGMAX = 8,
   B2ND_REDUCTION_VAR = 9,
   B2ND_REDUCTION_STD = 10,
-  B2ND_REDUCTION_MEAN = 11
+  B2ND_REDUCTION_MEAN = 11,
+  /* Ordered prefixes: one explicit axis preserves rank; no axes flattens C order.
+   * Independent groups may run concurrently. Masks and keepdims are unsupported. */
+  B2ND_REDUCTION_CUMULATIVE_SUM = 12,
+  B2ND_REDUCTION_CUMULATIVE_PROD = 13
 } b2nd_reduction_kind_t;
 
 typedef enum {
@@ -310,11 +318,12 @@ typedef struct {
   b2nd_exec_dtype_t accumulator;
   uint32_t reserved;
   double ddof;
+  bool include_initial; /* Scans optionally emit the initial accumulator. */
 } b2nd_reduce_options_t;
 
 #define B2ND_REDUCE_OPTIONS_INITIALIZER \
   {sizeof(b2nd_reduce_options_t), B2ND_REDUCTION_NONE, false, false, false, false, \
-   0, {0}, B2ND_DTYPE_AUTO, B2ND_CAPTURE_TYPED, {0}, 0, B2ND_DTYPE_AUTO, 0, 0.0}
+   0, {0}, B2ND_DTYPE_AUTO, B2ND_CAPTURE_TYPED, {0}, 0, B2ND_DTYPE_AUTO, 0, 0.0, false}
 #define B2ND_REDUCE_OPTIONS_V1_SIZE \
   (offsetof(b2nd_reduce_options_t, ddof) + sizeof(((b2nd_reduce_options_t *)0)->ddof))
 
@@ -364,12 +373,13 @@ typedef struct {
   uint32_t reserved;
   double ddof;
   char function[32];
+  bool include_initial; /* Scans prepend the identity to each prefix group. */
 } b2nd_exec_node_t;
 
 #define B2ND_EXEC_NODE_INITIALIZER \
   {sizeof(b2nd_exec_node_t), 0, B2ND_OP_INPUT, {0, 0, 0}, 0, 0, B2ND_DTYPE_AUTO, 0, \
    {0}, 0, B2ND_CAPTURE_TYPED, false, false, false, false, 0, {0}, B2ND_DTYPE_AUTO, \
-   B2ND_CAPTURE_TYPED, {0}, 0, 0, 0, 0.0, {0}}
+   B2ND_CAPTURE_TYPED, {0}, 0, 0, 0, 0.0, {0}, false}
 #define B2ND_EXEC_NODE_V1_SIZE \
   (offsetof(b2nd_exec_node_t, function) + sizeof(((b2nd_exec_node_t *)0)->function))
 
@@ -557,13 +567,14 @@ typedef struct {
   b2nd_fp_mode_t fp_mode;
   b2nd_math_backend_t math_backend;
   b2nd_math_accuracy_t math_accuracy;
+  bool include_initial;
 } b2nd_plan_info_t;
 
 #define B2ND_PLAN_INFO_INITIALIZER \
   {sizeof(b2nd_plan_info_t), B2ND_DTYPE_AUTO, 0, 0, 0, false, false, false, false, \
    B2ND_CARDINALITY_INFER, 0, B2ND_DTYPE_AUTO, 0, B2ND_REDUCTION_NONE, 0, false, \
    false, false, false, 0, {0}, 0, B2ND_FP_MODE_DEFAULT, B2ND_MATH_DEFAULT, \
-   B2ND_ACCURACY_DEFAULT}
+   B2ND_ACCURACY_DEFAULT, false}
 #define B2ND_PLAN_INFO_V1_SIZE \
   (offsetof(b2nd_plan_info_t, math_accuracy) + sizeof(((b2nd_plan_info_t *)0)->math_accuracy))
 

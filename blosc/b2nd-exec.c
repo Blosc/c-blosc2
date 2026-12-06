@@ -103,8 +103,8 @@ static me_reduction_kind reduction_kind(b2nd_exec_op op) {
     switch (op) {
         case B2ND_EXEC_MIN: return ME_REDUCTION_MIN;
         case B2ND_EXEC_MAX: return ME_REDUCTION_MAX;
-        case B2ND_EXEC_SUM: case B2ND_EXEC_MEAN: return ME_REDUCTION_SUM;
-        case B2ND_EXEC_PROD: return ME_REDUCTION_PROD;
+        case B2ND_EXEC_SUM: case B2ND_EXEC_MEAN: case B2ND_EXEC_CUMULATIVE_SUM: return ME_REDUCTION_SUM;
+        case B2ND_EXEC_PROD: case B2ND_EXEC_CUMULATIVE_PROD: return ME_REDUCTION_PROD;
         case B2ND_EXEC_ANY: return ME_REDUCTION_ANY;
         case B2ND_EXEC_ALL: return ME_REDUCTION_ALL;
         default: return ME_REDUCTION_NONE;
@@ -117,6 +117,10 @@ static bool is_argextrema_op(b2nd_exec_op op) {
 
 static bool is_moments_op(b2nd_exec_op op) {
     return op == B2ND_EXEC_VAR || op == B2ND_EXEC_STD;
+}
+
+static bool is_scan_op(b2nd_exec_op op) {
+    return op == B2ND_EXEC_CUMULATIVE_SUM || op == B2ND_EXEC_CUMULATIVE_PROD;
 }
 
 static bool is_reduction_op(b2nd_exec_op op) {
@@ -240,7 +244,8 @@ me_status b2nd_exec_validate_descriptor(const b2nd_exec_descriptor *d,
             case B2ND_EXEC_SUM: case B2ND_EXEC_PROD:
             case B2ND_EXEC_ANY: case B2ND_EXEC_ALL:
             case B2ND_EXEC_ARGMIN: case B2ND_EXEC_ARGMAX:
-            case B2ND_EXEC_VAR: case B2ND_EXEC_STD: case B2ND_EXEC_MEAN: arity = 1; break;
+            case B2ND_EXEC_VAR: case B2ND_EXEC_STD: case B2ND_EXEC_MEAN:
+            case B2ND_EXEC_CUMULATIVE_SUM: case B2ND_EXEC_CUMULATIVE_PROD: arity = 1; break;
             case B2ND_EXEC_CAST: case B2ND_EXEC_INVERT: case B2ND_EXEC_NOT:
             case B2ND_EXEC_POS: arity = 1; break;
             case B2ND_EXEC_ADD: case B2ND_EXEC_SUBTRACT: case B2ND_EXEC_MULTIPLY:
@@ -305,7 +310,7 @@ me_status b2nd_exec_validate_descriptor(const b2nd_exec_descriptor *d,
             }
         } else if (n->op == B2ND_EXEC_SUM || n->op == B2ND_EXEC_PROD ||
                    n->op == B2ND_EXEC_MIN || n->op == B2ND_EXEC_MAX ||
-                   is_moments_op(n->op) || n->op == B2ND_EXEC_MEAN) {
+                   is_moments_op(n->op) || n->op == B2ND_EXEC_MEAN || is_scan_op(n->op)) {
             if (n->dtype != ME_AUTO &&
                 (!numeric_width(n->dtype) || n->itemsize != numeric_width(n->dtype) || n->scalar_size)) {
                 return exec_error(error, ME_ERR_SIGNATURE, "Invalid typed reduction dtype");
@@ -315,6 +320,12 @@ me_status b2nd_exec_validate_descriptor(const b2nd_exec_descriptor *d,
             }
         } else if (n->dtype != ME_AUTO || n->itemsize || n->scalar_size) {
             return exec_error(error, ME_ERR_UNSUPPORTED, "Operation dtype constraints are not yet supported");
+        }
+        if (n->include_initial && !is_scan_op(n->op)) {
+            return exec_error(error, ME_ERR_INVALID_ARG, "include_initial requires a scan");
+        }
+        if (is_scan_op(n->op) && (n->has_where || n->keepdims)) {
+            return exec_error(error, ME_ERR_UNSUPPORTED, "Scans do not accept masks or keepdims");
         }
         if (is_reduction_op(n->op)) {
             if (n->has_where) {
@@ -600,6 +611,7 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
     plan->root = d->root;
     plan->root_op = d->nodes[d->root].op;
     plan->requested_dtype = is_reduction_op(plan->root_op) ? d->nodes[d->root].dtype : ME_AUTO;
+    plan->info.include_initial = d->nodes[d->root].include_initial;
     plan->ddof = d->nodes[d->root].ddof;
     plan->info.ninputs = d->ninputs;
     plan->info.reducer = reduction_kind(plan->root_op);
@@ -610,7 +622,8 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
         plan->info.where_slot = plan->mask_slot;
     }
     /* Integer sums may partition; ordered floating sums/products stay serial. */
-    plan->info.partitionable = plan->info.reducer != ME_REDUCTION_PROD && !plan->info.has_where;
+    plan->info.partitionable = plan->info.reducer != ME_REDUCTION_PROD &&
+        !is_scan_op(plan->root_op) && !plan->info.has_where;
     uint32_t map = plan->info.reduction ? d->nodes[d->root].args[0] : d->root;
     plan->info.identity = d->nodes[map].op == B2ND_EXEC_INPUT;
     plan->direct_slot = plan->info.identity ? d->nodes[map].slot : 0;
@@ -707,6 +720,9 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
             info.cardinality != ME_ELEMENTWISE || info.context_ndim)) {
             status = exec_error(error, ME_ERR_UNSUPPORTED, "Unsupported execution map result");
         }
+        if (status == ME_SUCCESS && is_scan_op(plan->root_op) && plan->requested_dtype == ME_AUTO) {
+            plan->requested_dtype = exec_accumulator_dtype(info.output_dtype, plan->info.reducer, ME_AUTO);
+        }
         if (status == ME_SUCCESS && plan->root_op == B2ND_EXEC_MEAN && plan->requested_dtype == ME_AUTO) {
             plan->requested_dtype = info.output_dtype == ME_FLOAT32 ? ME_FLOAT32 : ME_FLOAT64;
         }
@@ -800,6 +816,10 @@ me_status b2nd_exec_prepare_kernel_ex(me_kernel **kernel, bool take_ownership,
         return exec_error(error, ME_ERR_INVALID_ARG, "Invalid kernel reduction operation");
     }
     me_reduction_kind reducer = reduction_kind(root_op);
+    if ((opts && opts->include_initial && !is_scan_op(root_op)) ||
+        (is_scan_op(root_op) && (has_where || (opts && opts->keepdims)))) {
+        return exec_error(error, ME_ERR_INVALID_ARG, "Invalid scan options");
+    }
     if (!is_red && (has_where || accumulator != ME_AUTO || ddof != 0.0 ||
                     (opts && (opts->has_axes || opts->naxes || opts->keepdims || opts->has_initial)))) {
         return exec_error(error, ME_ERR_INVALID_ARG, "Unexpected reduction options on non-reduction plan");
@@ -855,17 +875,21 @@ me_status b2nd_exec_prepare_kernel_ex(me_kernel **kernel, bool take_ownership,
             return exec_error(error, ME_ERR_SIGNATURE, "Mean requires a floating output dtype");
         }
     }
+    if (is_scan_op(root_op) && accumulator == ME_AUTO) {
+        accumulator = exec_accumulator_dtype(info.output_dtype, reducer, ME_AUTO);
+    }
     b2nd_exec_plan *plan = calloc(1, sizeof(*plan));
     if (!plan) {
         return exec_error(error, ME_ERR_OOM, "Cannot allocate execution plan");
     }
+    plan->info.include_initial = opts && opts->include_initial;
     plan->root_op = root_op;
     plan->requested_dtype = is_red ? accumulator : ME_AUTO;
     plan->ddof = ddof;
     plan->info.ninputs = count;
     plan->info.reducer = reducer;
     plan->info.reduction = is_red;
-    plan->info.partitionable = reducer != ME_REDUCTION_PROD &&
+    plan->info.partitionable = reducer != ME_REDUCTION_PROD && !is_scan_op(root_op) &&
         !has_where && me_kernel_is_partitionable(*kernel);
     result_info(&plan->info, root_op, accumulator, &info);
     if (!is_red) {
@@ -1078,6 +1102,9 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
             }
         }
     }
+    if (is_scan_op(plan->root_op) && plan->info.has_axes && plan->info.naxes != 1) {
+        return exec_error(error, ME_ERR_INVALID_ARG, "Scans require one axis");
+    }
     bool reduced_axis[B2ND_EXEC_MAX_RANK] = {0};
     bool suffix = true;
     size_t output_ndim = out_ndim;
@@ -1126,6 +1153,31 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
             }
         }
         output_items = groups;
+        if (is_scan_op(plan->root_op) && !plan->info.has_axes) {
+            if (items > (size_t)INT64_MAX - (plan->info.include_initial ? 1 : 0)) {
+                return exec_error(error, ME_ERR_INVALID_ARG, "Scan output size overflow");
+            }
+            output_ndim = 1;
+            output_items = items + (plan->info.include_initial ? 1 : 0);
+            output_shape[0] = (int64_t)output_items;
+        } else if (is_scan_op(plan->root_op)) {
+            output_ndim = out_ndim;
+            output_items = 1;
+            for (size_t a = 0; a < out_ndim; a++) {
+                int64_t extent = out_shape[a];
+                if (reduced_axis[a] && plan->info.include_initial) {
+                    if (extent == INT64_MAX) {
+                        return exec_error(error, ME_ERR_INVALID_ARG, "Scan output size overflow");
+                    }
+                    extent++;
+                }
+                if (extent && output_items > SIZE_MAX / (uint64_t)extent) {
+                    return exec_error(error, ME_ERR_INVALID_ARG, "Scan output size overflow");
+                }
+                output_shape[a] = extent;
+                output_items *= (size_t)extent;
+            }
+        }
         if ((plan->info.reducer == ME_REDUCTION_MIN || plan->info.reducer == ME_REDUCTION_MAX ||
              is_argextrema_op(plan->root_op)) &&
             !plan->info.has_initial && !red_count && groups) {
@@ -1159,6 +1211,11 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
             return exec_error(error, ME_ERR_INVALID_ARG, "Execution conversion tile size overflow");
         }
         mapped = ((mapped + 7) & ~(size_t)7) + lanes * plan->uncast_width;
+        if (mapped > SIZE_MAX - 7) {
+            return exec_error(error, ME_ERR_INVALID_ARG, "Execution mapped alignment overflow");
+        }
+        /* Every worker's cast result must retain its natural alignment. */
+        mapped = (mapped + 7) & ~(size_t)7;
     }
     if (mapped > max_mapped_bytes) {
         return exec_error(error, ME_ERR_INVALID_ARG, "Execution mapped tile budget exceeded");
@@ -2014,6 +2071,70 @@ static int exec_pairwise_masked(exec_job *job, me_pairwise_sum_state *state,
     return ME_PAIRWISE_SUM_SUCCESS;
 }
 
+static void exec_scan_tile(me_dtype dtype, bool product, const void *values, size_t count,
+                            bool initialize, uint64_t *state, unsigned char *output, int64_t stride) {
+    if (initialize && count) {
+        size_t width = numeric_width(dtype);
+        /* Prefixes seed from the first value, preserving signed zero and NaN bits. */
+        memcpy(output, values, width);
+        load_scalar_u64(dtype, values, state);
+        if (count == 1) return;
+        values = (const unsigned char *)values + width;
+        output += stride;
+        count--;
+    }
+#define SCAN_LOOP(T, UPDATE) do { \
+    T acc; \
+    me_reduce_store_scalar(dtype, *state, &acc); \
+    for (size_t lane = 0; lane < count; lane++) { \
+        T value; \
+        memcpy(&value, (const unsigned char *)values + lane * sizeof(T), sizeof(T)); \
+        acc = (UPDATE); \
+        memcpy(output, &acc, sizeof(T)); \
+        if (lane + 1 < count) output += stride; \
+    } \
+    load_scalar_u64(dtype, &acc, state); \
+} while (0)
+#define SCAN_INTEGER(T) SCAN_LOOP(T, (T)(product ? (uint64_t)acc * (uint64_t)value : \
+                                                     (uint64_t)acc + (uint64_t)value))
+    switch (dtype) {
+        case ME_BOOL: SCAN_LOOP(uint8_t, product ? (acc && value) : (acc || value)); break;
+        case ME_INT8: case ME_UINT8: SCAN_INTEGER(uint8_t); break;
+        case ME_INT16: case ME_UINT16: SCAN_INTEGER(uint16_t); break;
+        case ME_INT32: case ME_UINT32: SCAN_INTEGER(uint32_t); break;
+        case ME_INT64: case ME_UINT64: SCAN_INTEGER(uint64_t); break;
+        case ME_FLOAT32: SCAN_LOOP(float, product ? acc * value : acc + value); break;
+        case ME_FLOAT64: SCAN_LOOP(double, product ? acc * value : acc + value); break;
+        default: break; /* Real scalar widths are validated at preparation. */
+    }
+#undef SCAN_INTEGER
+#undef SCAN_LOOP
+}
+
+static size_t exec_scan_offset(const b2nd_exec_schedule *schedule,
+                               const b2nd_exec_output_view *output, size_t group,
+                               size_t position, size_t *axis_out) {
+    if (!schedule->plan->info.has_axes) {
+        *axis_out = 0;
+        return output_offset(output, 1, schedule->info.output_shape, position);
+    }
+    size_t coords[B2ND_EXEC_MAX_RANK] = {0};
+    for (size_t a = schedule->info.ndim; a-- > 0;) {
+        if (schedule->reduced_axis[a]) {
+            coords[a] = position;
+            *axis_out = a;
+        } else {
+            coords[a] = group % (size_t)schedule->info.shape[a];
+            group /= (size_t)schedule->info.shape[a];
+        }
+    }
+    size_t linear = 0;
+    for (size_t a = 0; a < schedule->info.ndim; a++) {
+        linear = linear * (size_t)schedule->info.output_shape[a] + coords[a];
+    }
+    return output_offset(output, schedule->info.output_ndim, schedule->info.output_shape, linear);
+}
+
 static void exec_run(exec_job *job) {
     const b2nd_exec_schedule *schedule = job->schedule;
     const b2nd_exec_plan *plan = schedule->plan;
@@ -2041,7 +2162,7 @@ static void exec_run(exec_job *job) {
             return;
         }
     }
-    if (plan->info.reduction && groups > 1) {
+    if (plan->info.reduction && (groups > 1 || is_scan_op(plan->root_op))) {
         size_t tiles_g = (red_count && tile_items) ?
             (red_count + tile_items - 1) / tile_items : 0;
         for (size_t g = job->start; g < job->end && job->status == ME_SUCCESS; g++) {
@@ -2051,6 +2172,12 @@ static void exec_run(exec_job *job) {
             me_argextrema_state arg_state = {0};
             double mom_state[4] = {0};
             size_t selected = 0;
+            if (is_scan_op(plan->root_op) && plan->info.include_initial) {
+                size_t axis = 0;
+                size_t offset = exec_scan_offset(schedule, job->out_view, g, 0, &axis);
+                me_reduce_store_scalar(plan->info.dtype, acc,
+                    (unsigned char *)job->out_view->base + offset);
+            }
             me_pairwise_sum_state pw;
             if (pairwise && me_pairwise_sum_init(&pw, plan->info.dtype) != ME_PAIRWISE_SUM_SUCCESS) {
                 job->status = exec_error(&job->error, ME_ERR_EVAL, "Cannot initialize pairwise sum");
@@ -2064,7 +2191,14 @@ static void exec_run(exec_job *job) {
                 if (job->status != ME_SUCCESS) {
                     break;
                 }
-                if (pairwise) {
+                if (is_scan_op(plan->root_op)) {
+                    size_t axis = 0;
+                    size_t offset = exec_scan_offset(schedule, job->out_view, g,
+                        pos + (plan->info.include_initial ? 1 : 0), &axis);
+                    exec_scan_tile(plan->info.dtype, plan->root_op == B2ND_EXEC_CUMULATIVE_PROD,
+                        values, count, pos == 0 && !plan->info.has_initial, &acc,
+                        (unsigned char *)job->out_view->base + offset, job->out_view->strides[axis]);
+                } else if (pairwise) {
                     if (exec_pairwise_masked(job, &pw, values, count, &selected) != ME_PAIRWISE_SUM_SUCCESS) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL, "Pairwise sum update failed");
                         break;
@@ -2089,7 +2223,7 @@ static void exec_run(exec_job *job) {
                     job->tiles++;
                 }
             }
-            if (job->status == ME_SUCCESS) {
+            if (job->status == ME_SUCCESS && !is_scan_op(plan->root_op)) {
                 size_t out_off = job->scatter ?
                     output_offset(job->out_view, schedule->info.output_ndim,
                                   schedule->info.output_shape, g) :
@@ -2268,6 +2402,40 @@ static void exec_combine(b2nd_exec_report *report, const exec_job *jobs, size_t 
     }
 }
 
+bool b2nd_exec_schedule_groups_partitionable(const b2nd_exec_schedule *schedule) {
+    if (!schedule) return false;
+    const b2nd_exec_plan *plan = schedule->plan;
+    return plan->info.reduction && schedule->info.reduction_groups > 1 && !plan->info.has_where &&
+        (plan->info.identity || (plan->kernel && me_kernel_is_partitionable(plan->kernel))) &&
+        (!plan->cast_kernel || me_kernel_is_partitionable(plan->cast_kernel));
+}
+
+bool b2nd_exec_scan_input_alias_safe(const b2nd_exec_schedule *schedule, size_t slot,
+                                     const b2nd_exec_view *input,
+                                     const b2nd_exec_output_view *output) {
+    const b2nd_exec_plan *plan = schedule->plan;
+    const b2nd_exec_input_meta *meta = &schedule->inputs[slot];
+    if (!is_scan_op(plan->root_op) || plan->info.include_initial ||
+        !schedule->matches_shape[slot] || meta->itemsize != plan->info.itemsize ||
+        input->offset > UINTPTR_MAX - (uintptr_t)input->base ||
+        output->offset > UINTPTR_MAX - (uintptr_t)output->base ||
+        (uintptr_t)input->base + input->offset != (uintptr_t)output->base + output->offset) {
+        return false;
+    }
+    /* A mapped tile consumes every input before writing these same logical positions. */
+    if (!plan->info.has_axes) {
+        return view_contiguous(input, meta) &&
+            output_contiguous(output, schedule->info.output_ndim,
+                              schedule->info.output_shape, plan->info.itemsize);
+    }
+    for (size_t a = 0; a < meta->ndim; a++) {
+        if (meta->shape[a] > 1 && input->strides[a] != output->strides[a]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
                                     const b2nd_exec_view *inputs,
                                     const bool *is_reader, size_t ninputs,
@@ -2316,7 +2484,8 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
         if (!planned && !planned_output &&
             inputs[i].capacity && output_bytes && output->capacity &&
             (uintptr_t)inputs[i].base < (uintptr_t)output->base + output->capacity &&
-            (uintptr_t)output->base < (uintptr_t)inputs[i].base + inputs[i].capacity) {
+            (uintptr_t)output->base < (uintptr_t)inputs[i].base + inputs[i].capacity &&
+            !b2nd_exec_scan_input_alias_safe(schedule, i, &inputs[i], output)) {
             return exec_error(error, ME_ERR_UNSUPPORTED, "Aliased execution output is not yet supported");
         }
         direct[i] = schedule->suffix_reduction && schedule->matches_shape[i] &&
@@ -2379,7 +2548,7 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
     if (out_gather) *out_gather = per_job_gather;
     size_t groups = schedule->info.reduction_groups;
     size_t red_count = schedule->info.reduction_lanes;
-    size_t work_items = (plan->info.reduction && groups > 1) ? groups :
+    size_t work_items = (plan->info.reduction && (groups > 1 || is_scan_op(plan->root_op))) ? groups :
         ((plan->info.reduction && !groups) ? 0 :
          (schedule->info.tile_items ?
           ((plan->info.reduction ? red_count : items) + schedule->info.tile_items - 1) /
@@ -2399,9 +2568,7 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
         (((schedule->info.tile_items / ME_PAIRWISE_SUM_LEAF_ITEMS) &
           ((schedule->info.tile_items / ME_PAIRWISE_SUM_LEAF_ITEMS) - 1)) == 0);
     /* Each group retains its serial arithmetic order on an independent job. */
-    bool parallel_groups = groups > 1 && !plan->info.has_where &&
-        (plan->info.identity || (plan->kernel && me_kernel_is_partitionable(plan->kernel))) &&
-        (!plan->cast_kernel || me_kernel_is_partitionable(plan->cast_kernel));
+    bool parallel_groups = b2nd_exec_schedule_groups_partitionable(schedule);
     if (ntasks > 1 && parallel_pairwise && work_items > 1) {
         /* Align worker boundaries to a power-of-2 tile step so each worker's
          * pairwise carry tree merges bit-for-bit identically to serial order. */
@@ -2537,7 +2704,7 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
         free(parts);
         return exec_error(error, ME_ERR_OOM, "Cannot allocate execution jobs");
     }
-    bool single_group_acc = plan->info.reduction && groups == 1 && ntasks == 1;
+    bool single_group_acc = plan->info.reduction && !is_scan_op(plan->root_op) && groups == 1 && ntasks == 1;
     bool parallel_pw = ntasks > 1 && schedule->info.pairwise_sum && groups == 1;
     size_t grain = 1, units = work_items;
     if (parallel_pw) {
@@ -2614,7 +2781,7 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
             }
         }
     }
-    if (status == ME_SUCCESS && plan->info.reduction && groups == 1) {
+    if (status == ME_SUCCESS && plan->info.reduction && !is_scan_op(plan->root_op) && groups == 1) {
         uint64_t result = initial_val;
         me_argextrema_state arg_acc = {0};
         double mom_acc[4] = {0};

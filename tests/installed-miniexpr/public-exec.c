@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -229,6 +230,459 @@ static void strided_storage_output_contract(void) {
   free(buffer);
 }
 
+static size_t scan_test_index(const int64_t *shape, int axis, size_t group, size_t position) {
+  size_t coordinates[3] = {0};
+  for (int d = 2; d >= 0; d--) {
+    if (d == axis) coordinates[d] = position;
+    else {
+      coordinates[d] = group % (size_t)shape[d];
+      group /= (size_t)shape[d];
+    }
+  }
+  return (coordinates[0] * (size_t)shape[1] + coordinates[1]) * (size_t)shape[2] + coordinates[2];
+}
+
+static void check_scans(void) {
+  int64_t shape[] = {2, 5, 3};
+  int32_t chunks[] = {1, 3, 2}, blocks[] = {1, 2, 1};
+  for (int kind = 0; kind < 5; kind++) {
+    b2nd_exec_dtype_t source_dtype = kind == 1 ? B2ND_DTYPE_FLOAT32 :
+        kind == 2 ? B2ND_DTYPE_FLOAT64 : kind == 4 ? B2ND_DTYPE_BOOL : B2ND_DTYPE_INT16;
+    b2nd_exec_dtype_t target_dtype = kind == 3 ? B2ND_DTYPE_INT64 : source_dtype;
+    size_t input_width = kind == 1 ? 4 : kind == 2 ? 8 : kind == 4 ? 1 : 2;
+    size_t width = kind == 3 ? 8 : input_width;
+    unsigned char values[30 * 8] = {0};
+    const char *dtype = kind == 1 ? "=f4" : kind == 2 ? "=f8" : kind == 4 ? "|b1" : "=i2";
+    for (size_t i = 0; i < 30; i++) {
+      if (kind == 1) {
+        float value = i % 3 == 0 ? 1e8f : i % 3 == 1 ? -1e8f : 3.0f;
+        memcpy(values + i * input_width, &value, input_width);
+      } else if (kind == 2) {
+        double value = i % 3 == 0 ? 1e16 : i % 3 == 1 ? -1e16 : 3.0;
+        memcpy(values + i * input_width, &value, input_width);
+      } else if (kind == 4) {
+        values[i] = i % 3 != 0;
+      } else {
+        int16_t value = i % 3 == 0 ? 20000 : i % 3 == 1 ? 1 : 30000;
+        memcpy(values + i * input_width, &value, input_width);
+      }
+    }
+    blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+    blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+    cp.typesize = (int32_t)input_width;
+    cp.nthreads = 1;
+    storage.cparams = &cp;
+    b2nd_context_t *ctx = b2nd_create_ctx(&storage, 3, shape, chunks, blocks, dtype, 0, NULL, 0);
+    b2nd_array_t *array = NULL;
+    assert(ctx && b2nd_from_cbuffer(ctx, &array, values, (int64_t)(30 * input_width)) == 0);
+    b2nd_free_ctx(ctx);
+    for (int product = 0; product < 2; product++) {
+      for (int axis = 0; axis < 3; axis++) {
+        for (int initial = 0; initial < 2; initial++) {
+          int64_t out_shape[3] = {shape[0], shape[1], shape[2]};
+          out_shape[axis] += initial;
+          size_t items = (size_t)(out_shape[0] * out_shape[1] * out_shape[2]);
+          unsigned char expected[60 * 8] = {0};
+          size_t groups = 30 / (size_t)shape[axis];
+          for (size_t group = 0; group < groups; group++) {
+            uint64_t integer = product ? 1 : 0;
+            float f32 = product ? 1.0f : 0.0f;
+            double f64 = product ? 1.0 : 0.0;
+            for (size_t pos = 0; pos < (size_t)out_shape[axis]; pos++) {
+              if (pos >= (size_t)initial) {
+                size_t input_index = scan_test_index(shape, axis, group, pos - (size_t)initial);
+                if (kind == 1) {
+                  float value;
+                  memcpy(&value, values + input_index * input_width, input_width);
+                  f32 = product ? f32 * value : f32 + value;
+                } else if (kind == 2) {
+                  double value;
+                  memcpy(&value, values + input_index * input_width, input_width);
+                  f64 = product ? f64 * value : f64 + value;
+                } else if (kind == 4) {
+                  integer = product ? (integer && values[input_index]) : (integer || values[input_index]);
+                } else {
+                  int16_t source;
+                  memcpy(&source, values + input_index * input_width, input_width);
+                  uint16_t mapped = (uint16_t)((uint64_t)(uint16_t)source * 2);
+                  int16_t signed_mapped;
+                  memcpy(&signed_mapped, &mapped, sizeof(mapped));
+                  uint64_t value = kind == 3 ? (uint64_t)(int64_t)signed_mapped : mapped;
+                  integer = product ? integer * value : integer + value;
+                  if (kind == 0) integer = (uint16_t)integer;
+                }
+              }
+              size_t index = scan_test_index(out_shape, axis, group, pos);
+              if (kind == 1) memcpy(expected + index * width, &f32, width);
+              else if (kind == 2) memcpy(expected + index * width, &f64, width);
+              else if (kind == 0) {
+                uint16_t value = (uint16_t)integer;
+                memcpy(expected + index * width, &value, width);
+              } else if (kind == 4) expected[index] = (uint8_t)integer;
+              else memcpy(expected + index * width, &integer, width);
+            }
+          }
+          for (int graph_route = 0; graph_route < 2; graph_route++) {
+            b2nd_plan_t *plan = NULL;
+            b2nd_exec_error_t error = B2ND_EXEC_ERROR_INITIALIZER;
+            b2nd_exec_op_t op = product ? B2ND_OP_CUMULATIVE_PROD : B2ND_OP_CUMULATIVE_SUM;
+            bool mapped = kind == 0 || kind == 3;
+            if (graph_route) {
+              b2nd_exec_node_t nodes[] = {B2ND_EXEC_NODE_INITIALIZER,
+                  B2ND_EXEC_NODE_INITIALIZER, B2ND_EXEC_NODE_INITIALIZER};
+              nodes[0].op = B2ND_OP_INPUT;
+              nodes[0].dtype = source_dtype;
+              nodes[0].itemsize = input_width;
+              nodes[1].id = 1;
+              nodes[1].op = B2ND_OP_ADD;
+              nodes[1].nargs = 2;
+              nodes[2].id = 2;
+              nodes[2].op = op;
+              nodes[2].nargs = 1;
+              nodes[2].args[0] = mapped ? 1 : 0;
+              nodes[2].dtype = kind == 3 ? B2ND_DTYPE_AUTO : target_dtype;
+              nodes[2].itemsize = kind == 3 ? 0 : width;
+              nodes[2].has_axes = true;
+              nodes[2].naxes = 1;
+              nodes[2].axes[0] = axis;
+              nodes[2].include_initial = initial != 0;
+              b2nd_exec_graph_t graph = B2ND_EXEC_GRAPH_INITIALIZER;
+              graph.nodes = nodes;
+              graph.nnodes = 3;
+              graph.ninputs = 1;
+              graph.root = 2;
+              /* Avoid an unused map node in identity graphs. */
+              if (!mapped) {
+                nodes[1] = nodes[2];
+                nodes[1].id = 1;
+                graph.nnodes = 2;
+                graph.root = 1;
+              }
+              assert(b2nd_plan_from_graph(&graph, NULL, &plan, &error) == B2ND_EXEC_SUCCESS);
+            } else {
+              b2nd_exec_input_spec_t spec = {"x", source_dtype, input_width};
+              b2nd_reduce_options_t reduce = B2ND_REDUCE_OPTIONS_INITIALIZER;
+              reduce.reduction = product ? B2ND_REDUCTION_CUMULATIVE_PROD : B2ND_REDUCTION_CUMULATIVE_SUM;
+              reduce.has_axes = true;
+              reduce.naxes = 1;
+              reduce.axes[0] = axis;
+              reduce.include_initial = initial != 0;
+              reduce.accumulator = kind == 3 ? B2ND_DTYPE_AUTO : target_dtype;
+              b2nd_expr_options_t expr = B2ND_EXPR_OPTIONS_INITIALIZER;
+              expr.reduce = &reduce;
+              assert(b2nd_plan_from_expr(mapped ? "x + x" : "x", &spec, 1, NULL, &expr,
+                                           &plan, &error) == B2ND_EXEC_SUCCESS);
+            }
+            b2nd_plan_info_t pinfo = B2ND_PLAN_INFO_INITIALIZER;
+            assert(b2nd_plan_describe(plan, &pinfo) == B2ND_EXEC_SUCCESS);
+            assert(pinfo.dtype == target_dtype && pinfo.map_dtype == target_dtype);
+            assert(pinfo.include_initial == (initial != 0));
+            b2nd_exec_input_meta_t meta = B2ND_EXEC_INPUT_META_INITIALIZER;
+            meta.dtype = source_dtype;
+            meta.itemsize = input_width;
+            meta.ndim = 3;
+            memcpy(meta.shape, shape, sizeof(shape));
+            b2nd_schedule_options_t sopts = B2ND_SCHEDULE_OPTIONS_INITIALIZER;
+            sopts.tile_items = 2;
+            b2nd_schedule_t *schedule = NULL;
+            assert(b2nd_schedule_create(plan, &meta, 1, &sopts, &schedule, &error) == B2ND_EXEC_SUCCESS);
+            b2nd_schedule_info_t info = B2ND_SCHEDULE_INFO_INITIALIZER;
+            assert(b2nd_schedule_describe(schedule, &info) == B2ND_EXEC_SUCCESS);
+            assert(info.output_ndim == 3 && info.output_items == items);
+            assert(memcmp(info.output_shape, out_shape, sizeof(out_shape)) == 0);
+            for (int stored = 0; stored < 2; stored++) {
+              b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+              input.kind = stored ? B2ND_OPERAND_ARRAY : B2ND_OPERAND_VIEW;
+              if (stored) input.as.array = array;
+              else {
+                input.as.view.base = values;
+                input.as.view.capacity = 30 * input_width;
+                input.as.view.strides[2] = (int64_t)input_width;
+                input.as.view.strides[1] = (int64_t)(3 * input_width);
+                input.as.view.strides[0] = (int64_t)(15 * input_width);
+              }
+              for (int negative = 0; negative < 2; negative++) {
+                unsigned char actual[120 * 8];
+                memset(actual, 0xa7, sizeof(actual));
+                b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+                output.kind = B2ND_OUTPUT_VIEW;
+                output.as.view.base = actual;
+                output.as.view.capacity = items * width * 2;
+                output.as.view.offset = negative ? (items * 2 - 1) * width : width;
+                int64_t stride = negative ? -(int64_t)(width * 2) : (int64_t)(width * 2);
+                for (int d = 2; d >= 0; d--) {
+                  output.as.view.strides[d] = stride;
+                  stride *= out_shape[d];
+                }
+                b2nd_run_options_t run = B2ND_RUN_OPTIONS_INITIALIZER;
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+                run.workers = 4;
+#endif
+                b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
+                b2nd_exec_status_t status = b2nd_execute(schedule, &input, 1, &output, &run, &report, &error);
+                if (status != B2ND_EXEC_SUCCESS) {
+                  fprintf(stderr, "scan kind=%d product=%d axis=%d initial=%d graph=%d stored=%d negative=%d: %s\n",
+                          kind, product, axis, initial, graph_route, stored, negative, error.message);
+                }
+                assert(status == B2ND_EXEC_SUCCESS);
+                for (size_t i = 0; i < items; i++) {
+                  size_t slot = negative ? 2 * (items - 1 - i) + 1 : 2 * i + 1;
+                  assert(memcmp(actual + slot * width, expected + i * width, width) == 0);
+                  for (size_t byte = 0; byte < width; byte++) assert(actual[2 * i * width + byte] == 0xa7);
+                }
+                assert(report.mapped_bytes <= 2 * (width + input_width) + 8);
+              }
+            }
+            b2nd_schedule_free(schedule);
+            b2nd_plan_free(plan);
+          }
+        }
+      }
+    }
+    b2nd_free(array);
+  }
+}
+
+static void check_empty_and_single_scan_group(void) {
+  const double values[] = {-0.0, -0.0, 1e16, -1e16, 3.0, 0.5, 1.0};
+  for (size_t count = 0; count <= 7; count += 7) {
+    for (int initial = 0; initial < 2; initial++) {
+      for (int product = 0; product < 2; product++) {
+        b2nd_exec_input_spec_t spec = {"x", B2ND_DTYPE_FLOAT64, 8};
+        b2nd_reduce_options_t reduce = B2ND_REDUCE_OPTIONS_INITIALIZER;
+        reduce.reduction = product ? B2ND_REDUCTION_CUMULATIVE_PROD : B2ND_REDUCTION_CUMULATIVE_SUM;
+        reduce.include_initial = initial != 0;
+        b2nd_expr_options_t expr = B2ND_EXPR_OPTIONS_INITIALIZER;
+        expr.reduce = &reduce;
+        b2nd_plan_t *plan = NULL;
+        b2nd_exec_error_t error = B2ND_EXEC_ERROR_INITIALIZER;
+        assert(b2nd_plan_from_expr("x", &spec, 1, NULL, &expr, &plan, &error) == B2ND_EXEC_SUCCESS);
+        b2nd_exec_input_meta_t meta = B2ND_EXEC_INPUT_META_INITIALIZER;
+        meta.dtype = B2ND_DTYPE_FLOAT64;
+        meta.itemsize = 8;
+        meta.ndim = 1;
+        meta.shape[0] = (int64_t)count;
+        b2nd_schedule_options_t sopts = B2ND_SCHEDULE_OPTIONS_INITIALIZER;
+        sopts.tile_items = 2;
+        b2nd_schedule_t *schedule = NULL;
+        assert(b2nd_schedule_create(plan, &meta, 1, &sopts, &schedule, &error) == B2ND_EXEC_SUCCESS);
+        b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+        input.kind = B2ND_OPERAND_VIEW;
+        input.as.view.base = values;
+        input.as.view.capacity = count * sizeof(double);
+        input.as.view.strides[0] = sizeof(double);
+        double actual[8], expected[8], state = product ? 1.0 : 0.0;
+        for (size_t i = 0; i < 8; i++) actual[i] = -999.0;
+        for (size_t i = 0; i < count + (size_t)initial; i++) {
+          if (i == (size_t)initial) state = values[0];
+          else if (i > (size_t)initial) {
+            state = product ? state * values[i - (size_t)initial] : state + values[i - (size_t)initial];
+          }
+          expected[i] = state;
+        }
+        b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+        output.kind = B2ND_OUTPUT_VIEW;
+        output.as.view.base = actual;
+        output.as.view.capacity = (count + (size_t)initial) * sizeof(double);
+        output.as.view.strides[0] = sizeof(double);
+        b2nd_run_options_t run = B2ND_RUN_OPTIONS_INITIALIZER;
+        run.workers = 4;
+        b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
+        assert(b2nd_execute(schedule, &input, 1, &output, &run, &report, &error) == B2ND_EXEC_SUCCESS);
+        assert(report.tasks == 1);
+        assert(memcmp(actual, expected, output.as.view.capacity) == 0);
+        if (!count && !initial) assert(actual[0] == -999.0);
+        b2nd_schedule_free(schedule);
+        b2nd_plan_free(plan);
+      }
+    }
+  }
+}
+
+static void check_flattened_scans(void) {
+  const double values[] = {1, 2, 3, 4, 5, 6};
+  int64_t shape[] = {2, 3};
+  int32_t chunks[] = {1, 2}, blocks[] = {1, 1};
+  for (int rank = 0; rank <= 2; rank += 2) {
+    size_t count = rank ? 6 : 1;
+    blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+    blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+    cp.typesize = 8;
+    cp.nthreads = 1;
+    storage.cparams = &cp;
+    b2nd_context_t *ctx = b2nd_create_ctx(&storage, (int8_t)rank, shape, chunks, blocks, "=f8", 0, NULL, 0);
+    b2nd_array_t *array = NULL;
+    assert(ctx && b2nd_from_cbuffer(ctx, &array, values, (int64_t)(count * 8)) == 0);
+    b2nd_free_ctx(ctx);
+    for (int product = 0; product < 2; product++) {
+      for (int initial = 0; initial < 2; initial++) {
+        b2nd_exec_input_spec_t spec = {"x", B2ND_DTYPE_FLOAT64, 8};
+        b2nd_reduce_options_t reduce = B2ND_REDUCE_OPTIONS_INITIALIZER;
+        reduce.reduction = product ? B2ND_REDUCTION_CUMULATIVE_PROD : B2ND_REDUCTION_CUMULATIVE_SUM;
+        reduce.include_initial = initial != 0;
+        b2nd_expr_options_t expr = B2ND_EXPR_OPTIONS_INITIALIZER;
+        expr.reduce = &reduce;
+        b2nd_plan_t *plan = NULL;
+        b2nd_exec_error_t error = B2ND_EXEC_ERROR_INITIALIZER;
+        assert(b2nd_plan_from_expr("x", &spec, 1, NULL, &expr, &plan, &error) == B2ND_EXEC_SUCCESS);
+        b2nd_exec_input_meta_t meta = B2ND_EXEC_INPUT_META_INITIALIZER;
+        meta.dtype = B2ND_DTYPE_FLOAT64;
+        meta.itemsize = 8;
+        meta.ndim = (size_t)rank;
+        memcpy(meta.shape, shape, (size_t)rank * sizeof(int64_t));
+        b2nd_schedule_t *schedule = NULL;
+        assert(b2nd_schedule_create(plan, &meta, 1, NULL, &schedule, &error) == B2ND_EXEC_SUCCESS);
+        b2nd_schedule_info_t info = B2ND_SCHEDULE_INFO_INITIALIZER;
+        assert(b2nd_schedule_describe(schedule, &info) == B2ND_EXEC_SUCCESS);
+        assert(info.output_ndim == 1 && info.output_shape[0] == (int64_t)(count + (size_t)initial));
+        for (int stored = 0; stored < 2; stored++) {
+          b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+          input.kind = stored ? B2ND_OPERAND_ARRAY : B2ND_OPERAND_VIEW;
+          if (stored) input.as.array = array;
+          else {
+            input.as.view.base = values;
+            input.as.view.capacity = count * sizeof(double);
+            input.as.view.strides[0] = 3 * sizeof(double);
+            input.as.view.strides[1] = sizeof(double);
+          }
+          double actual[8], expected[8], state = product ? 1 : 0;
+          for (size_t i = 0; i < count + (size_t)initial; i++) {
+            if (i == (size_t)initial) state = values[0];
+            else if (i > (size_t)initial) state = product ? state * values[i - (size_t)initial] : state + values[i - (size_t)initial];
+            expected[i] = state;
+          }
+          b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+          output.kind = B2ND_OUTPUT_VIEW;
+          output.as.view.base = actual;
+          output.as.view.capacity = (count + (size_t)initial) * sizeof(double);
+          output.as.view.strides[0] = sizeof(double);
+          assert(b2nd_execute(schedule, &input, 1, &output, NULL, NULL, &error) == B2ND_EXEC_SUCCESS);
+          assert(memcmp(actual, expected, output.as.view.capacity) == 0);
+        }
+        b2nd_schedule_free(schedule);
+        b2nd_plan_free(plan);
+      }
+    }
+    b2nd_free(array);
+  }
+}
+
+static void check_inplace_scans(void) {
+  for (int axis = -1; axis <= 1; axis++) {
+    for (int reversed = 0; reversed < 2; reversed++) {
+      if (axis == -1 && reversed) continue;
+      b2nd_exec_input_spec_t spec = {"x", B2ND_DTYPE_INT64, 8};
+      b2nd_reduce_options_t reduce = B2ND_REDUCE_OPTIONS_INITIALIZER;
+      reduce.reduction = B2ND_REDUCTION_CUMULATIVE_SUM;
+      reduce.has_axes = axis != -1;
+      reduce.naxes = axis == -1 ? 0 : 1;
+      reduce.axes[0] = axis;
+      b2nd_expr_options_t expr = B2ND_EXPR_OPTIONS_INITIALIZER;
+      expr.reduce = &reduce;
+      b2nd_plan_t *plan = NULL;
+      b2nd_exec_error_t error = B2ND_EXEC_ERROR_INITIALIZER;
+      assert(b2nd_plan_from_expr("x + x", &spec, 1, NULL, &expr, &plan, &error) == B2ND_EXEC_SUCCESS);
+      b2nd_exec_input_meta_t meta = B2ND_EXEC_INPUT_META_INITIALIZER;
+      meta.dtype = B2ND_DTYPE_INT64;
+      meta.itemsize = 8;
+      meta.ndim = 2;
+      meta.shape[0] = 2;
+      meta.shape[1] = 7;
+      b2nd_schedule_t *schedule = NULL;
+      assert(b2nd_schedule_create(plan, &meta, 1, NULL, &schedule, &error) == B2ND_EXEC_SUCCESS);
+      int64_t values[15], reference[14];
+      for (size_t i = 0; i < 15; i++) values[i] = (int64_t)i + 1;
+      for (size_t i = 0; i < 14; i++) reference[i] = 2 * values[i];
+      if (axis == -1) {
+        for (size_t i = 1; i < 14; i++) reference[i] += reference[i - 1];
+      } else if (axis == 0) {
+        for (size_t i = 7; i < 14; i++) reference[i] += reference[i - 7];
+      } else {
+        for (size_t row = 0; row < 2; row++) {
+          if (reversed) {
+            for (size_t col = 6; col-- > 0;) reference[row * 7 + col] += reference[row * 7 + col + 1];
+          } else {
+            for (size_t col = 1; col < 7; col++) reference[row * 7 + col] += reference[row * 7 + col - 1];
+          }
+        }
+      }
+      b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+      input.kind = B2ND_OPERAND_VIEW;
+      input.as.view.base = values;
+      input.as.view.capacity = sizeof(values);
+      input.as.view.offset = reversed ? 6 * 8 : 0;
+      input.as.view.strides[0] = 7 * 8;
+      input.as.view.strides[1] = reversed ? -8 : 8;
+      b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+      output.kind = B2ND_OUTPUT_VIEW;
+      output.as.view.base = values;
+      output.as.view.capacity = sizeof(values);
+      output.as.view.offset = input.as.view.offset;
+      output.as.view.strides[0] = axis == -1 ? 8 : 7 * 8;
+      output.as.view.strides[1] = input.as.view.strides[1];
+      b2nd_run_options_t run = B2ND_RUN_OPTIONS_INITIALIZER;
+      run.max_output_bytes = 0;
+      run.workers = 4;
+      b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
+      assert(b2nd_execute(schedule, &input, 1, &output, &run, &report, &error) == B2ND_EXEC_SUCCESS);
+      assert(report.staging_bytes == 0 && memcmp(values, reference, sizeof(reference)) == 0);
+      if (!reversed) {
+        int64_t saved[15];
+        memcpy(saved, values, sizeof(saved));
+        output.as.view.offset = 8;
+        assert(b2nd_execute(schedule, &input, 1, &output, &run, &report, &error) != B2ND_EXEC_SUCCESS);
+        assert(memcmp(values, saved, sizeof(saved)) == 0);
+      }
+      b2nd_schedule_free(schedule);
+      b2nd_plan_free(plan);
+    }
+  }
+}
+
+static void check_scan_first_value_bits(void) {
+  const uint64_t patterns[] = {UINT64_C(0x8000000000000000), UINT64_C(0x7ff8000000000042), UINT64_C(0x7ff0000000000042)};
+  for (int product = 0; product < 2; product++) {
+    for (int initial = 0; initial < 2; initial++) {
+      b2nd_exec_input_spec_t spec = {"x", B2ND_DTYPE_FLOAT64, 8};
+      b2nd_reduce_options_t reduce = B2ND_REDUCE_OPTIONS_INITIALIZER;
+      reduce.reduction = product ? B2ND_REDUCTION_CUMULATIVE_PROD : B2ND_REDUCTION_CUMULATIVE_SUM;
+      reduce.include_initial = initial != 0;
+      b2nd_expr_options_t expr = B2ND_EXPR_OPTIONS_INITIALIZER;
+      expr.reduce = &reduce;
+      b2nd_plan_t *plan = NULL;
+      b2nd_exec_error_t error = B2ND_EXEC_ERROR_INITIALIZER;
+      assert(b2nd_plan_from_expr("x", &spec, 1, NULL, &expr, &plan, &error) == B2ND_EXEC_SUCCESS);
+      b2nd_exec_input_meta_t meta = B2ND_EXEC_INPUT_META_INITIALIZER;
+      meta.dtype = B2ND_DTYPE_FLOAT64;
+      meta.itemsize = 8;
+      meta.ndim = 1;
+      meta.shape[0] = 1;
+      b2nd_schedule_t *schedule = NULL;
+      assert(b2nd_schedule_create(plan, &meta, 1, NULL, &schedule, &error) == B2ND_EXEC_SUCCESS);
+      for (size_t sample = 0; sample < 3; sample++) {
+        b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+        input.kind = B2ND_OPERAND_VIEW;
+        input.as.view.base = &patterns[sample];
+        input.as.view.capacity = sizeof(uint64_t);
+        input.as.view.strides[0] = sizeof(uint64_t);
+        uint64_t actual[2] = {0, 0};
+        b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+        output.kind = B2ND_OUTPUT_VIEW;
+        output.as.view.base = actual;
+        output.as.view.capacity = (1 + (size_t)initial) * sizeof(uint64_t);
+        output.as.view.strides[0] = sizeof(uint64_t);
+        b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
+        assert(b2nd_execute(schedule, &input, 1, &output, NULL, &report, &error) == B2ND_EXEC_SUCCESS);
+        assert(actual[initial] == patterns[sample]);
+        if (initial) assert(actual[0] == (product ? UINT64_C(0x3ff0000000000000) : 0));
+        assert(report.fp.flags == 0);
+      }
+      b2nd_schedule_free(schedule);
+      b2nd_plan_free(plan);
+    }
+  }
+}
+
 int main(void) {
   blosc2_init();
   automatic_schedule_contract();
@@ -364,6 +818,11 @@ int main(void) {
     b2nd_schedule_free(sched);
     b2nd_plan_free(plan);
   }
+  check_scans();
+  check_empty_and_single_scan_group();
+  check_flattened_scans();
+  check_inplace_scans();
+  check_scan_first_value_bits();
   blosc2_destroy();
   return 0;
 }
