@@ -563,6 +563,8 @@ static int sort_spilled(b2nd_array_t *array, const size_t *offsets, const b2nd_e
     start += n;
   }
   for (; run < count; run = run > count / 2 ? count : 2 * run) {
+    bool final_merge = run >= count - run;
+    size_t output = 0;
     for (int f = 0; f < 4; f++) {
       if (fseek(files[f], 0, SEEK_SET)) { rc = BLOSC2_ERROR_FILE_READ; goto done; }
     }
@@ -582,7 +584,10 @@ static int sort_spilled(b2nd_array_t *array, const size_t *offsets, const b2nd_e
           }
         }
         unsigned f = !ready[0] || (ready[1] && !sort_row_first(heads, heads+nkeys+1, nkeys));
-        if (fwrite(heads + f*(nkeys+1), rowbytes, 1, files[(bank^2)+stream]) != 1) {
+        uint64_t *row = heads + f*(nkeys+1);
+        if (final_merge) {
+          positions[output++] = (int64_t)row[nkeys];
+        } else if (fwrite(row, rowbytes, 1, files[(bank^2)+stream]) != 1) {
           rc = BLOSC2_ERROR_FILE_WRITE; goto done;
         }
         left[f]--;
@@ -591,11 +596,6 @@ static int sort_spilled(b2nd_array_t *array, const size_t *offsets, const b2nd_e
       start += nleft + nright;
     }
     bank ^= 2;
-  }
-  if (fseek(files[bank], 0, SEEK_SET)) { rc = BLOSC2_ERROR_FILE_READ; goto done; }
-  for (size_t i = 0; i < count; i++) {
-    if (fread(heads, rowbytes, 1, files[bank]) != 1) { rc = BLOSC2_ERROR_FILE_READ; goto done; }
-    positions[i] = (int64_t)heads[nkeys];
   }
   rc = 0;
 done:
