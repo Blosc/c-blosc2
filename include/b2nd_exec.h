@@ -187,7 +187,8 @@ typedef enum {
 #define B2ND_EXEC_REDUCTION_SINK_API 1
 #define B2ND_EXEC_STRIDED_STORAGE_OUTPUT_API 1
 #define B2ND_EXEC_SCAN_API 1
-#define B2ND_EXEC_COMPLEX_REDUCTIONS_API 2
+/* V3 admits complex64 scans with a complex128 accumulator with miniexpr scan spans V4. */
+#define B2ND_EXEC_COMPLEX_REDUCTIONS_API 3
 #define B2ND_EXEC_STREAMED_REDUCTIONS_API 2
 #define B2ND_EXEC_EXPRESSION_MASK_API 1
 
@@ -698,12 +699,13 @@ typedef struct {
   uint32_t failed_node;
   b2nd_stage_report_t *stage_reports;
   size_t stage_reports_cap;
+  bool cast_invalid, scan_arithmetic_invalid;  /* Widened complex scan diagnostics. */
 } b2nd_exec_report_t;
 
 #define B2ND_EXEC_REPORT_INITIALIZER \
   {sizeof(b2nd_exec_report_t), 0, 0, 0, 0, {0, false}, false, 0, 0, 0, 0, 0, 0, 0, \
    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, SIZE_MAX, \
-   UINT32_MAX, NULL, 0}
+   UINT32_MAX, NULL, 0, false, false}
 #define B2ND_EXEC_REPORT_V1_SIZE \
   (offsetof(b2nd_exec_report_t, stage_reports_cap) + \
    sizeof(((b2nd_exec_report_t *)0)->stage_reports_cap))

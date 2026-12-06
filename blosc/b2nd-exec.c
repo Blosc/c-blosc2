@@ -650,23 +650,27 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
     uint32_t map = plan->info.reduction ? d->nodes[d->root].args[0] : d->root;
     plan->info.identity = d->nodes[map].op == B2ND_EXEC_INPUT;
     plan->direct_slot = plan->info.identity ? d->nodes[map].slot : 0;
-    /* Complex storage has two components. Only direct same-dtype reductions have
-     * a qualified accumulator and writer; general graphs still use the real lowerer. */
+    /* Complex storage has two components. Only direct complex reductions have a qualified accumulator
+     * and writer; general graphs still use the real lowerer. */
     for (size_t i = 0; i < d->nnodes; i++) {
         if (!complex_dtype(d->nodes[i].dtype)) continue;
         const b2nd_exec_node *root = &d->nodes[d->root];
         const b2nd_exec_node *input = &d->nodes[map];
+        bool widen = ME_SCAN_SPAN_API >= 4 && is_scan_op(root->op) &&
+                     input->dtype == ME_COMPLEX64 && root->dtype == ME_COMPLEX128;
         if (!plan->info.identity || !complex_dtype(input->dtype) ||
             !(root->op == B2ND_EXEC_MEAN || is_scan_op(root->op)) ||
-            (root->dtype != ME_AUTO && root->dtype != input->dtype) || root->has_initial ||
+            (!widen && root->dtype != ME_AUTO && root->dtype != input->dtype) || root->has_initial ||
             (root->has_where && (root->op != B2ND_EXEC_MEAN || plan->mask_slot == UINT32_MAX ||
              plan->mask_slot == input->slot || d->nodes[root->where].dtype != ME_BOOL)) ||
             d->nnodes != (root->has_where ? 3u : 2u) || options->execution == ME_EXEC_REQUIRE_JIT) {
             b2nd_exec_plan_free(plan);
             return exec_error(error, ME_ERR_UNSUPPORTED, "Unsupported complex reduction graph");
         }
-        plan->requested_dtype = plan->info.map_dtype = plan->info.dtype = input->dtype;
-        plan->info.itemsize = plan->info.map_itemsize = input->itemsize;
+        plan->info.map_dtype = input->dtype;
+        plan->info.map_itemsize = input->itemsize;
+        plan->requested_dtype = plan->info.dtype = widen ? ME_COMPLEX128 : input->dtype;
+        plan->info.itemsize = input_width(plan->info.dtype);
         plan->info.cardinality = ME_ELEMENTWISE;
         plan->info.partitionable = false;
         plan->inputs[input->slot].dtype = input->dtype;
@@ -1764,6 +1768,7 @@ typedef struct {
     const uint8_t *mask;
     size_t selected_partial;
     const b2nd_exec_writer *writer;
+    bool cast_invalid;
 } exec_job;
 
 static bool exec_moments_update(me_dtype dtype, const void *values, size_t count,
@@ -2360,6 +2365,20 @@ static void exec_complex_mean(exec_job *job) {
     }
 }
 
+static bool exec_scan_span(exec_job *job, const void *values, size_t count,
+                           bool seed_first, uint64_t *state, void *target, int64_t stride) {
+    const b2nd_exec_schedule *schedule = job->schedule;
+    const b2nd_exec_plan *plan = schedule->plan;
+    bool product = plan->root_op == B2ND_EXEC_CUMULATIVE_PROD;
+#if ME_SCAN_SPAN_API >= 4
+    if (plan->info.map_dtype == ME_COMPLEX64 && plan->info.dtype == ME_COMPLEX128)
+        return me_scan_span_c64_to_c128(product, values, count, seed_first, state, target, stride,
+                                        schedule->complex_contraction, &job->cast_invalid);
+#endif
+    return me_scan_span_ordered(plan->info.dtype, product, values, count, seed_first, state, target,
+                                stride, schedule->complex_contraction);
+}
+
 static void exec_scan_writer(exec_job *job) {
     const b2nd_exec_writer *writer = job->writer;
     const b2nd_exec_plan *plan = job->schedule->plan;
@@ -2382,8 +2401,8 @@ static void exec_scan_writer(exec_job *job) {
             const void *values = NULL;
             exec_eval_tile(job, group, pos, count, NULL, &values);
             if (job->status != ME_SUCCESS) return;
-            if (!me_scan_span_ordered(plan->info.dtype, plan->root_op == B2ND_EXEC_CUMULATIVE_PROD, values, count,
-                              pos == 0 && !plan->info.has_initial, state, target, (int64_t)width, job->schedule->complex_contraction)) {
+            if (!exec_scan_span(job, values, count, pos == 0 && !plan->info.has_initial,
+                                state, target, (int64_t)width)) {
                 job->status = exec_error(&job->error, ME_ERR_INVALID_ARG, "Invalid scan span");
                 return;
             }
@@ -2473,9 +2492,8 @@ static void exec_run(exec_job *job) {
                         exec_scan_offset(schedule, job->out_view, g, position, &axis);
                     void *target = job->writer ? job->mapped :
                         (unsigned char *)job->out_view->base + offset;
-                    if (!me_scan_span_ordered(plan->info.dtype, plan->root_op == B2ND_EXEC_CUMULATIVE_PROD,
-                                      values, count, pos == 0 && !plan->info.has_initial, scan_state, target,
-                                      job->writer ? (int64_t)width : job->out_view->strides[axis], schedule->complex_contraction)) {
+                    if (!exec_scan_span(job, values, count, pos == 0 && !plan->info.has_initial,
+                                        scan_state, target, job->writer ? (int64_t)width : job->out_view->strides[axis])) {
                         job->status = exec_error(&job->error, ME_ERR_INVALID_ARG, "Invalid scan span");
                         break;
                     }
@@ -2683,7 +2701,9 @@ static void exec_combine(b2nd_exec_report *report, const exec_job *jobs, size_t 
         report->jit_calls += jobs[i].jit_calls;
         report->direct_tiles += jobs[i].direct_tiles;
         report->gathered_bytes += jobs[i].gathered_bytes;
-        report->fp.flags |= jobs[i].fp.flags;
+        report->scan_arithmetic_invalid |= (jobs[i].fp.flags & ME_FP_INVALID) != 0;
+        report->cast_invalid |= jobs[i].cast_invalid;
+        report->fp.flags |= jobs[i].fp.flags | (jobs[i].cast_invalid ? ME_FP_INVALID : 0);
         if (jobs[i].fp_seen || jobs[i].fp_scoped) {
             report->fp_observed = true;
             report->fp.supported = seen ? report->fp.supported && jobs[i].fp.supported :
@@ -3053,7 +3073,7 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                 (plan->info.reducer != ME_REDUCTION_MIN && plan->info.reducer != ME_REDUCTION_MAX)),
             single_group_acc ? initial_val : identity_val,
             0, 0, 0, 0, 0, 0, {0}, false, false, ME_SUCCESS, {0}, task_readers, false,
-            {0}, {0}, {0}, parallel_pw, NULL, 0, writer};
+            {0}, {0}, {0}, parallel_pw, NULL, 0, writer, false};
         if (gather) {
             unsigned char *base = gather + i * per_job_gather;
             for (size_t s = 0; s < ninputs; s++) {

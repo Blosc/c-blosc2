@@ -2430,6 +2430,8 @@ static void api_fill_report_exec(b2nd_exec_report_t *dst, const b2nd_exec_report
   dst->fp.flags = src->fp.flags;
   dst->fp.supported = src->fp.supported;
   dst->fp_observed = src->fp_observed;
+  dst->cast_invalid = src->cast_invalid;
+  dst->scan_arithmetic_invalid = src->scan_arithmetic_invalid;
   dst->tasks = src->tasks;
   dst->worker_bytes = src->worker_bytes;
   dst->gather_bytes = src->gather_bytes;
@@ -2729,6 +2731,8 @@ static void api_fill_report_staged(b2nd_exec_report_t *dst,
   bool seen_fp = false;
   for (size_t s = 0; s < src->entered_stages && s < nstages; s++) {
     const b2nd_exec_callback_report *sr = &src->stages[s];
+    dst->cast_invalid |= sr->execution.cast_invalid;
+    dst->scan_arithmetic_invalid |= sr->execution.scan_arithmetic_invalid;
     dst->tiles += sr->execution.tiles;
     dst->map_calls += sr->execution.map_calls;
     dst->direct_tiles += sr->execution.direct_tiles;
