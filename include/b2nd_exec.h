@@ -185,6 +185,7 @@ typedef enum {
 #define B2ND_EXEC_STRIDED_STORAGE_OUTPUT_API 1
 #define B2ND_EXEC_SCAN_API 1
 #define B2ND_EXEC_STREAMED_REDUCTIONS_API 1
+#define B2ND_EXEC_EXPRESSION_MASK_API 1
 
 typedef enum {
   B2ND_REDUCTION_NONE = 0,
@@ -370,7 +371,7 @@ typedef struct {
   b2nd_capture_category_t initial_category;
   uint8_t initial_scalar[16];
   size_t initial_size;
-  uint32_t where;
+  uint32_t where; /* Earlier Boolean input or elementwise expression node. */
   uint32_t reserved;
   double ddof;
   char function[32];
@@ -564,7 +565,7 @@ typedef struct {
   bool has_where;
   size_t naxes;
   int axes[B2ND_EXEC_MAX_RANK];
-  size_t where_slot;
+  size_t where_slot; /* UINT32_MAX for a computed Boolean mask. */
   b2nd_fp_mode_t fp_mode;
   b2nd_math_backend_t math_backend;
   b2nd_math_accuracy_t math_accuracy;

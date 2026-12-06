@@ -30,8 +30,13 @@ across tiles; tiles are not independently reduced except when fixed-leaf
 `pairwise_sum` is requested on `sum`. Narrow integer sums/products return the
 core-resolved 64-bit accumulator dtype while mapped scratch retains map width.
 Empty sum/product/any/all identities and initial scalar conversions come from
-the core. Explicit accumulator `dtype` overrides and `where` masks remain
-unadmitted.
+the core. Real accumulator overrides and Boolean reduction masks are admitted;
+extrema masks require an initial value and arg-extrema masks remain unsupported.
+A mask may be an input or a Boolean elementwise graph. Computed masks use a
+second bounded tile kernel and reuse gathered input spans with the value map.
+Mask-only inputs may broadcast into, but cannot expand, the value domain.
+Masked plans remain serial and include mask scratch in the mapped-tile budget.
+Public plan descriptions report `where_slot=UINT32_MAX` for computed masks.
 Computed maps feeding a reducer use one bounded mapped tile; disjoint pure maps
 evaluate directly into the destination with zero mapped scratch. Proven identity maps read their
 declared input slot directly without a kernel call. Minimum results publish

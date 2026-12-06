@@ -931,9 +931,80 @@ static void check_scan_first_value_bits(void) {
   }
 }
 
+static void expression_mask_contract(void) {
+  int32_t values[] = {-1, 0, 1, 2};
+  b2nd_exec_node_t nodes[] = {B2ND_EXEC_NODE_INITIALIZER, B2ND_EXEC_NODE_INITIALIZER,
+      B2ND_EXEC_NODE_INITIALIZER, B2ND_EXEC_NODE_INITIALIZER};
+  for (size_t i = 0; i < 4; i++) nodes[i].id = (uint32_t)i;
+  nodes[0].op = B2ND_OP_INPUT;
+  nodes[0].dtype = B2ND_DTYPE_INT32;
+  nodes[0].itemsize = 4;
+  nodes[1].op = B2ND_OP_ADD;
+  nodes[1].nargs = 2;
+  nodes[2].op = B2ND_OP_GT;
+  nodes[2].nargs = 2;
+  nodes[2].args[0] = 1;
+  nodes[3].op = B2ND_OP_MEAN;
+  nodes[3].nargs = 1;
+  nodes[3].args[0] = 1;
+  nodes[3].has_where = true;
+  nodes[3].where = 2;
+  b2nd_exec_graph_t graph = B2ND_EXEC_GRAPH_INITIALIZER;
+  graph.nodes = nodes;
+  graph.nnodes = 4;
+  graph.ninputs = 1;
+  graph.root = 3;
+  b2nd_exec_error_t error = B2ND_EXEC_ERROR_INITIALIZER;
+  b2nd_plan_t *plan = NULL;
+  /* Shared arithmetic in value/mask must stay inside one bounded plan. */
+  assert(b2nd_plan_from_graph(&graph, NULL, &plan, &error) == B2ND_EXEC_SUCCESS);
+  b2nd_exec_input_meta_t meta = B2ND_EXEC_INPUT_META_INITIALIZER;
+  meta.dtype = B2ND_DTYPE_INT32;
+  meta.itemsize = 4;
+  meta.ndim = 1;
+  meta.shape[0] = 4;
+  b2nd_schedule_options_t sopts = B2ND_SCHEDULE_OPTIONS_INITIALIZER;
+  sopts.tile_items = 3;
+  b2nd_schedule_t *schedule = NULL;
+  assert(b2nd_schedule_create(plan, &meta, 1, &sopts, &schedule, &error) == B2ND_EXEC_SUCCESS);
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  cp.typesize = 4;
+  storage.cparams = &cp;
+  int64_t shape[] = {4};
+  int32_t chunks[] = {3}, blocks[] = {2};
+  b2nd_context_t *ctx = b2nd_create_ctx(&storage, 1, shape, chunks, blocks, "=i4", 0, NULL, 0);
+  b2nd_array_t *array = NULL;
+  assert(ctx && b2nd_from_cbuffer(ctx, &array, values, sizeof(values)) == 0);
+  b2nd_free_ctx(ctx);
+  for (int stored = 0; stored < 2; stored++) {
+    b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+    input.kind = stored ? B2ND_OPERAND_ARRAY : B2ND_OPERAND_VIEW;
+    if (stored) input.as.array = array;
+    else {
+      input.as.view.base = values;
+      input.as.view.capacity = sizeof(values);
+      input.as.view.strides[0] = 4;
+    }
+    double actual = -999;
+    b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+    output.kind = B2ND_OUTPUT_VIEW;
+    output.as.view.base = &actual;
+    output.as.view.capacity = sizeof(actual);
+    b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
+    assert(b2nd_execute(schedule, &input, 1, &output, NULL, &report, &error) == B2ND_EXEC_SUCCESS);
+    assert(actual == 3 && report.map_calls > 0);
+    assert(report.tasks == 1 && report.mapped_bytes < 1024);
+  }
+  b2nd_free(array);
+  b2nd_schedule_free(schedule);
+  b2nd_plan_free(plan);
+}
+
 int main(void) {
   blosc2_init();
   automatic_schedule_contract();
+  expression_mask_contract();
   compressed_reduction_sink_contract();
   strided_storage_output_contract();
   assert(b2nd_exec_available());

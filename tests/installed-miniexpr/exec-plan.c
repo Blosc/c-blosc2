@@ -385,6 +385,93 @@ static void masked_statistics_contract(void) {
     }
 }
 
+static void shared_boolean_mask_contract(void) {
+    bool values[] = {false, true, true, true};
+    b2nd_exec_node nodes[] = {node(0, B2ND_EXEC_INPUT), node(1, B2ND_EXEC_MEAN)};
+    nodes[0].dtype = ME_BOOL;
+    nodes[0].itemsize = 1;
+    nodes[1].nargs = 1;
+    nodes[1].has_where = true;
+    nodes[1].where = 0;
+    nodes[1].has_axes = true;
+    nodes[1].naxes = 1;
+    nodes[1].axes[0] = 1;
+    b2nd_exec_descriptor desc = {sizeof(desc), nodes, 2, 1, 1};
+    b2nd_exec_input_meta meta = {ME_BOOL, 1, 2, {2, 2}};
+    me_buffer input = {values, sizeof(values)};
+    b2nd_exec_plan *plan = NULL;
+    b2nd_exec_schedule *schedule = NULL;
+    me_error error;
+    assert(b2nd_exec_prepare(&desc, NULL, &plan, &error) == ME_SUCCESS);
+    assert(b2nd_exec_specialize(plan, &meta, 1, 3, 4096, &schedule, &error) == ME_SUCCESS);
+    double actual[2] = {0};
+    b2nd_exec_report report;
+    assert(b2nd_exec_execute(schedule, &input, 1, (me_mut_buffer){actual, sizeof(actual)},
+        0, NULL, &report, &error) == ME_SUCCESS);
+    assert(actual[0] == 1 && actual[1] == 1);
+    b2nd_exec_schedule_free(schedule);
+    b2nd_exec_plan_free(plan);
+}
+
+static void expression_mask_contract(void) {
+    int32_t values[] = {1, 2, 3, 4, 5, 6};
+    int32_t limits[] = {2, 3, 5};
+    b2nd_exec_node nodes[] = {node(0, B2ND_EXEC_INPUT), node(1, B2ND_EXEC_INPUT),
+        node(2, B2ND_EXEC_GT), node(3, B2ND_EXEC_MEAN)};
+    for (size_t i = 0; i < 2; i++) {
+        nodes[i].dtype = ME_INT32;
+        nodes[i].itemsize = 4;
+        nodes[i].slot = (uint32_t)i;
+    }
+    nodes[2].nargs = 2;
+    nodes[2].args[1] = 1;
+    nodes[3].nargs = 1;
+    nodes[3].has_where = true;
+    nodes[3].where = 2;
+    nodes[3].has_axes = true;
+    nodes[3].naxes = 1;
+    nodes[3].axes[0] = 1;
+    b2nd_exec_descriptor desc = {sizeof(desc), nodes, 4, 2, 3};
+    b2nd_exec_input_meta meta[] = {{ME_INT32, 4, 2, {2, 3}}, {ME_INT32, 4, 1, {3}}};
+    me_buffer inputs[] = {{values, sizeof(values)}, {limits, sizeof(limits)}};
+    const b2nd_exec_op ops[] = {B2ND_EXEC_MEAN, B2ND_EXEC_VAR, B2ND_EXEC_STD};
+    for (size_t op = 0; op < 3; op++) {
+        nodes[3].op = ops[op];
+        b2nd_exec_plan *plan = NULL;
+        b2nd_exec_schedule *schedule = NULL;
+        me_error error;
+        assert(b2nd_exec_prepare(&desc, NULL, &plan, &error) == ME_SUCCESS);
+        b2nd_exec_plan_info info;
+        assert(b2nd_exec_describe(plan, &info) == ME_SUCCESS);
+        assert(info.has_where && info.where_slot == UINT32_MAX);
+        assert(b2nd_exec_specialize(plan, meta, 2, 2, 1, &schedule, &error) != ME_SUCCESS);
+        assert(b2nd_exec_specialize(plan, meta, 2, 2, 4096, &schedule, &error) == ME_SUCCESS);
+        double output[2];
+        b2nd_exec_report report;
+        assert(b2nd_exec_execute(schedule, inputs, 2, (me_mut_buffer){output, sizeof(output)},
+            0, NULL, &report, &error) == ME_SUCCESS);
+        assert(isnan(output[0]));
+        double expected = op == 0 ? 5 : op == 1 ? 2.0 / 3.0 : sqrt(2.0 / 3.0);
+        assert(fabs(output[1] - expected) < 1e-14);
+        assert(report.map_calls > 0);
+        b2nd_exec_schedule_free(schedule);
+        /* Mask-only inputs must not expand the numerical value domain. */
+        meta[1].ndim = 3;
+        meta[1].shape[0] = 2;
+        meta[1].shape[1] = 2;
+        meta[1].shape[2] = 3;
+        assert(b2nd_exec_specialize(plan, meta, 2, 2, 4096, &schedule, &error) != ME_SUCCESS);
+        meta[1].ndim = 1;
+        meta[1].shape[0] = 3;
+        b2nd_exec_plan_free(plan);
+    }
+    nodes[2].op = B2ND_EXEC_ADD;
+    b2nd_exec_plan *plan = NULL;
+    me_error error;
+    assert(b2nd_exec_prepare(&desc, NULL, &plan, &error) == ME_ERR_SIGNATURE);
+    assert(plan == NULL);
+}
+
 static void moments_output_dtype_contract(void) {
     double values[] = {1e9, 1e9 + 2, 1e9 + 4, 1e9 + 6};
     b2nd_exec_node nodes[] = {node(0, B2ND_EXEC_INPUT), node(1, B2ND_EXEC_VAR)};
@@ -422,6 +509,8 @@ int main(int argc, char **argv) {
     integer_sum_contract();
     mean_contract();
     masked_statistics_contract();
+    expression_mask_contract();
+    shared_boolean_mask_contract();
     borrowed_mask_contract();
     backend_contracts(argc > 1 && !strcmp(argv[1], "--require-jit"));
     /* The shared scope restores caller rounding/flags and nests collectors. */

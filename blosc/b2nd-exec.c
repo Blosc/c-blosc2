@@ -19,6 +19,8 @@
 struct b2nd_exec_plan {
     me_kernel *kernel;
     bool owns_kernel;
+    me_kernel *mask_kernel;
+    bool mask_only_inputs[B2ND_EXEC_MAX_INPUTS];
     me_kernel *initial_kernel;
     me_kernel *cast_kernel;
     size_t uncast_width;
@@ -44,6 +46,7 @@ struct b2nd_exec_schedule {
     bool reduced_axis[B2ND_EXEC_MAX_RANK];
     bool suffix_reduction;
     size_t max_mapped_bytes;
+    size_t mask_offset;
     b2nd_exec_partition_layout partition;
 };
 
@@ -329,12 +332,12 @@ me_status b2nd_exec_validate_descriptor(const b2nd_exec_descriptor *d,
         }
         if (is_reduction_op(n->op)) {
             if (n->has_where) {
-                if (n->where >= i || d->nodes[n->where].op != B2ND_EXEC_INPUT ||
-                    d->nodes[n->where].dtype != ME_BOOL ||
+                if (n->where >= i ||
+                    (d->nodes[n->where].op == B2ND_EXEC_INPUT && d->nodes[n->where].dtype != ME_BOOL) ||
                     is_argextrema_op(n->op) ||
                     ((n->op == B2ND_EXEC_MIN || n->op == B2ND_EXEC_MAX) && !n->has_initial)) {
                     return exec_error(error, ME_ERR_UNSUPPORTED,
-                                      "Reduction where requires a Boolean input and extrema initial");
+                                      "Reduction where requires a Boolean map and extrema initial");
                 }
             }
             if (!allow_stages && i != d->root) {
@@ -520,6 +523,7 @@ void b2nd_exec_plan_free(b2nd_exec_plan *plan) {
         if (plan->owns_kernel) {
             me_kernel_free(plan->kernel);
         }
+        me_kernel_free(plan->mask_kernel);
         me_kernel_free(plan->initial_kernel);
         me_kernel_free(plan->cast_kernel);
         free(plan->nodes);
@@ -618,7 +622,8 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
     plan->info.reduction = is_reduction_op(plan->root_op);
     plan->info.has_where = d->nodes[d->root].has_where;
     if (plan->info.has_where) {
-        plan->mask_slot = d->nodes[d->nodes[d->root].where].slot;
+        const b2nd_exec_node *mask = &d->nodes[d->nodes[d->root].where];
+        plan->mask_slot = mask->op == B2ND_EXEC_INPUT ? mask->slot : UINT32_MAX;
         plan->info.where_slot = plan->mask_slot;
     }
     /* Integer sums may partition; ordered floating sums/products stay serial. */
@@ -635,6 +640,50 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
             for (size_t a = 0; a < d->nodes[i].nargs; a++) {
                 reachable[d->nodes[i].args[a]] = true;
                 uses[d->nodes[i].args[a]]++;
+            }
+        }
+    }
+
+    if (plan->info.has_where) {
+        bool mask_reachable[B2ND_EXEC_MAX_NODES] = {0};
+        mask_reachable[d->nodes[d->root].where] = true;
+        for (size_t i = d->nnodes; i-- > 0;) {
+            if (!mask_reachable[i]) continue;
+            for (size_t a = 0; a < d->nodes[i].nargs; a++) {
+                mask_reachable[d->nodes[i].args[a]] = true;
+            }
+        }
+        for (size_t i = 0; i < d->nnodes; i++) {
+            if (d->nodes[i].op == B2ND_EXEC_INPUT) {
+                plan->mask_only_inputs[d->nodes[i].slot] = mask_reachable[i] && !reachable[i];
+            }
+        }
+        if (plan->mask_slot == UINT32_MAX) {
+            /* Reuse map preparation without admitting a second reduction root. */
+            b2nd_exec_node root = plan->nodes[d->root];
+            plan->nodes[d->root] = (b2nd_exec_node){0};
+            plan->nodes[d->root].struct_size = sizeof(b2nd_exec_node);
+            plan->nodes[d->root].id = d->root;
+            plan->nodes[d->root].op = B2ND_EXEC_POS;
+            plan->nodes[d->root].nargs = 1;
+            plan->nodes[d->root].args[0] = root.args[0];
+            b2nd_exec_descriptor mask_desc = *d;
+            mask_desc.nodes = plan->nodes;
+            mask_desc.root = root.where;
+            b2nd_exec_plan *mask_plan = NULL;
+            status = b2nd_exec_prepare(&mask_desc, options, &mask_plan, error);
+            plan->nodes[d->root] = root;
+            if (status == ME_SUCCESS && mask_plan->info.dtype != ME_BOOL) {
+                status = exec_error(error, ME_ERR_SIGNATURE, "Reduction mask must produce Boolean values");
+            }
+            if (status == ME_SUCCESS) {
+                plan->mask_kernel = mask_plan->kernel;
+                mask_plan->kernel = NULL;
+            }
+            b2nd_exec_plan_free(mask_plan);
+            if (status != ME_SUCCESS) {
+                b2nd_exec_plan_free(plan);
+                return status;
             }
         }
     }
@@ -914,6 +963,7 @@ me_status b2nd_exec_prepare_kernel_ex(me_kernel **kernel, bool take_ownership,
     me_status status = ME_SUCCESS;
     if (has_where) {
         plan->mask_slot = (uint32_t)count;
+        plan->mask_only_inputs[count] = true;
         plan->info.where_slot = count;
         plan->inputs[count].dtype = ME_BOOL;
         plan->inputs[count].itemsize = 1;
@@ -1064,7 +1114,7 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
         if (in_items > SIZE_MAX / inputs[i].itemsize) {
             return exec_error(error, ME_ERR_INVALID_ARG, "Execution input byte size overflow");
         }
-        if ((!plan->info.has_where || i != plan->mask_slot) && inputs[i].ndim > out_ndim) {
+        if (!plan->mask_only_inputs[i] && inputs[i].ndim > out_ndim) {
             out_ndim = inputs[i].ndim;
         }
     }
@@ -1073,7 +1123,7 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
     for (size_t axis = 0; axis < out_ndim; axis++) {
         int64_t extent = 1;
         for (size_t i = 0; i < ninputs; i++) {
-            if (plan->info.has_where && i == plan->mask_slot) continue;
+            if (plan->mask_only_inputs[i]) continue;
             if (inputs[i].ndim + axis >= out_ndim) {
                 int64_t in_extent = inputs[i].shape[inputs[i].ndim + axis - out_ndim];
                 if (in_extent != 1) {
@@ -1091,8 +1141,9 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
         }
         items *= (size_t)extent;
     }
-    if (plan->info.has_where) {
-        const b2nd_exec_input_meta *mask = &inputs[plan->mask_slot];
+    for (size_t i = 0; i < ninputs; i++) {
+        if (!plan->mask_only_inputs[i]) continue;
+        const b2nd_exec_input_meta *mask = &inputs[i];
         if (mask->ndim > out_ndim) {
             return exec_error(error, ME_ERR_INVALID_ARG, "Reduction mask cannot expand the value domain");
         }
@@ -1197,7 +1248,7 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
     }
     size_t group_lanes = plan->info.reduction ? red_count : items;
     size_t lanes = !items ? 0 : (group_lanes < tile_items ? group_lanes : tile_items);
-    if (!plan->info.identity && lanes > INT_MAX) {
+    if ((!plan->info.identity || plan->mask_kernel) && lanes > INT_MAX) {
         return exec_error(error, ME_ERR_UNSUPPORTED, "Execution tile exceeds the core lane limit");
     }
     if (lanes > SIZE_MAX / plan->info.map_itemsize) {
@@ -1217,6 +1268,10 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
         /* Every worker's cast result must retain its natural alignment. */
         mapped = (mapped + 7) & ~(size_t)7;
     }
+    size_t mask_offset = 0;
+    if (plan->mask_kernel && lanes && !gather_reserve(&mapped, &mask_offset, lanes, 8)) {
+        return exec_error(error, ME_ERR_INVALID_ARG, "Execution mask tile size overflow");
+    }
     if (mapped > max_mapped_bytes) {
         return exec_error(error, ME_ERR_INVALID_ARG, "Execution mapped tile budget exceeded");
     }
@@ -1225,7 +1280,7 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
     for (size_t i = 0; i < ninputs; i++) {
         matches[i] = inputs[i].ndim == out_ndim &&
             (!out_ndim || memcmp(inputs[i].shape, out_shape, out_ndim * sizeof(int64_t)) == 0);
-        if (lanes && (((!matches[i] || !suffix) && (!plan->info.identity || i == plan->direct_slot)) ||
+        if (lanes && (((!matches[i] || !suffix) && (!plan->info.identity || plan->mask_kernel || i == plan->direct_slot)) ||
                       (plan->info.has_where && i == plan->mask_slot))) {
             if (lanes > SIZE_MAX / inputs[i].itemsize) {
                 return exec_error(error, ME_ERR_INVALID_ARG, "Execution broadcast gather size overflow");
@@ -1252,6 +1307,7 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
         reducer_bytes = sizeof(uint64_t);
     }
     schedule->plan = plan;
+    schedule->mask_offset = mask_offset;
     schedule->info = (b2nd_exec_schedule_info){
         items, lanes, mapped, reducer_bytes,
         output_items, sizeof(*schedule),
@@ -1910,6 +1966,31 @@ static uint64_t exec_mean_finish(me_dtype dtype, uint64_t sum, size_t count) {
     return sum;
 }
 
+static void exec_bind_tile_inputs(exec_job *job, size_t group, size_t pos, size_t count,
+                                   me_buffer *spans) {
+    const b2nd_exec_schedule *schedule = job->schedule;
+    const b2nd_exec_plan *plan = schedule->plan;
+    size_t red_count = schedule->info.reduction_lanes;
+    for (size_t i = 0; i < job->ninputs; i++) {
+        size_t input_width = schedule->inputs[i].itemsize;
+        if (plan->info.has_where && !plan->mask_kernel && i == plan->mask_slot) {
+            spans[i] = (me_buffer){job->mask, count};
+            continue;
+        }
+        if (job->direct[i]) {
+            size_t linear = group * red_count + pos;
+            spans[i] = (me_buffer){
+                (const unsigned char *)job->views[i].base +
+                    job->views[i].offset + linear * input_width,
+                count * input_width};
+        } else {
+            const void *input = exec_input_tile(job, i, group, pos, count);
+            if (job->status != ME_SUCCESS) return;
+            spans[i] = (me_buffer){input, count * input_width};
+        }
+    }
+}
+
 static void exec_eval_tile(exec_job *job, size_t group, size_t pos, size_t count,
                            void *direct_out, const void **out_values) {
     const b2nd_exec_schedule *schedule = job->schedule;
@@ -1919,8 +2000,30 @@ static void exec_eval_tile(exec_job *job, size_t group, size_t pos, size_t count
     size_t red_count = schedule->info.reduction_lanes;
     uint32_t direct_slot = plan->direct_slot;
     const void *values;
+    me_buffer spans[B2ND_EXEC_MAX_INPUTS];
     job->mask = NULL;
-    if (plan->info.has_where) {
+    if (plan->mask_kernel) {
+        exec_bind_tile_inputs(job, group, pos, count, spans);
+        if (job->status != ME_SUCCESS) return;
+        uint8_t *mask = (uint8_t *)job->mapped + schedule->mask_offset;
+        me_block block = ME_BLOCK_INITIALIZER;
+        block.nitems = count;
+        me_run_options options = ME_RUN_OPTIONS_INITIALIZER;
+        me_fp_status fp = {0};
+        options.fp_status = &fp;
+        options.raise_mask = 0;
+        me_execution_backend backend = ME_BACKEND_NONE;
+        job->status = me_eval_block_backend(plan->mask_kernel, spans, job->ninputs,
+            (me_mut_buffer){mask, count}, &block, &options, &backend, &job->error);
+        job->interpreter_calls += backend == ME_BACKEND_INTERPRETER;
+        job->jit_calls += backend == ME_BACKEND_JIT;
+        job->fp.flags |= fp.flags;
+        job->fp.supported = job->fp_seen ? job->fp.supported && fp.supported : fp.supported;
+        job->fp_seen = true;
+        if (job->status != ME_SUCCESS) return;
+        job->map_calls++;
+        job->mask = mask;
+    } else if (plan->info.has_where) {
         size_t slot = plan->mask_slot;
         if (!exec_gather_tile(job, slot, group, pos, count)) return;
         uint8_t *mask = job->gather_slots[slot];
@@ -1929,7 +2032,9 @@ static void exec_eval_tile(exec_job *job, size_t group, size_t pos, size_t count
         job->mask = mask;
     }
     if (plan->info.identity) {
-        if (job->direct[direct_slot]) {
+        if (plan->mask_kernel) {
+            values = spans[direct_slot].data;
+        } else if (job->direct[direct_slot]) {
             size_t linear = group * red_count + pos;
             values = (const unsigned char *)job->views[direct_slot].base +
                 job->views[direct_slot].offset + linear * map_width;
@@ -1950,25 +2055,8 @@ static void exec_eval_tile(exec_job *job, size_t group, size_t pos, size_t count
         *out_values = values;
         return;
     }
-    me_buffer spans[B2ND_EXEC_MAX_INPUTS];
-    for (size_t i = 0; i < job->ninputs; i++) {
-        size_t input_width = schedule->inputs[i].itemsize;
-        if (plan->info.has_where && i == plan->mask_slot) {
-            spans[i] = (me_buffer){job->mask, count};
-            continue;
-        }
-        if (job->direct[i]) {
-            size_t linear = group * red_count + pos;
-            spans[i] = (me_buffer){
-                (const unsigned char *)job->views[i].base +
-                    job->views[i].offset + linear * input_width,
-                count * input_width};
-        } else {
-            const void *input = exec_input_tile(job, i, group, pos, count);
-            if (job->status != ME_SUCCESS) return;
-            spans[i] = (me_buffer){input, count * input_width};
-        }
-    }
+    if (!plan->mask_kernel) exec_bind_tile_inputs(job, group, pos, count, spans);
+    if (job->status != ME_SUCCESS) return;
     me_block block = ME_BLOCK_INITIALIZER;
     block.nitems = count;
     block.valid_mask = job->mask;
@@ -2488,7 +2576,7 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
     size_t gather_alignment = 1;
     for (size_t i = 0; i < ninputs; i++) {
         bool planned = planned_inputs && planned_inputs[i];
-        bool needed = !plan->info.identity || i == plan->direct_slot ||
+        bool needed = !plan->info.identity || plan->mask_kernel || i == plan->direct_slot ||
             (plan->info.has_where && i == plan->mask_slot);
         if (is_reader && is_reader[i]) {
             if (needed && items && schedule->info.tile_items) {
@@ -2781,7 +2869,7 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
         if (gather) {
             unsigned char *base = gather + i * per_job_gather;
             for (size_t s = 0; s < ninputs; s++) {
-                bool needed = !plan->info.identity || s == plan->direct_slot ||
+                bool needed = !plan->info.identity || plan->mask_kernel || s == plan->direct_slot ||
                     (plan->info.has_where && s == plan->mask_slot);
                 if (needed && !direct[s] && items && schedule->info.tile_items) {
                     parts[i].gather_slots[s] = base + gather_offsets[s];

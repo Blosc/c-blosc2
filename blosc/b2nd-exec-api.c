@@ -962,7 +962,7 @@ b2nd_exec_status_t b2nd_plan_from_graph(const b2nd_exec_graph_t *graph,
         }
       }
     }
-    try_single = !has_shared_computed;
+    try_single = !has_shared_computed || desc.nodes[desc.root].has_where;
   }
   if (try_single) {
     b2nd_exec_plan *single = NULL;
