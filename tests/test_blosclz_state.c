@@ -90,8 +90,14 @@ static int test_state_reuse(void) {
   }
   state->base = UINT32_MAX - 1;
   state->tagged = 1;
-  if (compare_state(state, 9, src, sizeof(src), sizeof(src)) || state->base != 2048 + sizeof(src)) {
+  if (compare_state(state, 8, src, sizeof(src), sizeof(src)) || state->base != 2048 + sizeof(src)) {
     printf("Hash offset did not wrap safely before probing\n");
+    goto cleanup;
+  }
+  state->base = UINT32_MAX - 1;
+  state->tagged = 1;
+  if (compare_state(state, 9, src, sizeof(src), sizeof(src)) || state->base != sizeof(src)) {
+    printf("Hash offset did not wrap safely at clevel=9\n");
     goto cleanup;
   }
   /* A large plain-reset pass followed by a tagged pass must not expose its
@@ -106,7 +112,7 @@ static int test_state_reuse(void) {
   /* The adaptive reset hint must select both kernels without reusing an old
    * entropy decision or changing bytes. */
   state->tagged = 0;
-  if (compare_state(state, 9, src, sizeof(src), sizeof(src)) || !state->tagged) {
+  if (compare_state(state, 8, src, sizeof(src), sizeof(src)) || !state->tagged) {
     printf("Compressible data did not enable tagged resets\n");
     goto cleanup;
   }
@@ -117,8 +123,8 @@ static int test_state_reuse(void) {
     random ^= random << 5;
     src[i] = (uint8_t)random;
   }
-  if (compare_state(state, 9, src, sizeof(src), sizeof(src)) || state->tagged ||
-      compare_state(state, 9, src, sizeof(src), sizeof(src)) || state->tagged) {
+  if (compare_state(state, 8, src, sizeof(src), sizeof(src)) || state->tagged ||
+      compare_state(state, 8, src, sizeof(src), sizeof(src)) || state->tagged) {
     printf("Noisy data did not return to ordinary resets\n");
     goto cleanup;
   }
@@ -144,19 +150,58 @@ static int test_state_reuse(void) {
     for (int i = n / 2; i < n; i++) {
       tail_src[i] = (uint8_t)((i / 8) & 3);
     }
-    int cb = blosclz_compress_state(9, tail_src, n, tail_dst, n, state);
-    if (cb <= 0 || cb > (n * 3) / 4 ||
-        blosclz_decompress(tail_dst, cb, tail_dec, n) != n ||
-        memcmp(tail_src, tail_dec, (size_t)n) != 0) {
-      printf("Tail-compressible block failed at clevel=9 (cb=%d)\n", cb);
-      free(tail_src);
-      free(tail_dst);
-      free(tail_dec);
-      goto cleanup;
+    int levels_tail[] = {8, 9};
+    for (size_t li = 0; li < ARRAY_SIZE(levels_tail); li++) {
+      int cb = blosclz_compress_state(levels_tail[li], tail_src, n, tail_dst, n, state);
+      if (cb <= 0 || cb > (n * 3) / 4 ||
+          blosclz_decompress(tail_dst, cb, tail_dec, n) != n ||
+          memcmp(tail_src, tail_dec, (size_t)n) != 0) {
+        printf("Tail-compressible block failed at clevel=%d (cb=%d)\n", levels_tail[li], cb);
+        free(tail_src);
+        free(tail_dst);
+        free(tail_dec);
+        goto cleanup;
+      }
     }
     free(tail_src);
     free(tail_dst);
     free(tail_dec);
+  }
+  /* Middle-compressible data with random head and tail must still compress at
+   * clevel=9 because clevel=9 skips the head/tail entropy probe. */
+  {
+    const int n = 65536;
+    uint8_t *mid_src = malloc((size_t)n);
+    uint8_t *mid_dst = malloc((size_t)n);
+    uint8_t *mid_dec = malloc((size_t)n);
+    if (!mid_src || !mid_dst || !mid_dec) {
+      free(mid_src);
+      free(mid_dst);
+      free(mid_dec);
+      goto cleanup;
+    }
+    uint32_t r = 9876543;
+    for (int i = 0; i < n; i++) {
+      if (i < 8192 || i >= n - 8192) {
+        r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+        mid_src[i] = (uint8_t)r;
+      } else {
+        mid_src[i] = (uint8_t)((i / 8) & 3);
+      }
+    }
+    int cb = blosclz_compress_state(9, mid_src, n, mid_dst, n, state);
+    if (cb <= 0 || cb >= n / 2 ||
+        blosclz_decompress(mid_dst, cb, mid_dec, n) != n ||
+        memcmp(mid_src, mid_dec, (size_t)n) != 0) {
+      printf("Middle-compressible block failed at clevel=9 (cb=%d)\n", cb);
+      free(mid_src);
+      free(mid_dst);
+      free(mid_dec);
+      goto cleanup;
+    }
+    free(mid_src);
+    free(mid_dst);
+    free(mid_dec);
   }
   /* Low-cardinality binary stream: higher clevel should not lose ratio to clevel=1. */
   {

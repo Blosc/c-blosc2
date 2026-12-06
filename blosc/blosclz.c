@@ -1011,35 +1011,42 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
   const unsigned skip_shift = skip_shift_[clevel];
   const unsigned max_step = max_step_[clevel];
 
-  /* Discard probes with small compression ratios (too expensive). */
+  /* Discard probes with small compression ratios (too expensive).
+   * At clevel == 9 (maximum effort, ratio-first), skip the probe so sparse-match
+   * or middle-compressible streams are never falsely rejected. */
   static const double cratio_[10] = {0, 1.3, 1.25, 1.2, 1.2, 1.2, 1.2, 1.15, 1.1, 1.0};
-  const double min_cratio = cratio_[clevel];
 
-  /* Bounded head + tail entropy probing (up to 2 KB at head, plus 1 KB at tail
-   * only if the head falls short).  Capping the probe avoids compressing half
-   * of every stream twice at high levels, while checking the tail preserves
-   * BITSHUFFLE blocks whose compressible MSB planes sit at the end.
-   * Cap the probe table at 2048 entries (8 KB) so it fits in L1 cache and
-   * keeps untagged resets cheap. */
-  int head_len = length < 2048 ? length : 2048;
-  uint8_t probe_hashlog = hashlog > 11 ? 11 : hashlog;
-  uint32_t base = htab_reset(htab, probe_hashlog, state, head_len, tagged);
-  double cratio = get_cratio(ibase, head_len, (int)minlen, (int)ipshift, htab, probe_hashlog, base, tagged);
-  if (cratio < min_cratio && length > 4096) {
-    int tail_len = 1024;
-    base = htab_reset(htab, probe_hashlog, state, tail_len, tagged);
-    double tail_cratio = get_cratio(ibase + (length - tail_len), tail_len, (int)minlen, (int)ipshift,
-                                    htab, probe_hashlog, base, tagged);
-    if (tail_cratio > cratio) {
-      cratio = tail_cratio;
+  uint32_t base;
+  if (clevel < 9) {
+    const double min_cratio = cratio_[clevel];
+    /* Bounded head + tail entropy probing (up to 2 KB at head, plus 1 KB at tail
+     * only if the head falls short).  Capping the probe avoids compressing half
+     * of every stream twice at high levels, while checking the tail preserves
+     * BITSHUFFLE blocks whose compressible MSB planes sit at the end.
+     * Cap the probe table at 2048 entries (8 KB) so it fits in L1 cache and
+     * keeps untagged resets cheap. */
+    int head_len = length < 2048 ? length : 2048;
+    uint8_t probe_hashlog = hashlog > 11 ? 11 : hashlog;
+    base = htab_reset(htab, probe_hashlog, state, head_len, tagged);
+    double cratio = get_cratio(ibase, head_len, (int)minlen, (int)ipshift, htab, probe_hashlog, base, tagged);
+    if (cratio < min_cratio && length > 4096) {
+      int tail_len = 1024;
+      base = htab_reset(htab, probe_hashlog, state, tail_len, tagged);
+      double tail_cratio = get_cratio(ibase + (length - tail_len), tail_len, (int)minlen, (int)ipshift,
+                                      htab, probe_hashlog, base, tagged);
+      if (tail_cratio > cratio) {
+        cratio = tail_cratio;
+      }
     }
-  }
-  if (state != NULL) {
-    /* Tagged lookups skip clearing the >= 8 KB table between compressible streams. */
-    state->tagged = hashlog >= 11 && cratio >= min_cratio;
-  }
-  if (cratio < min_cratio) {
-    goto out;
+    if (state != NULL) {
+      /* Tagged lookups skip clearing the >= 8 KB table between compressible streams. */
+      state->tagged = hashlog >= 11 && cratio >= min_cratio;
+    }
+    if (cratio < min_cratio) {
+      goto out;
+    }
+  } else if (state != NULL) {
+    state->tagged = 1;
   }
 
   uint8_t* ip = ibase + 4;
