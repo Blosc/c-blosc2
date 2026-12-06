@@ -431,7 +431,15 @@ static b2nd_exec_status_t select_write(void *ctx, size_t offset, size_t count, c
     for (size_t i = 0; i < count; i++) {
       if (!mask[i]) continue;
       if (s->nmatched < s->matched_capacity) s->matched[s->nmatched++] = (int64_t)(offset + i);
-      memcpy(s->buffer + s->used * s->width, s->tile + i * s->width, s->width);
+      uint8_t *dst = s->buffer + s->used * s->width;
+      const uint8_t *src_item = s->tile + i * s->width;
+      switch (s->width) {
+        case 1: *dst = *src_item; break;
+        case 2: memcpy(dst, src_item, 2); break;
+        case 4: memcpy(dst, src_item, 4); break;
+        case 8: memcpy(dst, src_item, 8); break;
+        default: memcpy(dst, src_item, s->width); break;
+      }
       if (++s->used == s->capacity && select_flush(s) < 0) return B2ND_EXEC_ERR_EVAL;
     }
     return B2ND_EXEC_SUCCESS;

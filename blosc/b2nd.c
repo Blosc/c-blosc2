@@ -940,6 +940,15 @@ static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t
       r->decodes++;
       r->cached_chunk = 0;
     }
+    if (r->width == stride && indices[0] < (uint64_t)a->nitems &&
+        count <= (uint64_t)a->nitems - indices[0]) {
+      size_t run = 1;
+      while (run < count && indices[run] == indices[0] + run) run++;
+      if (run == count) {
+        memcpy(dst, r->decoded + indices[0] * stride, count * stride);
+        return BLOSC2_ERROR_SUCCESS;
+      }
+    }
     for (size_t i = 0; i < count; i++) {
       if (indices[i] >= (uint64_t)a->nitems) return BLOSC2_ERROR_INVALID_INDEX;
       memcpy((uint8_t *)dst + i * r->width, r->decoded + indices[i] * stride + r->offset, r->width);
