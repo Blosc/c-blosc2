@@ -32,6 +32,8 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
   (void)positions; (void)out; (void)matched; (void)matched_capacity; (void)budget; (void)report; (void)error;
   return B2ND_EXEC_ERR_UNSUPPORTED;
 }
+bool b2nd_argsort_extended_available(void) { return false; }
+
 int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
                         size_t nkeys, const int64_t *subset, size_t count, int64_t *positions,
                         size_t capacity, size_t scratch_budget) {
@@ -549,6 +551,31 @@ static bool sort_row_first(const uint64_t *a, const uint64_t *b, size_t nkeys) {
   return a[nkeys] < b[nkeys];
 }
 
+bool b2nd_argsort_extended_available(void) {
+#if ME_ARGSORT_REFINE_API >= 3
+  return true;
+#else
+  return false;
+#endif
+}
+
+static size_t sort_width(b2nd_exec_dtype_t key) {
+#if ME_ARGSORT_REFINE_API >= 3
+  return me_order_itemsize((unsigned)key);
+#else
+  return key >= B2ND_DTYPE_BOOL && key <= B2ND_DTYPE_FLOAT64 ? api_dtype_width(key) : 0;
+#endif
+}
+
+static bool refine_key(b2nd_exec_dtype_t key, const void *values, size_t count,
+                       int64_t *order, int64_t *scratch, uint64_t *keys) {
+#if ME_ARGSORT_REFINE_API >= 3
+  return me_argsort_refine_key((unsigned)key, values, count, order, scratch, keys);
+#else
+  return me_argsort_refine((me_dtype)key, values, count, order, scratch, keys);
+#endif
+}
+
 static int sort_spilled(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
                         size_t nkeys, int64_t *positions, size_t count, size_t width, size_t budget, const int64_t *subset) {
   if (nkeys > (SIZE_MAX - 64) / 24) return BLOSC2_ERROR_INVALID_PARAM;
@@ -573,7 +600,7 @@ static int sort_spilled(b2nd_array_t *array, const size_t *offsets, const b2nd_e
     for (size_t i = 0; i < n; i++) order[i] = (int64_t)i;
     for (size_t k = nkeys; k-- > 0;) {
       b2nd_field_reader_t *reader = NULL;
-      size_t w = api_dtype_width(types[k]);
+      size_t w = sort_width(types[k]);
       rc = b2nd_field_reader_open(array, offsets[k], w, array->sc->chunksize, &reader);
       if (rc < 0) goto done;
       for (size_t j = 0; j < n;) {
@@ -585,7 +612,7 @@ static int sort_spilled(b2nd_array_t *array, const size_t *offsets, const b2nd_e
       }
       b2nd_field_reader_free(reader);
       if (rc < 0) goto done;
-      if (!me_argsort_refine((me_dtype)types[k], values, n, order, scratch, keys)) {
+      if (!refine_key(types[k], values, n, order, scratch, keys)) {
         rc = BLOSC2_ERROR_INVALID_PARAM; goto done;
       }
       for (size_t i = 0; i < n; i++) rows[i*(nkeys+1)+k] = keys[i];
@@ -652,8 +679,8 @@ int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_e
   }
   if (capacity < count * sizeof(*positions)) return BLOSC2_ERROR_INVALID_PARAM;
   for (size_t k = 0; k < nkeys; k++) {
-    size_t width = api_dtype_width(types[k]);
-    if (types[k] < B2ND_DTYPE_BOOL || types[k] > B2ND_DTYPE_FLOAT64 || !width ||
+    size_t width = sort_width(types[k]);
+    if (!width ||
         offsets[k] > (size_t)array->sc->typesize || width > (size_t)array->sc->typesize - offsets[k])
       return BLOSC2_ERROR_INVALID_PARAM;
     if (width > max_width) max_width = width;
@@ -671,7 +698,7 @@ int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_e
   size_t available = (scratch_budget - cache_bytes) / count - 16;
   size_t contiguous = 0;
   for (size_t k = 0; k < nkeys; k++) {
-    size_t width = api_dtype_width(types[k]);
+    size_t width = sort_width(types[k]);
     if ((types[k] == B2ND_DTYPE_UINT8 || types[k] == B2ND_DTYPE_UINT32) &&
         k && types[k] == types[k-1] && offsets[k] == offsets[k-1] + width &&
         contiguous <= available - width) contiguous += width;
@@ -686,7 +713,7 @@ int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_e
   if (!scratch || !keys || !values) goto done;
   for (size_t i = 0; i < count; i++) positions[i] = (int64_t)i;
   for (size_t k = nkeys; k-- > 0;) {
-    size_t width = api_dtype_width(types[k]);
+    size_t width = sort_width(types[k]);
 #if ME_ARGSORT_REFINE_API >= 2
     size_t unit = width;
     if (types[k] == B2ND_DTYPE_UINT8 || types[k] == B2ND_DTYPE_UINT32) {
@@ -718,9 +745,7 @@ int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_e
       continue;
     }
 #endif
-    me_dtype dtype;
-    if (!api_to_me_dtype(types[k], &dtype) ||
-        !me_argsort_refine(dtype, values, count, positions, scratch, keys)) {
+    if (!refine_key(types[k], values, count, positions, scratch, keys)) {
       rc = BLOSC2_ERROR_INVALID_PARAM;
       goto done;
     }
