@@ -437,12 +437,12 @@ BLOSC_EXPORT int b2nd_from_cbuffer(b2nd_context_t *ctx, b2nd_array_t **array, co
  */
 BLOSC_EXPORT int b2nd_to_cbuffer(const b2nd_array_t *array, void *buffer, int64_t buffersize);
 
-#define B2ND_FIELD_READER_API 2
+#define B2ND_FIELD_READER_API 3
 typedef struct b2nd_field_reader_s b2nd_field_reader_t;
 
 /** Read a fixed-width field from native record bytes by flat logical index.
  * The reader borrows an open array; hold it stable through reader_free.
- * Each reader caches one decoded chunk, bounded by budget. The caller supplies
+ * Each reader caches an inner stripe of decoded chunks, bounded by budget. The caller supplies
  * the byte offset and width and interprets the returned field byte order. */
 BLOSC_EXPORT int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width,
                                         size_t budget, b2nd_field_reader_t **out);

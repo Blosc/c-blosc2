@@ -872,7 +872,9 @@ struct b2nd_field_reader_s {
   bool linear, selected;
   int64_t selection_items, start[B2ND_MAX_DIM], step[B2ND_MAX_DIM], length[B2ND_MAX_DIM];
   int64_t cached_chunk, chunk_strides[B2ND_MAX_DIM];
-  uint8_t *decoded;
+  uint8_t *decoded, *cache;
+  size_t nslots;
+  int64_t *cached_chunks;
 };
 
 int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, size_t budget,
@@ -891,10 +893,6 @@ int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, siz
   if (bytes > budget) return BLOSC2_ERROR_INVALID_PARAM;
   b2nd_field_reader_t *r = calloc(1, sizeof(*r));
   if (r == NULL) return BLOSC2_ERROR_MEMORY_ALLOC;
-  if (bytes && !(r->decoded = malloc(bytes))) {
-    free(r);
-    return BLOSC2_ERROR_MEMORY_ALLOC;
-  }
   int64_t chunks = 1;
   for (int d = array->ndim; array->nitems && d-- > 0;) {
     r->chunk_strides[d] = chunks;
@@ -909,6 +907,20 @@ int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, siz
   for (int d = 1; d < array->ndim; d++) {
     r->linear &= array->shape[d] == array->blockshape[d] && array->shape[d] == array->chunkshape[d];
   }
+  /* A logical row revisits the same inner chunk stripe on subsequent rows. */
+  size_t stripe = array->ndim ? (size_t)r->chunk_strides[0] : 1;
+  r->nslots = bytes ? budget / bytes : 1;
+  if (r->nslots > stripe) r->nslots = stripe;
+  if (r->nslots > SIZE_MAX / sizeof(*r->cached_chunks)) r->nslots = SIZE_MAX / sizeof(*r->cached_chunks);
+  if (!r->nslots) r->nslots = 1;
+  r->cache = bytes ? malloc(bytes * r->nslots) : NULL;
+  r->cached_chunks = malloc(r->nslots * sizeof(*r->cached_chunks));
+  if ((bytes && !r->cache) || !r->cached_chunks) {
+    b2nd_field_reader_free(r);
+    return BLOSC2_ERROR_MEMORY_ALLOC;
+  }
+  for (size_t i = 0; i < r->nslots; ++i) r->cached_chunks[i] = -1;
+  r->decoded = r->cache;
   r->width = width;
   r->offset = offset;
   r->cached_chunk = -1;
@@ -921,7 +933,7 @@ size_t b2nd_field_reader_decodes(const b2nd_field_reader_t *reader) {
 }
 
 void b2nd_field_reader_free(b2nd_field_reader_t *r) {
-  if (r) free(r->decoded);
+  if (r) { free(r->cache); free(r->cached_chunks); }
   free(r);
 }
 
@@ -976,12 +988,14 @@ static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t
         while (run < limit && indices[i + run] == indices[i] + run) run++;
       }
     }
-    if (chunk != r->cached_chunk) {
-      r->cached_chunk = -1;
+    size_t slot = (size_t)chunk % r->nslots;
+    r->decoded = r->cache + slot * (size_t)a->sc->chunksize;
+    if (r->cached_chunks[slot] != chunk) {
+      r->cached_chunks[slot] = -1;
       int rc = blosc2_schunk_decompress_chunk(a->sc, chunk, r->decoded, a->sc->chunksize);
       if (rc != a->sc->chunksize) return rc < 0 ? rc : BLOSC2_ERROR_FAILURE;
       r->decodes++;
-      r->cached_chunk = chunk;
+      r->cached_chunks[slot] = chunk;
     }
     size_t byte = (size_t)(block * a->blocknitems + item) * stride + r->offset;
     if (byte > (size_t)a->sc->chunksize || r->width > (size_t)a->sc->chunksize - byte ||

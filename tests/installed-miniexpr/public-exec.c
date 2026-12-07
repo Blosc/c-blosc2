@@ -1339,8 +1339,38 @@ static void check_argsort_rows(void) {
 }
 #endif
 
+
+static void check_reader_stripe(void) {
+  int64_t shape[] = {7, 11}, start[] = {6, 10}, step[] = {-1, -2}, length[] = {7, 6};
+  int32_t chunks[] = {3, 4}, blocks[] = {2, 3};
+  int16_t values[77], got[42];
+  size_t indices[42];
+  for (size_t i = 0; i < 77; ++i) values[i] = (int16_t)i;
+  for (size_t i = 0; i < 42; ++i) indices[i] = i;
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  cp.typesize = 2;
+  blosc2_storage storage = {.cparams = &cp};
+  b2nd_context_t *ctx = b2nd_create_ctx(&storage, 2, shape, chunks, blocks, "=i2", 0, NULL, 0);
+  b2nd_array_t *array = NULL;
+  assert(ctx && b2nd_from_cbuffer(ctx, &array, values, sizeof(values)) == 0);
+  size_t budgets[] = {(size_t)array->sc->chunksize, 3 * (size_t)array->sc->chunksize};
+  for (size_t b = 0; b < 2; ++b) {
+    b2nd_field_reader_t *reader = NULL;
+    assert(b2nd_field_reader_open(array, 0, 2, budgets[b], &reader) == 0);
+    assert(b2nd_field_reader_select(reader, start, step, length) == 0);
+    assert(b2nd_field_reader_read(reader, indices, 42, got, sizeof(got)) == 0);
+    for (size_t i = 0; i < 42; ++i) assert(got[i] == values[(6 - i/6)*11 + 10 - 2*(i%6)]);
+    if (b) assert(b2nd_field_reader_decodes(reader) == 9);
+    else assert(b2nd_field_reader_decodes(reader) > 9);
+    b2nd_field_reader_free(reader);
+  }
+  b2nd_free(array);
+  b2nd_free_ctx(ctx);
+}
+
 int main(void) {
   blosc2_init();
+  check_reader_stripe();
   automatic_schedule_contract();
   expression_mask_contract();
   compressed_reduction_sink_contract();
