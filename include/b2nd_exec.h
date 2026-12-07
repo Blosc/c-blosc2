@@ -850,7 +850,7 @@ BLOSC_EXPORT b2nd_exec_status_t b2nd_schedule_admit(
     bool *admitted,
     b2nd_exec_error_t *error);
 
-#define B2ND_SELECT_API 4
+#define B2ND_SELECT_API 5
 /** Stream an N-D Boolean map in logical C order into an initially empty 1-D destination. The input field and
  * gathered records must have matching shapes. An optional caller-owned matched buffer
  * receives the first matched_capacity logical positions. A late error can leave completed chunks. */
@@ -859,7 +859,10 @@ BLOSC_EXPORT b2nd_exec_status_t b2nd_select(const b2nd_schedule_t *predicate, b2
                                bool positions, b2nd_array_t *out, int64_t *matched, size_t matched_capacity, size_t budget,
                                b2nd_exec_report_t *report, b2nd_exec_error_t *error);
 
-/** Compact a predicate over multiple fixed-width fields or arrays in logical row order. */
+/** Compact a predicate over multiple fixed-width fields or arrays in logical row order.
+ * API 5 reports decoded chunks/bytes, reader cache/metadata and compaction buffers.
+ * The budget covers decoded caches, the output chunk and the optional borrowed tile.
+ * Reader metadata and the executor's own reported scratch are additional. */
 BLOSC_EXPORT b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_array_t *const *sources,
                                       const size_t *offsets, const b2nd_exec_dtype_t *types, size_t ninputs,
                                       b2nd_array_t *values, bool positions, b2nd_array_t *out, int64_t *matched,

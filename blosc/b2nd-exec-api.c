@@ -431,7 +431,16 @@ static int select_flush(select_sink *s) {
   int64_t end = start + (int64_t)s->used;
   int rc = b2nd_resize(s->output, &end, NULL);
   int64_t n = (int64_t)s->used;
-  if (rc >= 0) rc = b2nd_set_slice_cbuffer(s->buffer, &n, n*(int64_t)s->width, &start, &end, s->output);
+  if (rc >= 0 && s->output->extchunknitems == (int64_t)s->capacity) {
+    /* A complete physical chunk needs no read/modify/write of its initial zeros. */
+    memset(s->buffer + s->used*s->width, 0, (s->capacity-s->used)*s->width);
+    int64_t updated = blosc2_schunk_update_buffer(s->output->sc, start / (int64_t)s->capacity,
+                                                 s->buffer, (int32_t)(s->capacity*s->width));
+    rc = updated < 0 ? (int)updated : 0;
+    s->output->chunk_cache.nchunk = -1;
+  } else if (rc >= 0) {
+    rc = b2nd_set_slice_cbuffer(s->buffer, &n, n*(int64_t)s->width, &start, &end, s->output);
+  }
   s->used = 0;
   return rc;
 }
@@ -510,6 +519,25 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
   b2nd_operand_t inputs[B2ND_EXEC_MAX_INPUTS];
   bool borrowed = false;
   b2nd_exec_status_t status = B2ND_EXEC_ERR_INVALID_ARG;
+  size_t minimum = 0;
+  bool can_borrow = false;
+  for (size_t i = 0; i < ninputs; ++i) {
+    b2nd_array_t *a = sources[i];
+    size_t w = api_dtype_width(types[i]);
+    if (!a || !a->sc || !w || (a->nitems && a->sc->chunksize <= 0)) goto done;
+    size_t cache = a->nitems ? (size_t)a->sc->chunksize : 0;
+    if (cache > budget - minimum) goto done;
+    minimum += cache;
+    can_borrow |= !positions && a == values && !offsets[i] && width == w;
+  }
+  size_t value_cache = !positions && !can_borrow && values->nitems ? (size_t)values->sc->chunksize : 0;
+  if (value_cache > budget - minimum) goto done;
+  minimum += value_cache;
+  size_t tile_bytes = 0;
+  b2nd_schedule_info_t info = B2ND_SCHEDULE_INFO_INITIALIZER;
+  if (can_borrow && b2nd_schedule_describe(predicate, &info) == 0 &&
+      info.tile_items <= (budget - minimum) / width) tile_bytes = info.tile_items * width;
+  size_t share = (budget - minimum - tile_bytes) / (ninputs + (value_cache != 0));
   for (size_t i = 0; i < ninputs; i++) {
     b2nd_array_t *a = sources[i];
     size_t w = api_dtype_width(types[i]);
@@ -519,9 +547,8 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
       if (a->shape[d] != 1 && a->shape[d] != values->shape[values->ndim - a->ndim + d])
         goto done;
     size_t cache = a->nitems ? (size_t)a->sc->chunksize : 0;
-    if (cache > budget || b2nd_field_reader_open(a, offsets[i], w, budget, &contexts[i].source) < 0)
+    if (b2nd_field_reader_open(a, offsets[i], w, cache + share, &contexts[i].source) < 0)
       goto done;
-    budget -= cache;
     select_sink *ctx = &contexts[i];
     if (!positions && !borrowed && a == values && !offsets[i] && width == w) {
       sink.values = sink.source = ctx->source;
@@ -535,12 +562,11 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
     memcpy(inputs[i].as.source.shape, a->shape, a->ndim * sizeof(*a->shape));
   }
   if (borrowed) {
-    b2nd_schedule_info_t info = B2ND_SCHEDULE_INFO_INITIALIZER;
-    if (b2nd_schedule_describe(predicate, &info) == 0 && info.tile_items <= budget / width) {
+    if (tile_bytes) {
       sink.tile_capacity = info.tile_items;
-      sink.tile = malloc(info.tile_items * width);
+      sink.tile = malloc(tile_bytes);
     }
-  } else if (!positions && b2nd_field_reader_open(values, 0, width, budget, &sink.values) < 0) goto done;
+  } else if (!positions && b2nd_field_reader_open(values, 0, width, value_cache + share, &sink.values) < 0) goto done;
   sink.buffer = malloc(cap*width);
   if (!sink.buffer) { status = B2ND_EXEC_ERR_OOM; goto done; }
   b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
@@ -551,6 +577,18 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
   status = b2nd_execute(predicate, inputs, ninputs, &output, NULL, report, error);
   if (!status && (sink.consumed != (uint64_t)values->nitems || select_flush(&sink) < 0))
     status = B2ND_EXEC_ERR_EVAL;
+  if (report && report->struct_size >= B2ND_EXEC_REPORT_V1_SIZE) {
+    report->output_buffer_bytes += cap*width;
+    report->staging_bytes += sink.tile ? tile_bytes : 0;
+    for (size_t i = 0; i < ninputs + (!positions && !borrowed); ++i) {
+      b2nd_field_reader_t *reader = i < ninputs ? contexts[i].source : sink.values;
+      b2nd_array_t *a = i < ninputs ? sources[i] : values;
+      report->decodes += b2nd_field_reader_decodes(reader);
+      report->decoded_bytes += b2nd_field_reader_decodes(reader) * (size_t)a->sc->chunksize;
+      report->decode_bytes += b2nd_field_reader_cache_bytes(reader);
+      report->storage_metadata_bytes += b2nd_field_reader_metadata_bytes(reader);
+    }
+  }
 done:
   free(sink.tile);
   free(sink.buffer);

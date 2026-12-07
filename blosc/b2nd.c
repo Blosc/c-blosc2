@@ -931,6 +931,14 @@ size_t b2nd_field_reader_decodes(const b2nd_field_reader_t *reader) {
   return reader ? reader->decodes : 0;
 }
 
+size_t b2nd_field_reader_cache_bytes(const b2nd_field_reader_t *reader) {
+  return reader && reader->array->nitems ? reader->nslots * (size_t)reader->array->sc->chunksize : 0;
+}
+
+size_t b2nd_field_reader_metadata_bytes(const b2nd_field_reader_t *reader) {
+  return reader ? sizeof(*reader) + reader->nslots * sizeof(*reader->cached_chunks) : 0;
+}
+
 void b2nd_field_reader_free(b2nd_field_reader_t *r) {
   if (r) { free(r->cache); free(r->cached_chunks); }
   free(r);

@@ -464,7 +464,7 @@ BLOSC_EXPORT int b2nd_from_cbuffer(b2nd_context_t *ctx, b2nd_array_t **array, co
  */
 BLOSC_EXPORT int b2nd_to_cbuffer(const b2nd_array_t *array, void *buffer, int64_t buffersize);
 
-#define B2ND_FIELD_READER_API 4
+#define B2ND_FIELD_READER_API 5
 typedef struct b2nd_field_reader_s b2nd_field_reader_t;
 
 /** Read a fixed-width field from native record bytes by flat logical index.
@@ -489,6 +489,8 @@ BLOSC_EXPORT int b2nd_field_reader_select(b2nd_field_reader_t *reader, const int
 BLOSC_EXPORT int b2nd_take_rows(b2nd_array_t *src, const int64_t *positions, size_t count,
                                 b2nd_array_t *dst, size_t batch_items);
 BLOSC_EXPORT size_t b2nd_field_reader_decodes(const b2nd_field_reader_t *reader);
+BLOSC_EXPORT size_t b2nd_field_reader_cache_bytes(const b2nd_field_reader_t *reader);
+BLOSC_EXPORT size_t b2nd_field_reader_metadata_bytes(const b2nd_field_reader_t *reader);
 BLOSC_EXPORT void b2nd_field_reader_free(b2nd_field_reader_t *reader);
 
 /**
