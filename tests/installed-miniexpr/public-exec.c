@@ -69,21 +69,29 @@ static void selected_mask_mean_contract(void) {
   graph.nnodes = 3;
   graph.ninputs = 2;
   graph.root = 2;
-  b2nd_plan_t *plan = NULL;
-  b2nd_schedule_t *schedule = NULL;
-  b2nd_exec_error_t error = B2ND_EXEC_ERROR_INITIALIZER;
-  assert(b2nd_plan_from_graph(&graph, NULL, &plan, &error) == 0);
-  assert(b2nd_schedule_create(plan, meta, 2, NULL, &schedule, &error) == 0);
-  double actual = 0;
-  b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
-  output.kind = B2ND_OUTPUT_VIEW;
-  output.as.view.base = &actual;
-  output.as.view.capacity = sizeof(actual);
-  b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
-  assert(b2nd_execute(schedule, inputs, 2, &output, NULL, &report, &error) == 0);
-  assert(actual == -64 && report.cast_flags == B2ND_FP_INVALID && report.read_calls > 0);
-  b2nd_schedule_free(schedule);
-  b2nd_plan_free(plan);
+  b2nd_exec_op_t operations[] = {B2ND_OP_MEAN, B2ND_OP_VAR, B2ND_OP_STD};
+  double expected[] = {-64, 22350.25, 149.5};
+  for (size_t op = 0; op < 3; ++op) {
+    nodes[2].op = operations[op];
+    nodes[2].dtype = op ? B2ND_DTYPE_FLOAT64 : B2ND_DTYPE_INT8;
+    nodes[2].itemsize = op ? 8 : 1;
+    b2nd_plan_t *plan = NULL;
+    b2nd_schedule_t *schedule = NULL;
+    b2nd_exec_error_t error = B2ND_EXEC_ERROR_INITIALIZER;
+    assert(b2nd_plan_from_graph(&graph, NULL, &plan, &error) == 0);
+    assert(b2nd_schedule_create(plan, meta, 2, NULL, &schedule, &error) == 0);
+    double actual = 0;
+    b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
+    output.kind = B2ND_OUTPUT_VIEW;
+    output.as.view.base = &actual;
+    output.as.view.capacity = sizeof(actual);
+    b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
+    assert(b2nd_execute(schedule, inputs, 2, &output, NULL, &report, &error) == 0);
+    assert(actual == expected[op] && report.cast_flags == (op ? 0 : B2ND_FP_INVALID));
+    assert(report.read_calls > 0);
+    b2nd_schedule_free(schedule);
+    b2nd_plan_free(plan);
+  }
   for (size_t i = 0; i < 2; ++i) { b2nd_field_reader_free(readers[i]); b2nd_free(arrays[i]); }
 }
 
