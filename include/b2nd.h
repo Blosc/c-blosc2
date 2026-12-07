@@ -464,7 +464,7 @@ BLOSC_EXPORT int b2nd_from_cbuffer(b2nd_context_t *ctx, b2nd_array_t **array, co
  */
 BLOSC_EXPORT int b2nd_to_cbuffer(const b2nd_array_t *array, void *buffer, int64_t buffersize);
 
-#define B2ND_FIELD_READER_API 3
+#define B2ND_FIELD_READER_API 4
 typedef struct b2nd_field_reader_s b2nd_field_reader_t;
 
 /** Read a fixed-width field from native record bytes by flat logical index.
@@ -475,6 +475,10 @@ BLOSC_EXPORT int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size
                                         size_t budget, b2nd_field_reader_t **out);
 BLOSC_EXPORT int b2nd_field_reader_read(b2nd_field_reader_t *reader, const size_t *indices,
                                         size_t count, void *dst, size_t capacity);
+/** Read a contiguous rank-one range without constructing an index vector.
+ * The reader must have no basic-slice selection installed. */
+BLOSC_EXPORT int b2nd_field_reader_read_contiguous(b2nd_field_reader_t *reader,
+                                                  size_t start, size_t count, void *dst, size_t capacity);
 /** Restrict logical indexing to a basic slice. Each vector has array->ndim
  * entries. Use length=1 for an indexed axis. Valid until replaced or freed. */
 BLOSC_EXPORT int b2nd_field_reader_select(b2nd_field_reader_t *reader, const int64_t *start,

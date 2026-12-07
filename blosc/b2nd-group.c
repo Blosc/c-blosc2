@@ -66,21 +66,19 @@ int b2nd_group_counts(b2nd_array_t *keys, b2nd_array_t *values, b2nd_array_t *li
   if (!histogram) { rc = BLOSC2_ERROR_MEMORY_ALLOC; goto done; }
   size_t used = 0;
   for (size_t start = 0; start < size;) {
-    size_t index[1024];
     uint8_t key_tile[1024 * 2], value_tile[1024 * 8], live_tile[1024];
     size_t n = size - start > 1024 ? 1024 : size - start;
-    for (size_t i = 0; i < n; ++i) index[i] = start + i;
     if (live) {
-      rc = b2nd_field_reader_read(live_reader, index, n, live_tile, n);
+      rc = b2nd_field_reader_read_contiguous(live_reader, start, n, live_tile, n);
       if (rc < 0) goto done;
       size_t first = 0;
       while (first < n && !live_tile[first]) ++first;
       if (first == n) { start += n; continue; }
     }
-    rc = b2nd_field_reader_read(key_reader, index, n, key_tile, n * width);
+    rc = b2nd_field_reader_read_contiguous(key_reader, start, n, key_tile, n * width);
     if (rc < 0) goto done;
     if (values) {
-      rc = b2nd_field_reader_read(value_reader, index, n, value_tile, n * value_width);
+      rc = b2nd_field_reader_read_contiguous(value_reader, start, n, value_tile, n * value_width);
       if (rc < 0) goto done;
     }
     for (size_t i = 0; i < n; ++i) {
@@ -88,9 +86,12 @@ int b2nd_group_counts(b2nd_array_t *keys, b2nd_array_t *values, b2nd_array_t *li
       uint16_t key;
       if (width == 1) key = key_tile[i];
       else memcpy(&key, key_tile + i * sizeof(key), sizeof(key));
-      /* A present group starts at one, even when its first value is null. */
-      if (!histogram[key]) histogram[key] = 1;
-      if (!values || nonnan(value_tile + i * value_width, value_width)) histogram[key]++;
+      if (!values) histogram[key]++;
+      else {
+        /* A present group starts at one, even when its first value is null. */
+        if (!histogram[key]) histogram[key] = 1;
+        if (nonnan(value_tile + i * value_width, value_width)) histogram[key]++;
+      }
       if ((size_t)key >= used) used = (size_t)key + 1;
     }
     start += n;
@@ -98,7 +99,7 @@ int b2nd_group_counts(b2nd_array_t *keys, b2nd_array_t *values, b2nd_array_t *li
   for (size_t key = 0; key < used; ++key) {
     if (!histogram[key]) continue;
     groups[*ngroups] = (uint16_t)key;
-    counts[(*ngroups)++] = (int64_t)(histogram[key] - 1);
+    counts[(*ngroups)++] = (int64_t)(histogram[key] - (values != NULL));
   }
 done:
   free(histogram);

@@ -871,7 +871,7 @@ struct b2nd_field_reader_s {
   size_t offset, width, decodes;
   bool linear, selected;
   int64_t selection_items, start[B2ND_MAX_DIM], step[B2ND_MAX_DIM], length[B2ND_MAX_DIM];
-  int64_t cached_chunk, chunk_strides[B2ND_MAX_DIM];
+  int64_t chunk_strides[B2ND_MAX_DIM];
   uint8_t *decoded, *cache;
   size_t nslots;
   int64_t *cached_chunks;
@@ -923,7 +923,6 @@ int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, siz
   r->decoded = r->cache;
   r->width = width;
   r->offset = offset;
-  r->cached_chunk = -1;
   *out = r;
   return BLOSC2_ERROR_SUCCESS;
 }
@@ -937,6 +936,47 @@ void b2nd_field_reader_free(b2nd_field_reader_t *r) {
   free(r);
 }
 
+static int field_reader_chunk(b2nd_field_reader_t *r, int64_t chunk) {
+  const b2nd_array_t *a = r->array;
+  size_t slot = (size_t)chunk % r->nslots;
+  r->decoded = r->cache + slot * (size_t)a->sc->chunksize;
+  if (r->cached_chunks[slot] != chunk) {
+    r->cached_chunks[slot] = -1;
+    int rc = blosc2_schunk_decompress_chunk(a->sc, chunk, r->decoded, a->sc->chunksize);
+    if (rc != a->sc->chunksize) return rc < 0 ? rc : BLOSC2_ERROR_FAILURE;
+    r->decodes++;
+    r->cached_chunks[slot] = chunk;
+  }
+  return 0;
+}
+
+/* Rank-one physical blocks retain logical C order within every chunk. */
+int b2nd_field_reader_read_contiguous(b2nd_field_reader_t *r, size_t start, size_t count,
+                                      void *dst, size_t capacity) {
+  if (!r || r->selected || r->array->ndim != 1 || (count && !dst) ||
+      count > SIZE_MAX - start || start > (uint64_t)r->array->nitems || count > (uint64_t)r->array->nitems - start ||
+      count > capacity / r->width) return BLOSC2_ERROR_INVALID_PARAM;
+  const b2nd_array_t *a = r->array;
+  size_t stride = (size_t)a->sc->typesize;
+  for (size_t offset = 0; offset < count;) {
+    size_t index = start + offset;
+    size_t local = index % (size_t)a->chunkshape[0];
+    size_t run = (size_t)a->chunkshape[0] - local;
+    if (run > count - offset) run = count - offset;
+    int rc = field_reader_chunk(r, (int64_t)(index / (size_t)a->chunkshape[0]));
+    if (rc < 0) return rc;
+    if (r->width == stride) {
+      memcpy((uint8_t *)dst + offset * stride, r->decoded + local * stride, run * stride);
+    } else {
+      for (size_t i = 0; i < run; ++i) {
+        memcpy((uint8_t *)dst + (offset+i)*r->width, r->decoded + (local+i)*stride+r->offset, r->width);
+      }
+    }
+    offset += run;
+  }
+  return 0;
+}
+
 static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t count,
                            void *dst, size_t capacity) {
   if (!r || (count && (!indices || !dst)) || count > capacity / r->width) {
@@ -946,12 +986,8 @@ static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t
   const size_t stride = (size_t)a->sc->typesize;
   if (count && r->linear) {
     if (a->nitems > a->extchunknitems) return BLOSC2_ERROR_INVALID_PARAM;
-    if (r->cached_chunk != 0) {
-      int rc = blosc2_schunk_decompress_chunk(a->sc, 0, r->decoded, a->sc->chunksize);
-      if (rc != a->sc->chunksize) return rc < 0 ? rc : BLOSC2_ERROR_FAILURE;
-      r->decodes++;
-      r->cached_chunk = 0;
-    }
+    int rc = field_reader_chunk(r, 0);
+    if (rc < 0) return rc;
     if (r->width == stride && indices[0] < (uint64_t)a->nitems &&
         count <= (uint64_t)a->nitems - indices[0]) {
       size_t run = 1;
@@ -988,15 +1024,8 @@ static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t
         while (run < limit && indices[i + run] == indices[i] + run) run++;
       }
     }
-    size_t slot = (size_t)chunk % r->nslots;
-    r->decoded = r->cache + slot * (size_t)a->sc->chunksize;
-    if (r->cached_chunks[slot] != chunk) {
-      r->cached_chunks[slot] = -1;
-      int rc = blosc2_schunk_decompress_chunk(a->sc, chunk, r->decoded, a->sc->chunksize);
-      if (rc != a->sc->chunksize) return rc < 0 ? rc : BLOSC2_ERROR_FAILURE;
-      r->decodes++;
-      r->cached_chunks[slot] = chunk;
-    }
+    int rc = field_reader_chunk(r, chunk);
+    if (rc < 0) return rc;
     size_t byte = (size_t)(block * a->blocknitems + item) * stride + r->offset;
     if (byte > (size_t)a->sc->chunksize || r->width > (size_t)a->sc->chunksize - byte ||
         run - 1 > ((size_t)a->sc->chunksize - byte - r->width) / stride) return BLOSC2_ERROR_INVALID_PARAM;

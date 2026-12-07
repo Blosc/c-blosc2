@@ -1442,8 +1442,13 @@ int main(void) {
   assert(b2nd_field_reader_open(ramp, 1, sizeof(double), 1024, &reader) < 0);
   assert(b2nd_field_reader_open(ramp, 0, sizeof(double), 1, &reader) < 0);
   assert(b2nd_field_reader_open(ramp, 0, sizeof(double), 1024, &reader) == 0);
+  double contiguous[4];
+  assert(b2nd_field_reader_read_contiguous(reader, 1, 4, contiguous, sizeof(contiguous)) == 0);
+  assert(contiguous[0] == 4.5 && contiguous[1] == 4 && contiguous[2] == 3.5 && contiguous[3] == 3);
+  assert(b2nd_field_reader_read_contiguous(reader, 5, 2, contiguous, sizeof(contiguous)) < 0);
   int64_t start = 5, step = -2, length = 3;
   assert(b2nd_field_reader_select(reader, &start, &step, &length) == 0);
+  assert(b2nd_field_reader_read_contiguous(reader, 1, 1, contiguous, sizeof(contiguous)) < 0);
   size_t indices[] = {0, 1, 2};
   double selected[3];
   assert(b2nd_field_reader_read(reader, indices, 3, selected, sizeof(selected)) == 0);
