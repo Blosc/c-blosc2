@@ -902,9 +902,9 @@ int b2nd_random_sample(b2nd_array_t *out, const uint64_t *states, size_t count,
   if (workers > 32) workers = 32;
   if (workers > (size_t)cp.nthreads) workers = (size_t)cp.nthreads;
   if (workers > count) workers = count;
-  /* Split the allowance between independent chunks and compression blocks. */
-  while (workers > 1 && (size_t)cp.nthreads % workers) --workers;
-  cp.nthreads = (int16_t)((size_t)cp.nthreads / workers);
+  /* NumPy remains faster for float32 normals with too few independent chunks. */
+  if (options->kind == B2ND_RANDOM_STANDARD_NORMAL && width == 4 && count < (size_t)cp.nthreads) return 1;
+  cp.nthreads = 1;
   cp.blocksize = out->blockshape[0] * width;
   sample_job jobs[32] = {0};
   int rc = 0;
