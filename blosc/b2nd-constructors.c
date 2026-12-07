@@ -565,7 +565,7 @@ static bool pcg64_prefilter_params(const b2nd_array_t *out, int64_t max_lanes, b
       !sc->cctx || (frame && (frame->locking || frame->schunk != sc)) ||
       blosc2_ctx_get_cparams(sc->cctx, cp) < 0 ||
       cp->typesize != sc->typesize || cp->nthreads <= 1 || cp->prefilter || cp->use_dict || cp->compcode2 ||
-      cp->compcode > BLOSC_ZSTD || !cp->clevel || cp->tuner_id != BLOSC_STUNE || cp->instr_codec) {
+      cp->compcode > BLOSC_ZSTD || cp->tuner_id != BLOSC_STUNE || cp->instr_codec) {
     return false;
   }
   for (size_t i = 0; i < BLOSC2_MAX_FILTERS; ++i) {
