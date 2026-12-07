@@ -403,6 +403,8 @@ typedef struct {
   b2nd_field_reader_t *source, *values;
   b2nd_array_t *output;
   uint8_t *buffer, *tile;
+  uint8_t *encoded;
+  blosc2_context *encoder;
   int64_t *matched;
   size_t matched_capacity, nmatched;
   size_t width, used, capacity, consumed, tile_capacity, tile_start, tile_length;
@@ -434,8 +436,15 @@ static int select_flush(select_sink *s) {
   if (rc >= 0 && s->output->extchunknitems == (int64_t)s->capacity) {
     /* A complete physical chunk needs no read/modify/write of its initial zeros. */
     memset(s->buffer + s->used*s->width, 0, (s->capacity-s->used)*s->width);
-    int64_t updated = blosc2_schunk_update_buffer(s->output->sc, start / (int64_t)s->capacity,
-                                                 s->buffer, (int32_t)(s->capacity*s->width));
+    int64_t updated;
+    int32_t bytes = (int32_t)(s->capacity*s->width);
+    if (s->encoder) {
+      int32_t cbytes = blosc2_compress_ctx(s->encoder, s->buffer, bytes, s->encoded,
+                                          bytes + BLOSC2_MAX_OVERHEAD);
+      updated = cbytes > 0 ? blosc2_schunk_update_chunk(s->output->sc, start / (int64_t)s->capacity,
+                                                       s->encoded, true) : BLOSC2_ERROR_FAILURE;
+    } else updated = blosc2_schunk_update_buffer(s->output->sc, start / (int64_t)s->capacity,
+                                                 s->buffer, bytes);
     rc = updated < 0 ? (int)updated : 0;
     s->output->chunk_cache.nchunk = -1;
   } else if (rc >= 0) {
@@ -513,6 +522,18 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
   size_t width = out->sc->typesize, cap = out->chunkshape[0];
   if (!width || cap > budget / width) return B2ND_EXEC_ERR_INVALID_ARG;
   budget -= cap*width;
+  blosc2_cparams cp;
+  size_t encoded_bytes = 0;
+  if (cap*width <= 1024*1024 && out->extchunknitems == (int64_t)cap &&
+      blosc2_ctx_get_cparams(out->sc->cctx, &cp) == 0 && !cp.prefilter && !cp.use_dict &&
+      !cp.compcode2 && cp.compcode <= BLOSC_ZSTD && cp.tuner_id == BLOSC_STUNE && !cp.instr_codec &&
+      cap*width + BLOSC2_MAX_OVERHEAD <= budget) {
+    /* A small compaction chunk does not amortize parallel compression jobs. */
+    encoded_bytes = cap*width + BLOSC2_MAX_OVERHEAD;
+    budget -= encoded_bytes;
+    cp.nthreads = 1;
+    cp.blocksize = (int32_t)(out->blocknitems * width);
+  }
   select_sink sink = {.matched=matched, .matched_capacity=matched_capacity, .positions=positions,
                       .output=out, .width=width, .capacity=cap};
   select_sink contexts[B2ND_EXEC_MAX_INPUTS] = {0};
@@ -569,6 +590,11 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
   } else if (!positions && b2nd_field_reader_open(values, 0, width, value_cache + share, &sink.values) < 0) goto done;
   sink.buffer = malloc(cap*width);
   if (!sink.buffer) { status = B2ND_EXEC_ERR_OOM; goto done; }
+  if (encoded_bytes) {
+    sink.encoded = malloc(encoded_bytes);
+    sink.encoder = blosc2_create_cctx(cp);
+    if (!sink.encoded || !sink.encoder) { status = B2ND_EXEC_ERR_OOM; goto done; }
+  }
   b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
   output.kind = B2ND_OUTPUT_SINK;
   output.as.sink = (b2nd_sink_t){.dtype=B2ND_DTYPE_BOOL, .itemsize=1, .ndim=values->ndim,
@@ -578,7 +604,7 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
   if (!status && (sink.consumed != (uint64_t)values->nitems || select_flush(&sink) < 0))
     status = B2ND_EXEC_ERR_EVAL;
   if (report && report->struct_size >= B2ND_EXEC_REPORT_V1_SIZE) {
-    report->output_buffer_bytes += cap*width;
+    report->output_buffer_bytes += cap*width + encoded_bytes;
     report->staging_bytes += sink.tile ? tile_bytes : 0;
     for (size_t i = 0; i < ninputs + (!positions && !borrowed); ++i) {
       b2nd_field_reader_t *reader = i < ninputs ? contexts[i].source : sink.values;
@@ -592,6 +618,8 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
 done:
   free(sink.tile);
   free(sink.buffer);
+  free(sink.encoded);
+  if (sink.encoder) blosc2_free_ctx(sink.encoder);
   if (!borrowed) b2nd_field_reader_free(sink.values);
   for (size_t i = 0; i < ninputs; i++) b2nd_field_reader_free(contexts[i].source);
   return status;

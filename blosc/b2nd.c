@@ -950,7 +950,11 @@ size_t b2nd_field_reader_metadata_bytes(const b2nd_field_reader_t *reader) {
 }
 
 void b2nd_field_reader_free(b2nd_field_reader_t *r) {
-  if (r) { free(r->cache); free(r->cached_chunks); blosc2_free_ctx(r->decoder); }
+  if (r) {
+    free(r->cache);
+    free(r->cached_chunks);
+    if (r->decoder) blosc2_free_ctx(r->decoder);
+  }
   free(r);
 }
 
