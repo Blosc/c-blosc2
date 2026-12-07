@@ -300,6 +300,39 @@ static int check_repeat_bytes(void) {
   return 0;
 }
 
+static int check_pcg64(void) {
+  const uint64_t states[] = {
+    UINT64_C(0x0123456789abcdef), UINT64_C(0x0123456789abcdef),
+    UINT64_C(0xfedcba9876543211), UINT64_C(0xfedcba9876543210),
+    UINT64_C(0x0123456789abcdef), UINT64_C(0x0123456789abcdef),
+    UINT64_C(0xfedcba9876543211), UINT64_C(0xfedcba9876543210),
+  };
+  const double expected64[] = {0x1.043e21a2ec5a2p-2, 0x1.9ece60bb8e7c0p-5, 0x1.7993926107ff8p-4,
+                              0x1.3dba8544c1bb8p-4, 0x1.775cc36802710p-1};
+  const float expected32[] = {0x1.762d1p-1f, 0x1.043e2p-2f, 0x1.b8e7cap-1f, 0x1.9ece6p-5f, 0x1.07ffcp-4f};
+  int64_t shape[] = {9};
+  int32_t chunks[] = {5}, blocks[] = {3};
+  for (int width = 4; width <= 8; width *= 2) {
+    blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+    cp.typesize = width;
+    blosc2_storage storage = {.cparams = &cp};
+    b2nd_context_t *ctx = b2nd_create_ctx(&storage, 1, shape, chunks, blocks,
+                                         width == 4 ? "=f4" : "=f8", 0, NULL, 0);
+    uint8_t actual[9 * 8];
+    b2nd_array_t *array = NULL;
+    CHECK(ctx && b2nd_empty(ctx, &array) == 0);
+    CHECK(b2nd_random_pcg64(array, states, 1) < 0);
+    CHECK(b2nd_random_pcg64(array, states, 2) == 0);
+    CHECK(b2nd_to_cbuffer(array, actual, 9 * width) == 0);
+    const uint8_t *expected = width == 4 ? (const uint8_t *)expected32 : (const uint8_t *)expected64;
+    for (int i = 0; i < 9; ++i) {
+      CHECK(memcmp(actual + i * width, expected + (i % 5) * width, width) == 0);
+    }
+    CHECK(b2nd_free(array) == 0 && b2nd_free_ctx(ctx) == 0);
+  }
+  return 0;
+}
+
 int main(void) {
   blosc2_init();
   for (size_t g = 0; g < sizeof(geometries) / sizeof(*geometries); ++g) {
@@ -316,6 +349,7 @@ int main(void) {
   CHECK(check_integer_and_diagonal() == 0);
   CHECK(check_eye_storage_bytes() == 0);
   CHECK(check_repeat_bytes() == 0);
+  CHECK(check_pcg64() == 0);
   blosc2_destroy();
   puts("b2nd constructors: all checks passed");
   return 0;

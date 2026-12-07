@@ -478,3 +478,80 @@ int b2nd_repeat_bytes(b2nd_context_t *ctx, b2nd_array_t **out,
   free(buffer);
   return rc;
 }
+
+/* PCG XSL RR 128/64, with the 128-bit state kept as two portable words. */
+static uint64_t pcg64_next(uint64_t state[2], const uint64_t increment[2]) {
+  const uint64_t mul_lo = UINT64_C(4865540595714422341), mul_hi = UINT64_C(2549297995355413924);
+  uint64_t lo = state[0], hi = state[1];
+  uint64_t first = (uint64_t)(uint32_t)lo * (uint32_t)mul_lo;
+  uint64_t middle = (lo >> 32) * (uint32_t)mul_lo + (first >> 32);
+  uint64_t cross = (uint32_t)middle + (uint64_t)(uint32_t)lo * (mul_lo >> 32);
+  uint64_t upper = (lo >> 32) * (mul_lo >> 32) + (middle >> 32) + (cross >> 32);
+  state[0] = lo * mul_lo + increment[0];
+  state[1] = hi * mul_lo + lo * mul_hi + upper + increment[1] + (state[0] < increment[0]);
+  unsigned shift = (unsigned)(state[1] >> 58);
+  uint64_t bits = state[0] ^ state[1];
+  return (bits >> shift) | (bits << ((0u - shift) & 63));
+}
+
+int b2nd_random_pcg64(b2nd_array_t *out, const uint64_t *states, size_t count) {
+  if (!out || !out->sc || !out->dtype || out->dtype_format != DTYPE_NUMPY_FORMAT ||
+      out->ndim < 1 || out->ndim > B2ND_MAX_DIM || out->sc->nchunks < 0 ||
+      (uint64_t)out->sc->nchunks != count || count > SIZE_MAX / (4 * sizeof(*states)) ||
+      (count && !states)) return BLOSC2_ERROR_INVALID_PARAM;
+  const uint16_t one = 1;
+  char endian = *(const uint8_t *)&one ? '<' : '>';
+  const char *dtype = out->dtype;
+  if (*dtype == '=' || *dtype == endian) ++dtype;
+  int width = strcmp(dtype, "f4") == 0 ? 4 : strcmp(dtype, "f8") == 0 ? 8 : 0;
+  if (!width || width != out->sc->typesize) return BLOSC2_ERROR_INVALID_PARAM;
+  if (!count) return 0;
+  if (out->sc->chunksize <= 0) return BLOSC2_ERROR_INVALID_PARAM;
+  for (size_t chunk = 0; chunk < count; ++chunk) {
+    if (!(states[4*chunk + 2] & 1)) return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  int64_t grid[B2ND_MAX_DIM], start[B2ND_MAX_DIM], stop[B2ND_MAX_DIM], shape[B2ND_MAX_DIM];
+  int64_t grid_count = 1, max_lanes = 1;
+  for (int d = 0; d < out->ndim; ++d) {
+    if (out->chunkshape[d] <= 0 || out->shape[d] <= 0) return BLOSC2_ERROR_INVALID_PARAM;
+    grid[d] = 1 + (out->shape[d] - 1) / out->chunkshape[d];
+    int64_t extent = out->shape[d] < out->chunkshape[d] ? out->shape[d] : out->chunkshape[d];
+    if (!blosc2_checked_mul_i64_nonneg(grid_count, grid[d], &grid_count) ||
+        !blosc2_checked_mul_i64_nonneg(max_lanes, extent, &max_lanes) ||
+        max_lanes > out->sc->chunksize / width) return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if ((uint64_t)grid_count != count) return BLOSC2_ERROR_INVALID_PARAM;
+  void *buffer = malloc((size_t)(max_lanes * width));
+  if (!buffer) return BLOSC2_ERROR_MEMORY_ALLOC;
+  int rc = 0;
+  for (size_t chunk = 0; chunk < count; ++chunk) {
+    size_t index = chunk;
+    int64_t lanes = 1;
+    for (int d = out->ndim - 1; d >= 0; --d) {
+      start[d] = (int64_t)(index % (uint64_t)grid[d]) * out->chunkshape[d];
+      index /= (uint64_t)grid[d];
+      int64_t left = out->shape[d] - start[d];
+      shape[d] = left < out->chunkshape[d] ? left : out->chunkshape[d];
+      stop[d] = start[d] + shape[d];
+      lanes *= shape[d];
+    }
+    const uint64_t *initial = states + 4*chunk;
+    uint64_t state[] = {initial[0], initial[1]};
+    if (width == 8) {
+      double *values = buffer;
+      for (int64_t i = 0; i < lanes; ++i) values[i] = (double)(pcg64_next(state, initial + 2) >> 11) * 0x1p-53;
+    } else {
+      float *values = buffer;
+      uint64_t bits = 0;
+      for (int64_t i = 0; i < lanes; ++i) {
+        if (!(i & 1)) bits = pcg64_next(state, initial + 2);
+        values[i] = (float)((uint32_t)bits >> 8) * 0x1p-24f;
+        bits >>= 32;
+      }
+    }
+    rc = b2nd_set_slice_cbuffer(buffer, shape, lanes * width, start, stop, out);
+    if (rc < 0) break;
+  }
+  free(buffer);
+  return rc;
+}
