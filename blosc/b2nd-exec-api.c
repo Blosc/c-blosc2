@@ -500,8 +500,11 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
   for (size_t i = 0; i < ninputs; i++) {
     b2nd_array_t *a = sources[i];
     size_t w = api_dtype_width(types[i]);
-    if (!a || !a->sc || a->ndim != values->ndim || memcmp(a->shape, values->shape, a->ndim * sizeof(*a->shape)) || !w || a->sc == out->sc)
+    if (!a || !a->sc || a->ndim < 0 || a->ndim > values->ndim || !w || a->sc == out->sc)
       goto done;
+    for (int d = 0; d < a->ndim; d++)
+      if (a->shape[d] != 1 && a->shape[d] != values->shape[values->ndim - a->ndim + d])
+        goto done;
     size_t cache = a->nitems ? (size_t)a->sc->chunksize : 0;
     if (cache > budget || b2nd_field_reader_open(a, offsets[i], w, budget, &contexts[i].source) < 0)
       goto done;
