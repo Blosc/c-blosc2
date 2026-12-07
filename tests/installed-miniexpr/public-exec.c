@@ -12,6 +12,81 @@
 #define TEST_OPERAND_INITIALIZER {sizeof(b2nd_operand_t), B2ND_OPERAND_ARRAY, {.view = {0}}}
 #define TEST_OUTPUT_INITIALIZER {sizeof(b2nd_output_t), B2ND_OUTPUT_ARRAY, {.view = {0}}}
 
+static b2nd_exec_status_t selected_field_read(void *context, const size_t *indices,
+                                             size_t count, void *dst, size_t capacity,
+                                             b2nd_exec_error_t *error) {
+  (void)error;
+  return b2nd_field_reader_read(context, indices, count, dst, capacity) < 0
+      ? B2ND_EXEC_ERR_EVAL : B2ND_EXEC_SUCCESS;
+}
+
+static void selected_mask_mean_contract(void) {
+  double values[] = {300, NAN, 1, INFINITY};
+  uint8_t mask[] = {1, 0, 1, 0};
+  const void *buffers[] = {values, mask};
+  const char *dtypes[] = {"=f8", "|b1"};
+  b2nd_exec_dtype_t types[] = {B2ND_DTYPE_FLOAT64, B2ND_DTYPE_BOOL};
+  b2nd_exec_node_t nodes[] = {B2ND_EXEC_NODE_INITIALIZER, B2ND_EXEC_NODE_INITIALIZER,
+                             B2ND_EXEC_NODE_INITIALIZER};
+  b2nd_exec_input_meta_t meta[] = {B2ND_EXEC_INPUT_META_INITIALIZER, B2ND_EXEC_INPUT_META_INITIALIZER};
+  b2nd_operand_t inputs[] = {TEST_OPERAND_INITIALIZER, TEST_OPERAND_INITIALIZER};
+  b2nd_array_t *arrays[2];
+  b2nd_field_reader_t *readers[2];
+  int64_t shape[] = {4}, start[] = {3}, step[] = {-1}, length[] = {4};
+  for (size_t i = 0; i < 2; ++i) {
+    size_t width = i ? 1 : 8;
+    nodes[i].id = (uint32_t)i;
+    nodes[i].slot = (uint32_t)i;
+    nodes[i].op = B2ND_OP_INPUT;
+    nodes[i].dtype = types[i];
+    nodes[i].itemsize = width;
+    meta[i].dtype = types[i];
+    meta[i].itemsize = width;
+    meta[i].ndim = 1;
+    meta[i].shape[0] = 4;
+    int32_t chunks[] = {i ? 2 : 3}, blocks[] = {i ? 1 : 2};
+    blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+    cp.typesize = (int32_t)width;
+    blosc2_storage storage = {.cparams = &cp};
+    b2nd_context_t *ctx = b2nd_create_ctx(&storage, 1, shape, chunks, blocks, dtypes[i], 0, NULL, 0);
+    assert(ctx && b2nd_from_cbuffer(ctx, &arrays[i], buffers[i], 4*width) == 0);
+    b2nd_free_ctx(ctx);
+    assert(b2nd_field_reader_open(arrays[i], 0, width, 1024, &readers[i]) == 0);
+    assert(b2nd_field_reader_select(readers[i], start, step, length) == 0);
+    inputs[i].kind = B2ND_OPERAND_SOURCE;
+    inputs[i].as.source = (b2nd_source_t){.dtype=types[i], .itemsize=width, .ndim=1,
+        .shape={4}, .context=readers[i], .read=selected_field_read};
+  }
+  nodes[2].id = 2;
+  nodes[2].op = B2ND_OP_MEAN;
+  nodes[2].dtype = B2ND_DTYPE_INT8;
+  nodes[2].itemsize = 1;
+  nodes[2].nargs = 1;
+  nodes[2].has_where = true;
+  nodes[2].where = 1;
+  b2nd_exec_graph_t graph = B2ND_EXEC_GRAPH_INITIALIZER;
+  graph.nodes = nodes;
+  graph.nnodes = 3;
+  graph.ninputs = 2;
+  graph.root = 2;
+  b2nd_plan_t *plan = NULL;
+  b2nd_schedule_t *schedule = NULL;
+  b2nd_exec_error_t error = B2ND_EXEC_ERROR_INITIALIZER;
+  assert(b2nd_plan_from_graph(&graph, NULL, &plan, &error) == 0);
+  assert(b2nd_schedule_create(plan, meta, 2, NULL, &schedule, &error) == 0);
+  double actual = 0;
+  b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
+  output.kind = B2ND_OUTPUT_VIEW;
+  output.as.view.base = &actual;
+  output.as.view.capacity = sizeof(actual);
+  b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
+  assert(b2nd_execute(schedule, inputs, 2, &output, NULL, &report, &error) == 0);
+  assert(actual == -64 && report.cast_flags == B2ND_FP_INVALID && report.read_calls > 0);
+  b2nd_schedule_free(schedule);
+  b2nd_plan_free(plan);
+  for (size_t i = 0; i < 2; ++i) { b2nd_field_reader_free(readers[i]); b2nd_free(arrays[i]); }
+}
+
 static void automatic_schedule_contract(void) {
   const size_t count = 300003;
   int32_t *values = malloc(count * sizeof(*values));
@@ -1123,10 +1198,18 @@ static void expression_mask_contract(void) {
   b2nd_array_t *array = NULL;
   assert(ctx && b2nd_from_cbuffer(ctx, &array, values, sizeof(values)) == 0);
   b2nd_free_ctx(ctx);
-  for (int stored = 0; stored < 2; stored++) {
+  for (int stored = 0; stored < 3; stored++) {
+    b2nd_field_reader_t *reader = NULL;
     b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
     input.kind = stored ? B2ND_OPERAND_ARRAY : B2ND_OPERAND_VIEW;
-    if (stored) input.as.array = array;
+    if (stored == 2) {
+      int64_t start[] = {3}, step[] = {-1}, length[] = {4};
+      assert(b2nd_field_reader_open(array, 0, 4, 1024, &reader) == 0);
+      assert(b2nd_field_reader_select(reader, start, step, length) == 0);
+      input.kind = B2ND_OPERAND_SOURCE;
+      input.as.source = (b2nd_source_t){.dtype=B2ND_DTYPE_INT32, .itemsize=4,
+          .ndim=1, .shape={4}, .context=reader, .read=selected_field_read};
+    } else if (stored) input.as.array = array;
     else {
       input.as.view.base = values;
       input.as.view.capacity = sizeof(values);
@@ -1141,6 +1224,7 @@ static void expression_mask_contract(void) {
     assert(b2nd_execute(schedule, &input, 1, &output, NULL, &report, &error) == B2ND_EXEC_SUCCESS);
     assert(actual == 3 && report.map_calls > 0);
     assert(report.tasks == 1 && report.mapped_bytes < 1024);
+    b2nd_field_reader_free(reader);
   }
   b2nd_free(array);
   b2nd_schedule_free(schedule);
@@ -1424,6 +1508,7 @@ int main(void) {
   check_random_sample();
   automatic_schedule_contract();
   expression_mask_contract();
+  selected_mask_mean_contract();
   compressed_reduction_sink_contract();
   strided_storage_output_contract();
   assert(b2nd_exec_available());

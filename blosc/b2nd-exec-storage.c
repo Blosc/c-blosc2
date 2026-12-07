@@ -2038,10 +2038,6 @@ static me_status exec_execute_sources_impl(const b2nd_exec_schedule *schedule,
 
     size_t idx_bytes = (has_cb && sched_info.nitems && sched_info.tile_items)
         ? sched_info.tile_items * sizeof(size_t) : 0;
-    if (plan_info.has_where &&
-        (plan_info.where_slot == UINT32_MAX ? has_cb : is_cb[plan_info.where_slot])) {
-        return storage_error(error, ME_ERR_UNSUPPORTED, "Reader-backed masked execution is not admitted");
-    }
     size_t *idx_buf = idx_bytes ? malloc(idx_bytes) : NULL;
     if (idx_bytes && !idx_buf) {
         return storage_error(error, ME_ERR_OOM, "Cannot allocate callback index buffer");
