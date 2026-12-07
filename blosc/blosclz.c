@@ -96,12 +96,16 @@ BLOSCLZ_ALWAYS_INLINE uint64_t blosclz_readu64(const uint8_t *p) {
   return v;
 }
 
+BLOSCLZ_ALWAYS_INLINE uint32_t blosclz_hash6_u64(uint64_t seq, uint8_t hashlog) {
+  uint64_t s = seq & BLOSCLZ_PREFIX6_MASK;
+  return (uint32_t)((s * 11400714819323198485ULL) >> (64U - hashlog));
+}
+
 /* Hash 6 bytes to match minlen == 4 (6-byte minimum match). On low-cardinality
  * shuffled streams (e.g. 2-symbol byte planes), a 6-byte hash avoids collapsing
  * the table to 16 buckets and eliminates short-match rejection thrashing. */
 BLOSCLZ_ALWAYS_INLINE uint32_t blosclz_hash6(const uint8_t *p, uint8_t hashlog) {
-  uint64_t s = blosclz_readu64(p) & BLOSCLZ_PREFIX6_MASK;
-  return (uint32_t)((s * 11400714819323198485ULL) >> (64U - hashlog));
+  return blosclz_hash6_u64(blosclz_readu64(p), hashlog);
 }
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -977,7 +981,8 @@ BLOSCLZ_ALWAYS_INLINE uint32_t htab_reset(uint32_t htab[], uint8_t hashlog, blos
 }
 
 BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int length, void* output,
-                                        int maxout, uint32_t htab[], blosclz_state* state, const int tagged) {
+                                        int maxout, uint32_t htab[], blosclz_state* state,
+                                        const int tagged, const int use_htab16) {
   /* input and output buffer cannot be less than 16 and 66 bytes or we can get into trouble */
   if (length < 16 || maxout < 66) {
     return 0;
@@ -1047,7 +1052,7 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
     if (cratio < min_cratio) {
       goto out;
     }
-  } else if (state != NULL) {
+  } else if (state != NULL && !use_htab16) {
     state->tagged = 1;
   }
 
@@ -1058,9 +1063,24 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
   uint8_t* op = (uint8_t*)output;
   const uint8_t* op_limit = op + maxout;
   bool after_match = false;
+  uint16_t* htab16 = (uint16_t*)htab;
 
   /* Initialize the hash table for the full pass */
-  base = htab_reset(htab, hashlog, state, length, tagged);
+  if (use_htab16) {
+    if (state != NULL) {
+      /* Preserve state->base wrap semantics while invalidating tagged reuse. */
+      state->tagged = 0;
+      if (state->base > UINT32_MAX - (uint32_t)length) {
+        memset(state->htab, 0, sizeof(state->htab));
+        state->base = 0;
+      }
+      state->base += (uint32_t)length;
+    }
+    memset(htab16, 0, (1U << HASH_LOG) * sizeof(uint16_t));
+    base = 0;
+  } else {
+    base = htab_reset(htab, hashlog, state, length, tagged);
+  }
 
   /* main loop */
   while (BLOSCLZ_LIKELY(ip < ip_limit)) {
@@ -1075,21 +1095,39 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
     if (after_match) {
       after_match = false;
       anchor = ip;
-      uint32_t hval = blosclz_hash6(ip, hashlog);
+      uint64_t seq = blosclz_readu64(anchor);
+      uint32_t hval = blosclz_hash6_u64(seq, hashlog);
       uint32_t prevhash = blosclz_hash6(ip - 1, hashlog);
-      const uint8_t *candidate = ibase + HTAB_GET(htab[prevhash], base) + 1;
-      htab[prevhash] = (uint32_t)(ip - 1 - ibase) + base;
       const uint8_t *preferred = NULL;
-      if (candidate < ip && ip - candidate < MAX_FARDISTANCE &&
-          memcmp(candidate, ip, 8) == 0) {
-        preferred = candidate;
+      bool valid;
+      if (use_htab16) {
+        uint32_t pos = (uint32_t)(anchor - ibase);
+        uint16_t prev_p = htab16[prevhash];
+        htab16[prevhash] = (uint16_t)(pos - 1);
+        uint16_t cand_dist = (uint16_t)(pos - 1 - prev_p);
+        if (cand_dist != 0 && memcmp(anchor - cand_dist, anchor, 8) == 0) {
+          preferred = anchor - cand_dist;
+        }
+        uint16_t prev_h = htab16[hval];
+        htab16[hval] = (uint16_t)pos;
+        distance = preferred ? cand_dist : (uint16_t)(pos - prev_h);
+        ref = anchor - distance;
+        valid = distance != 0;
+      } else {
+        const uint8_t *candidate = ibase + HTAB_GET(htab[prevhash], base) + 1;
+        htab[prevhash] = (uint32_t)(ip - 1 - ibase) + base;
+        if (candidate < ip && ip - candidate < MAX_FARDISTANCE &&
+            memcmp(candidate, ip, 8) == 0) {
+          preferred = candidate;
+        }
+        ref = preferred ? preferred : ibase + HTAB_GET(htab[hval], base);
+        distance = (unsigned int)(anchor - ref);
+        htab[hval] = (uint32_t)(anchor - ibase) + base;
+        valid = distance != 0 && distance < MAX_FARDISTANCE;
       }
-      ref = preferred ? preferred : ibase + HTAB_GET(htab[hval], base);
-      distance = (unsigned int)(anchor - ref);
-      htab[hval] = (uint32_t)(anchor - ibase) + base;
-      if (distance != 0 && distance < MAX_FARDISTANCE) {
+      if (valid) {
         /* The preferred candidate already matched all eight bytes. */
-        uint64_t diff = preferred ? 0 : blosclz_readu64(anchor) ^ blosclz_readu64(ref);
+        uint64_t diff = preferred ? 0 : seq ^ blosclz_readu64(ref);
         if ((diff & BLOSCLZ_PREFIX6_MASK) == 0) {
           distance--;
           if (BLOSCLZ_UNLIKELY(!distance)) {
@@ -1130,18 +1168,30 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
         anchor = ip;
 
         /* find potential match */
-        uint32_t hval = blosclz_hash6(ip, hashlog);
-        ref = ibase + HTAB_GET(htab[hval], base);
+        uint64_t seq = blosclz_readu64(anchor);
+        uint32_t hval = blosclz_hash6_u64(seq, hashlog);
+        bool valid;
+        if (use_htab16) {
+          uint32_t pos = (uint32_t)(anchor - ibase);
+          uint16_t prev = htab16[hval];
+          htab16[hval] = (uint16_t)pos;
+          distance = (uint16_t)(pos - prev);
+          ref = anchor - distance;
+          valid = distance != 0;
+        } else {
+          ref = ibase + HTAB_GET(htab[hval], base);
 
-        /* calculate distance to the match */
-        distance = (unsigned int)(anchor - ref);
+          /* calculate distance to the match */
+          distance = (unsigned int)(anchor - ref);
 
-        /* update hash table */
-        htab[hval] = (uint32_t)(anchor - ibase) + base;
+          /* update hash table */
+          htab[hval] = (uint32_t)(anchor - ibase) + base;
+          valid = distance != 0 && distance < MAX_FARDISTANCE;
+        }
 
-        if (distance != 0 && distance < MAX_FARDISTANCE) {
+        if (valid) {
           /* Verify all 6 bytes (minlen == 4) in one 64-bit XOR before match scan */
-          uint64_t diff = blosclz_readu64(anchor) ^ blosclz_readu64(ref);
+          uint64_t diff = seq ^ blosclz_readu64(ref);
           if ((diff & BLOSCLZ_PREFIX6_MASK) == 0) {
             uint8_t *orig_anchor = anchor;
             /* Recover bytes skipped when a larger step lands inside a match. */
@@ -1261,6 +1311,23 @@ out:
   return 0;
 }
 
+/* clevel == 9 specialized encoder using a 32 KiB L1-resident 16-bit hash
+ * table (16,384 buckets x uint16_t).  Removes HTAB_GET tagging and cuts hash
+ * footprint in half while keeping all 2^14 buckets. */
+BLOSCLZ_NOINLINE int compress_c9(const void* input, int length, void* output,
+                                 int maxout, uint32_t htab[], blosclz_state* state, const int tagged) {
+  return compress_impl(9, input, length, output, maxout, htab, state, tagged, 1);
+}
+
+BLOSCLZ_ALWAYS_INLINE int compress_dispatch(const int clevel, const void* input, int length,
+                                            void* output, int maxout, uint32_t htab[],
+                                            blosclz_state* state, const int tagged) {
+  if (clevel == 9) {
+    return compress_c9(input, length, output, maxout, htab, state, tagged);
+  }
+  return compress_impl(clevel, input, length, output, maxout, htab, state, tagged, 0);
+}
+
 #if defined(BLOSCLZ_BUILD_AVX2)
 
 #if defined(__AVX2__)
@@ -1268,15 +1335,15 @@ int blosclz_compress_avx2(const int clevel, const void* input, int length,
                           void* output, int maxout, blosc2_context* ctx) {
   BLOSC_UNUSED_PARAM(ctx);
   uint32_t htab[1U << HASH_LOG];
-  return compress_impl(clevel, input, length, output, maxout, htab, NULL, 0);
+  return compress_dispatch(clevel, input, length, output, maxout, htab, NULL, 0);
 }
 
 int blosclz_compress_state_avx2(const int clevel, const void* input, int length,
                                 void* output, int maxout, blosclz_state* state) {
   if (state->tagged) {
-    return compress_impl(clevel, input, length, output, maxout, state->htab, state, 1);
+    return compress_dispatch(clevel, input, length, output, maxout, state->htab, state, 1);
   }
-  return compress_impl(clevel, input, length, output, maxout, state->htab, state, 0);
+  return compress_dispatch(clevel, input, length, output, maxout, state->htab, state, 0);
 }
 
 /* Check whether [ip, ip_bound) is a constant-byte stream (128 B/iter AVX2) */
@@ -2234,7 +2301,7 @@ int blosclz_compress(const int clevel, const void* input, int length,
 #endif
   BLOSC_UNUSED_PARAM(ctx);
   uint32_t htab[1U << HASH_LOG];
-  return compress_impl(clevel, input, length, output, maxout, htab, NULL, 0);
+  return compress_dispatch(clevel, input, length, output, maxout, htab, NULL, 0);
 }
 
 int blosclz_compress_state(const int clevel, const void* input, int length,
@@ -2245,9 +2312,9 @@ int blosclz_compress_state(const int clevel, const void* input, int length,
   }
 #endif
   if (state->tagged) {
-    return compress_impl(clevel, input, length, output, maxout, state->htab, state, 1);
+    return compress_dispatch(clevel, input, length, output, maxout, state->htab, state, 1);
   }
-  return compress_impl(clevel, input, length, output, maxout, state->htab, state, 0);
+  return compress_dispatch(clevel, input, length, output, maxout, state->htab, state, 0);
 }
 
 int blosclz_decompress(const void* input, int length, void* output, int maxout) {
