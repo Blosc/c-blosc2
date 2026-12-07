@@ -248,12 +248,13 @@ BLOSC_EXPORT int b2nd_linspace(b2nd_context_t *ctx, b2nd_array_t **array,
 
 /** Fill the context shape in C order with start + flat_index * step. Inputs must
  * be finite; step may be zero. Dtypes, storage and ownership follow b2nd_linspace. */
-#define B2ND_AFFINE_API 2
+#define B2ND_AFFINE_API 3
 BLOSC_EXPORT int b2nd_affine(b2nd_context_t *ctx, b2nd_array_t **array, double start, double step);
 
 /** Exact integer affine ramp. Results narrow modulo the specified integer dtype. */
 BLOSC_EXPORT int b2nd_integer_affine(b2nd_context_t *ctx, b2nd_array_t **array, int64_t start, int64_t step);
-/** Create a rank-two numeric identity matrix with ones at column - row == k. */
+/** Create a rank-two numeric identity matrix with ones at column - row == k.
+ * Revision 3 also admits binary16 and complex64/128, in either byte order. */
 BLOSC_EXPORT int b2nd_eye(b2nd_context_t *ctx, b2nd_array_t **array, int64_t k);
 
 /** Fill a 1-D uint8 destination with repetitions of a nonempty byte pattern.

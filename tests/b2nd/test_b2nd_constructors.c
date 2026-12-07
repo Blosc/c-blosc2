@@ -259,6 +259,30 @@ static int check_integer_and_diagonal(void) {
   return 0;
 }
 
+static int check_eye_storage_bytes(void) {
+  const char *dtypes[] = {"<f2", ">f2", "<c8", ">c16"};
+  const int widths[] = {2, 2, 8, 16};
+  const uint8_t ones[][16] = {{0, 0x3c}, {0x3c}, {0, 0, 0x80, 0x3f}, {0x3f, 0xf0}};
+  int64_t shape[] = {7, 9};
+  int32_t chunks[] = {4, 5}, blocks[] = {3, 2};
+  for (size_t type = 0; type < sizeof(widths) / sizeof(*widths); type++) {
+    blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+    cp.typesize = widths[type];
+    blosc2_storage storage = {.cparams = &cp};
+    b2nd_context_t *ctx = b2nd_create_ctx(&storage, 2, shape, chunks, blocks, dtypes[type], 0, NULL, 0);
+    uint8_t actual[63 * 16];
+    b2nd_array_t *array = NULL;
+    CHECK(ctx && b2nd_eye(ctx, &array, -2) == 0);
+    CHECK(b2nd_to_cbuffer(array, actual, 63 * cp.typesize) == 0);
+    for (int i = 0; i < 63; i++) {
+      const uint8_t *expected = i % 9 - i / 9 == -2 ? ones[type] : (uint8_t[16]){0};
+      CHECK(memcmp(actual + i * cp.typesize, expected, cp.typesize) == 0);
+    }
+    CHECK(b2nd_free(array) == 0 && b2nd_free_ctx(ctx) == 0);
+  }
+  return 0;
+}
+
 static int check_repeat_bytes(void) {
   int64_t shape[] = {41};
   int32_t chunks[] = {7}, blocks[] = {3};
@@ -290,6 +314,7 @@ int main(void) {
   CHECK(check_errors() == 0);
   CHECK(check_extremes() == 0);
   CHECK(check_integer_and_diagonal() == 0);
+  CHECK(check_eye_storage_bytes() == 0);
   CHECK(check_repeat_bytes() == 0);
   blosc2_destroy();
   puts("b2nd constructors: all checks passed");

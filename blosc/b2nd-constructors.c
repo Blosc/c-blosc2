@@ -23,6 +23,8 @@ typedef struct {
   bool integer, diagonal;
   int64_t istart, istep, k;
   char kind;
+  size_t diagonal_component;
+  uint8_t diagonal_one[16];
   int itemsize;
   int64_t nchunk;
 #ifdef BLOSC2_HAVE_MINIEXPR
@@ -39,10 +41,12 @@ static int ramp_dtype(b2nd_context_t *ctx, ramp_state *s) {
   const char *dtype = ctx->dtype;
   char order = '=';
   if (strchr("<>=|", dtype[0]) && dtype[0]) order = *dtype++;
-  if (strlen(dtype) != 2 || !strchr("1248", dtype[1])) return BLOSC2_ERROR_INVALID_PARAM;
+  bool half = s->diagonal && strcmp(dtype, "f2") == 0;
+  bool complex = s->diagonal && (strcmp(dtype, "c8") == 0 || strcmp(dtype, "c16") == 0);
+  if (!complex && (strlen(dtype) != 2 || !strchr("1248", dtype[1]))) return BLOSC2_ERROR_INVALID_PARAM;
   s->kind = dtype[0];
-  s->itemsize = dtype[1] - '0';
-  if (!(s->kind == 'f' && !s->integer && s->itemsize >= 4) &&
+  s->itemsize = complex ? (dtype[1] == '8' ? 8 : 16) : dtype[1] - '0';
+  if (!half && !complex && !(s->kind == 'f' && !s->integer && s->itemsize >= 4) &&
       !((s->integer || s->diagonal) && (s->kind == 'i' || s->kind == 'u' ||
         (s->kind == 'b' && s->itemsize == 1)))) return BLOSC2_ERROR_INVALID_PARAM;
   if (ctx->b2_storage->cparams->typesize != s->itemsize ||
@@ -50,6 +54,18 @@ static int ramp_dtype(b2nd_context_t *ctx, ramp_state *s) {
   const uint16_t one = 1;
   bool little = *(const uint8_t *)&one == 1;
   s->swap = (order == '<' && !little) || (order == '>' && little);
+  if (half || complex) {
+    size_t width = half ? 2 : (size_t)s->itemsize / 2;
+    const uint16_t half_one = UINT16_C(0x3c00);
+    const float float_one = 1.0f;
+    const double double_one = 1.0;
+    const uint8_t *one_bytes = width == 2 ? (const uint8_t *)&half_one :
+                               width == 4 ? (const uint8_t *)&float_one : (const uint8_t *)&double_one;
+    s->diagonal_component = width;
+    for (size_t i = 0; i < width; ++i) {
+      s->diagonal_one[i] = one_bytes[s->swap ? width - 1 - i : i];
+    }
+  }
   return 0;
 }
 
@@ -63,6 +79,17 @@ static void store_value(ramp_state *s, uint8_t *output, double value) {
 
 static int ramp_span(ramp_state *s, uint8_t *output, int64_t origin, int64_t count) {
   b2nd_array_t *a = s->array;
+  if (s->diagonal_component) {
+    memset(output, 0, (size_t)count * s->itemsize);
+    int64_t row = origin / a->shape[1];
+    if (s->k >= -row && s->k < a->shape[1] - row) {
+      int64_t pos = row + s->k - origin % a->shape[1];
+      if (pos >= 0 && pos < count) {
+        memcpy(output + pos * s->itemsize, s->diagonal_one, s->diagonal_component);
+      }
+    }
+    return 0;
+  }
 #ifdef BLOSC2_HAVE_MINIEXPR
   if (s->kernel != NULL) {
     me_block d = {
@@ -324,7 +351,7 @@ static int ramp_create(b2nd_context_t *ctx, b2nd_array_t **out, double start,
   uint8_t *dummy = NULL, *chunk = NULL;
   if (n == 0 || (s.diagonal && (s.k <= -ctx->shape[0] || s.k >= ctx->shape[1]))) goto success;
 #ifdef BLOSC2_HAVE_MINIEXPR
-  if (!generator) rc = ramp_compile(&s);
+  if (!generator && !s.diagonal_component) rc = ramp_compile(&s);
   if (rc >= 0 && s.kernel) rc = ramp_grid(&s);
   if (rc < 0) goto cleanup;
 #endif
