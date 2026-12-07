@@ -32,6 +32,11 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
   (void)positions; (void)out; (void)matched; (void)matched_capacity; (void)budget; (void)report; (void)error;
   return B2ND_EXEC_ERR_UNSUPPORTED;
 }
+int b2nd_argsort_rows(b2nd_array_t *array, b2nd_exec_dtype_t dtype, b2nd_array_t *out, size_t budget) {
+  (void)array; (void)dtype; (void)out; (void)budget;
+  return BLOSC2_ERROR_FAILURE;
+}
+
 bool b2nd_argsort_extended_available(void) { return false; }
 
 int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
@@ -776,6 +781,80 @@ int b2nd_argsort(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dty
   if (!array || array->nitems < 0) return BLOSC2_ERROR_INVALID_PARAM;
   return b2nd_argsort_subset(array, offsets, types, nkeys, NULL, (size_t)array->nitems,
                              positions, capacity, budget);
+}
+
+int b2nd_argsort_rows(b2nd_array_t *array, b2nd_exec_dtype_t dtype, b2nd_array_t *out, size_t budget) {
+  if (!array || !out || !array->sc || !out->sc || array->sc == out->sc ||
+      array->ndim < 2 || array->ndim > B2ND_MAX_DIM || array->ndim != out->ndim ||
+      array->nitems < 0 || array->nitems != out->nitems || (uint64_t)array->nitems > SIZE_MAX ||
+      out->sc->typesize != sizeof(int64_t) || out->dtype_format != DTYPE_NUMPY_FORMAT || !out->dtype ||
+      dtype < B2ND_DTYPE_BOOL || dtype > B2ND_DTYPE_FLOAT64 ||
+      (size_t)array->sc->typesize != sort_width(dtype)) return BLOSC2_ERROR_INVALID_PARAM;
+  const uint16_t one = 1;
+  char endian = *(const uint8_t *)&one ? '<' : '>';
+  const char *output_type = out->dtype;
+  if (*output_type == '=' || *output_type == endian) ++output_type;
+  if (strcmp(output_type, "i8") != 0) return BLOSC2_ERROR_INVALID_PARAM;
+  const char *path = array->sc->storage->urlpath, *out_path = out->sc->storage->urlpath;
+  if (path && out_path && strcmp(path, out_path) == 0) return BLOSC2_ERROR_INVALID_PARAM;
+  int row_axis = array->ndim-2, col_axis = array->ndim-1;
+  int64_t start[B2ND_MAX_DIM] = {0}, stop[B2ND_MAX_DIM], shape[B2ND_MAX_DIM];
+  for (int d = 0; d < array->ndim; ++d) {
+    if (array->shape[d] != out->shape[d]) return BLOSC2_ERROR_INVALID_PARAM;
+    shape[d] = stop[d] = 1;
+  }
+  if (!array->nitems) return 0;
+  size_t width = (size_t)array->sc->typesize;
+  size_t cols = (size_t)array->shape[col_axis], rows = (size_t)array->shape[row_axis];
+  size_t cache = (size_t)array->sc->chunksize;
+  if (cache > budget || !cols || !rows || out->chunkshape[row_axis] <= 0 ||
+      cols > (budget - cache) / (24 + width)) return BLOSC2_ERROR_INVALID_PARAM;
+  size_t slab = (budget - cache - cols * 16) / (cols * (8 + width));
+  if (slab > (size_t)out->chunkshape[row_axis]) slab = (size_t)out->chunkshape[row_axis];
+  if (slab > rows) slab = rows;
+  int64_t *positions = malloc(slab * cols * sizeof(*positions));
+  int64_t *scratch = malloc(cols * sizeof(*scratch));
+  uint64_t *keys = malloc(cols * sizeof(*keys));
+  uint8_t *values = malloc(slab * cols * width);
+  int rc = BLOSC2_ERROR_MEMORY_ALLOC;
+  if (!positions || !scratch || !keys || !values) goto done;
+  size_t group_size = rows * cols;
+  stop[col_axis] = shape[col_axis] = (int64_t)cols;
+  for (size_t group = 0; group < (size_t)array->nitems; group += group_size) {
+    size_t index = group / group_size;
+    for (int d = row_axis - 1; d >= 0; --d) {
+      start[d] = (int64_t)(index % (size_t)array->shape[d]);
+      index /= (size_t)array->shape[d];
+      stop[d] = start[d] + 1;
+    }
+    for (size_t row = 0, n; row < rows; row += n) {
+      size_t remaining = rows - row;
+      size_t chunk_remaining = out->chunkshape[row_axis] - row % (size_t)out->chunkshape[row_axis];
+      n = remaining < slab ? remaining : slab;
+      if (n > chunk_remaining) n = chunk_remaining;
+      start[row_axis] = (int64_t)row;
+      stop[row_axis] = (int64_t)(row + n);
+      shape[row_axis] = (int64_t)n;
+      rc = b2nd_get_slice_cbuffer(array, start, stop, values, shape, (int64_t)(n * cols * width));
+      if (rc < 0) goto done;
+      for (size_t r = 0; r < n; ++r) {
+        int64_t *order = positions + r * cols;
+        for (size_t c = 0; c < cols; ++c) order[c] = (int64_t)c;
+        if (!refine_key(dtype, values + r * cols * width, cols, order, scratch, keys)) {
+          rc = BLOSC2_ERROR_INVALID_PARAM;
+          goto done;
+        }
+      }
+      rc = b2nd_set_slice_cbuffer(positions, shape, (int64_t)(n * cols * 8), start, stop, out);
+      if (rc < 0) goto done;
+    }
+  }
+done:
+  free(values);
+  free(keys);
+  free(scratch);
+  free(positions);
+  return rc;
 }
 
 static b2nd_exec_status_t api_resolve_itemsize(b2nd_exec_dtype_t dtype, size_t supplied,

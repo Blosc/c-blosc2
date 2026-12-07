@@ -1232,6 +1232,35 @@ static void check_complex_exp(void) {
 }
 #endif
 
+
+
+#ifdef B2ND_ARGSORT_ROWS_API
+static void check_argsort_rows(void) {
+  double values[] = {3, NAN, 3, -0.0, 0.0, 9, 3, NAN, 3, NAN};
+  const int64_t expected[] = {3, 4, 0, 2, 1, 1, 3, 0, 2, 4};
+  int64_t actual[10], shape[] = {2, 5};
+  int32_t chunks[] = {1, 2}, blocks[] = {1, 1};
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  cp.typesize = 8;
+  blosc2_storage storage = {.cparams = &cp};
+  b2nd_context_t *ctx = b2nd_create_ctx(&storage, 2, shape, chunks, blocks, "=f8", 0, NULL, 0);
+  b2nd_array_t *src = NULL, *out = NULL;
+  assert(ctx && b2nd_from_cbuffer(ctx, &src, values, sizeof(values)) == 0);
+  b2nd_free_ctx(ctx);
+  chunks[0] = 2;
+  chunks[1] = 3;
+  ctx = b2nd_create_ctx(&storage, 2, shape, chunks, blocks, "=i8", 0, NULL, 0);
+  assert(ctx && b2nd_empty(ctx, &out) == 0);
+  b2nd_free_ctx(ctx);
+  assert(b2nd_argsort_rows(src, B2ND_DTYPE_FLOAT64, out, 1) < 0);
+  assert(b2nd_argsort_rows(src, B2ND_DTYPE_FLOAT64, out, 1024) == 0);
+  assert(b2nd_to_cbuffer(out, actual, sizeof(actual)) == 0);
+  assert(memcmp(expected, actual, sizeof(expected)) == 0);
+  b2nd_free(out);
+  b2nd_free(src);
+}
+#endif
+
 int main(void) {
   blosc2_init();
   automatic_schedule_contract();
@@ -1489,6 +1518,9 @@ int main(void) {
   check_streamed_decode_failure();
   check_inplace_scans();
   check_scan_first_value_bits();
+#ifdef B2ND_ARGSORT_ROWS_API
+  check_argsort_rows();
+#endif
 #if B2ND_EXEC_COMPLEX_REDUCTIONS_API >= 8
   check_complex_exp();
 #endif

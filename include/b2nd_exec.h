@@ -871,6 +871,15 @@ BLOSC_EXPORT int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets,
                                     size_t nkeys, const int64_t *subset, size_t count, int64_t *positions,
                                     size_t capacity, size_t scratch_budget);
 #define B2ND_ARGSORT_API 4
+
+/** Stable positions along the last axis of a plain real numeric array.
+ * Both arrays must have the same shape. The distinct output stores native
+ * int64 indices relative to each row. Workspace includes one decoded source
+ * chunk, one row of values and sort state, and a bounded output slab. */
+#define B2ND_ARGSORT_ROWS_API 1
+BLOSC_EXPORT int b2nd_argsort_rows(b2nd_array_t *array, b2nd_exec_dtype_t dtype,
+                                  b2nd_array_t *out, size_t budget);
+
 /** Whether the linked kernel library supplies extended argsort projections. */
 BLOSC_EXPORT bool b2nd_argsort_extended_available(void);
 /** Stable positions for a 1-D array, with native-order numeric keys in decreasing
