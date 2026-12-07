@@ -16,7 +16,14 @@
 #pragma STDC FENV_ACCESS ON
 #endif
 
+/* Each operation has an independent four-bit IEEE status in the public report. */
+typedef struct { char op; uint16_t left, right; } complex_map_step;
+#define COMPLEX_MAP_STEPS 16
+
 struct b2nd_exec_plan {
+    complex_map_step *complex_steps;
+    size_t ncomplex_steps;
+    uint64_t complex_map_ops;
     me_kernel *kernel;
     bool owns_kernel;
     me_kernel *mask_kernel;
@@ -46,13 +53,13 @@ struct b2nd_exec_schedule {
     bool reduced_axis[B2ND_EXEC_MAX_RANK];
     bool suffix_reduction;
     size_t max_mapped_bytes;
-    unsigned complex_contraction;
+    unsigned complex_contraction, map_contraction;
     size_t mask_offset;
     b2nd_exec_partition_layout partition;
 };
 
 const me_kernel *b2nd_exec_plan_borrow_map_kernel(const b2nd_exec_plan *plan) {
-    if (!plan || !plan->kernel || plan->cast_kernel || plan->info.has_where || plan->appended_mask) {
+    if (!plan || !plan->kernel || plan->ncomplex_steps || plan->cast_kernel || plan->info.has_where || plan->appended_mask) {
         return NULL;
     }
     me_kernel_info info = ME_KERNEL_INFO_INITIALIZER;
@@ -536,6 +543,42 @@ static bool emit_map(char *source, size_t capacity, size_t *used,
     return emit_text(source, capacity, used, ")");
 }
 
+static me_status prepare_complex_steps(b2nd_exec_plan *plan, const bool *reachable,
+                                       me_dtype dtype, me_error *error) {
+    uint16_t slots[B2ND_EXEC_MAX_NODES];
+    size_t count = 0;
+    for (size_t i = 0; i < plan->nnodes; i++)
+        if (reachable[i] && plan->nodes[i].op != B2ND_EXEC_INPUT) count++;
+    if (!count || count > COMPLEX_MAP_STEPS)
+        return exec_error(error, ME_ERR_UNSUPPORTED, "Complex map exceeds diagnostic capacity");
+    plan->complex_steps = calloc(count, sizeof(complex_map_step));
+    if (!plan->complex_steps) return exec_error(error, ME_ERR_OOM, "Cannot allocate complex map");
+    for (size_t i = 0; i < plan->nnodes; i++) {
+        if (!reachable[i]) continue;
+        const b2nd_exec_node *node = plan->nodes + i;
+        if (node->op == B2ND_EXEC_INPUT) {
+            if (node->dtype != dtype) return exec_error(error, ME_ERR_UNSUPPORTED, "Mixed complex map precision");
+            slots[i] = (uint16_t)node->slot;
+            continue;
+        }
+        unsigned code;
+        switch (node->op) {
+            case B2ND_EXEC_ADD: code = 1; break;
+            case B2ND_EXEC_SUBTRACT: code = 2; break;
+            case B2ND_EXEC_MULTIPLY: code = 3; break;
+            case B2ND_EXEC_NEGATE: code = 4; break;
+            case B2ND_EXEC_POS: code = 5; break;
+            default: return exec_error(error, ME_ERR_UNSUPPORTED, "Unsupported complex map operation");
+        }
+        size_t step = plan->ncomplex_steps++;
+        plan->complex_steps[step] = (complex_map_step){" +-*np"[code], slots[node->args[0]],
+                                                      slots[node->args[node->nargs - 1]]};
+        plan->complex_map_ops |= (uint64_t)code << (step * 4);
+        slots[i] = (uint16_t)(B2ND_EXEC_MAX_INPUTS + step);
+    }
+    return ME_SUCCESS;
+}
+
 void b2nd_exec_plan_free(b2nd_exec_plan *plan) {
     if (plan) {
         if (plan->owns_kernel) {
@@ -544,6 +587,7 @@ void b2nd_exec_plan_free(b2nd_exec_plan *plan) {
         me_kernel_free(plan->mask_kernel);
         me_kernel_free(plan->initial_kernel);
         me_kernel_free(plan->cast_kernel);
+        free(plan->complex_steps);
         free(plan->nodes);
         free(plan);
     }
@@ -655,6 +699,9 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
     for (size_t i = 0; i < d->nnodes; i++) {
         if (!complex_dtype(d->nodes[i].dtype)) continue;
         const b2nd_exec_node *root = &d->nodes[d->root];
+        /* Mapped reductions first compile their expression so its result precision is known. */
+        if (!plan->info.identity && (is_scan_op(root->op) || root->op == B2ND_EXEC_MEAN) &&
+            !root->has_initial && options->execution != ME_EXEC_REQUIRE_JIT) break;
         const b2nd_exec_node *input = &d->nodes[map];
         bool widen = ((ME_SCAN_SPAN_API >= 4 && is_scan_op(root->op)) ||
                       (ME_SCAN_SPAN_API >= 5 && root->op == B2ND_EXEC_MEAN)) &&
@@ -818,6 +865,24 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
         plan->owns_kernel = true;
         me_kernel_info info = ME_KERNEL_INFO_INITIALIZER;
         status = me_describe(plan->kernel, &info);
+        if (status == ME_SUCCESS && complex_dtype(info.output_dtype) &&
+            (is_scan_op(plan->root_op) || plan->root_op == B2ND_EXEC_MEAN) &&
+            !info.context_ndim && info.cardinality == ME_ELEMENTWISE) {
+            me_dtype acc = plan->requested_dtype == ME_AUTO ? info.output_dtype : plan->requested_dtype;
+            if (ME_SCAN_SPAN_API < 6 || !complex_dtype(acc) || options->execution == ME_EXEC_REQUIRE_JIT) {
+                status = exec_error(error, ME_ERR_UNSUPPORTED, "Unsupported mapped complex accumulator");
+            } else {
+                status = prepare_complex_steps(plan, reachable, info.output_dtype, error);
+                plan->info.map_dtype = info.output_dtype;
+                plan->info.map_itemsize = info.output_itemsize;
+                plan->requested_dtype = plan->info.dtype = acc;
+                plan->info.itemsize = input_width(acc);
+                plan->info.cardinality = ME_ELEMENTWISE;
+                plan->info.partitionable = false;
+            }
+            free(source);
+            goto setup_reduction;
+        }
         if (status == ME_SUCCESS && (!numeric_width(info.output_dtype) ||
             info.cardinality != ME_ELEMENTWISE || info.context_ndim)) {
             status = exec_error(error, ME_ERR_UNSUPPORTED, "Unsupported execution map result");
@@ -877,7 +942,8 @@ setup_reduction:
         b2nd_exec_plan_free(plan);
         return status;
     }
-    plan->info.plan_metadata_bytes = sizeof(*plan) + plan->nnodes * sizeof(*plan->nodes);
+    plan->info.plan_metadata_bytes = sizeof(*plan) + plan->nnodes * sizeof(*plan->nodes) +
+        plan->ncomplex_steps * sizeof(complex_map_step);
     *out = plan;
     return ME_SUCCESS;
 }
@@ -1134,7 +1200,7 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
         return exec_error(error, ME_ERR_INVALID_ARG, "Invalid execution specialization");
     }
     if (plan->info.cardinality != ME_ELEMENTWISE || plan->info.context_ndim ||
-        !(plan->kernel ? numeric_width(plan->info.map_dtype) : input_width(plan->info.map_dtype))) {
+        !input_width(plan->info.map_dtype)) {
         return exec_error(error, ME_ERR_UNSUPPORTED, "Resident execution requires a context-free elementwise domain");
     }
     if (plan->root_op == B2ND_EXEC_MEAN) pairwise_sum = plan->info.map_dtype == ME_FLOAT32 || plan->info.map_dtype == ME_FLOAT64;
@@ -1150,7 +1216,7 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
     }
     size_t out_ndim = 0;
     for (size_t i = 0; i < ninputs; i++) {
-        if (!(plan->kernel ? numeric_width(inputs[i].dtype) : input_width(inputs[i].dtype))) {
+        if (!input_width(inputs[i].dtype)) {
             return exec_error(error, ME_ERR_UNSUPPORTED, "Resident execution requires real numeric inputs");
         }
         if (inputs[i].dtype != plan->inputs[i].dtype ||
@@ -1318,6 +1384,11 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
     }
     size_t mapped = (plan->info.identity || !plan->info.reduction || !lanes) ?
         0 : lanes * plan->info.map_itemsize;
+    if (plan->ncomplex_steps) {
+        if (mapped > SIZE_MAX / plan->ncomplex_steps)
+            return exec_error(error, ME_ERR_INVALID_ARG, "Complex map workspace size overflow");
+        mapped *= plan->ncomplex_steps;
+    }
     if (plan->cast_kernel && lanes) {
         /* Align the original map after the accumulator-typed conversion tile. */
         if (mapped > SIZE_MAX - 7 || lanes > (SIZE_MAX - mapped - 7) / plan->uncast_width) {
@@ -1778,6 +1849,7 @@ typedef struct {
     const b2nd_exec_writer *writer;
     bool cast_invalid;
     unsigned cast_flags, mean_divide_flags;
+    uint64_t complex_map_flags;
 } exec_job;
 
 static bool exec_moments_update(me_dtype dtype, const void *values, size_t count,
@@ -2163,8 +2235,36 @@ static void exec_eval_tile(exec_job *job, size_t group, size_t pos, size_t count
         *out_values = values;
         return;
     }
-    if (!plan->mask_kernel) exec_bind_tile_inputs(job, group, pos, count, spans);
+    if (!plan->mask_kernel) {
+        const uint8_t *selected = job->mask;
+        /* NumPy evaluates the mapped array before applying the reduction mask. */
+        if (plan->ncomplex_steps) job->mask = NULL;
+        exec_bind_tile_inputs(job, group, pos, count, spans);
+        job->mask = selected;
+    }
     if (job->status != ME_SUCCESS) return;
+#if ME_SCAN_SPAN_API >= 6
+    if (plan->ncomplex_steps) {
+        const void *slots[B2ND_EXEC_MAX_INPUTS + COMPLEX_MAP_STEPS];
+        for (size_t i = 0; i < job->ninputs; i++) slots[i] = spans[i].data;
+        for (size_t i = 0; i < plan->ncomplex_steps; i++) {
+            complex_map_step step = plan->complex_steps[i];
+            unsigned flags = 0;
+            void *dst = (unsigned char *)job->mapped + i * count * map_width;
+            if (!me_complex_map_span(plan->info.map_dtype, step.op, slots[step.left], slots[step.right],
+                                     count, schedule->map_contraction, dst, &flags)) {
+                job->status = exec_error(&job->error, ME_ERR_EVAL, "Complex map evaluation failed");
+                return;
+            }
+            slots[B2ND_EXEC_MAX_INPUTS + i] = dst;
+            job->complex_map_flags |= (uint64_t)flags << (4 * i);
+        }
+        *out_values = slots[B2ND_EXEC_MAX_INPUTS + plan->ncomplex_steps - 1];
+        job->map_calls++;
+        job->interpreter_calls++;
+        return;
+    }
+#endif
     me_block block = ME_BLOCK_INITIALIZER;
     block.nitems = count;
     block.valid_mask = job->mask;
@@ -2339,7 +2439,10 @@ static void exec_complex_mean(exec_job *job) {
             exec_eval_tile(job, group, pos, n, NULL, &values);
             if (job->status != ME_SUCCESS) return;
             size_t accepted = 0;
-#if ME_SCAN_SPAN_API >= 5
+#if ME_SCAN_SPAN_API >= 6
+            bool fed = me_pairwise_sum_complex_update_cast(sums, s->plan->info.map_dtype, values, job->mask,
+                                                           n, s->plan->ncomplex_steps != 0, &accepted);
+#elif ME_SCAN_SPAN_API >= 5
             bool fed = me_pairwise_sum_complex_update_as(sums, s->plan->info.map_dtype, values, job->mask, n, &accepted);
 #else
             bool fed = me_pairwise_sum_complex_update(sums, values, job->mask, n, &accepted);
@@ -2412,6 +2515,13 @@ static bool exec_scan_span(exec_job *job, const void *values, size_t count,
                                 stride, schedule->complex_contraction);
 }
 
+static void *scan_writer_buffer(exec_job *job) {
+    const b2nd_exec_schedule *s = job->schedule;
+    if (!s->plan->info.identity && s->plan->info.itemsize > s->plan->info.map_itemsize)
+        return (unsigned char *)job->mapped + s->info.mapped_bytes;
+    return job->mapped;
+}
+
 static void exec_scan_writer(exec_job *job) {
     const b2nd_exec_writer *writer = job->writer;
     const b2nd_exec_plan *plan = job->schedule->plan;
@@ -2421,7 +2531,7 @@ static void exec_scan_writer(exec_job *job) {
     size_t count;
     while ((count = writer->scan_span(writer->context, &group, &pos, &state)) != 0) {
         uint64_t initial[2] = {0};
-        void *target = job->mapped;
+        void *target = scan_writer_buffer(job);
         if (pos == 0) scan_identity(plan, job->initial_val, state);
         if (pos == 0 && plan->info.include_initial) {
             count = 1;
@@ -2523,7 +2633,7 @@ static void exec_run(exec_job *job) {
                     size_t position = pos + (plan->info.include_initial ? 1 : 0);
                     size_t offset = job->writer ? 0 :
                         exec_scan_offset(schedule, job->out_view, g, position, &axis);
-                    void *target = job->writer ? job->mapped :
+                    void *target = job->writer ? scan_writer_buffer(job) :
                         (unsigned char *)job->out_view->base + offset;
                     if (!exec_scan_span(job, values, count, pos == 0 && !plan->info.has_initial,
                                         scan_state, target, job->writer ? (int64_t)width : job->out_view->strides[axis])) {
@@ -2735,6 +2845,9 @@ static void exec_combine(b2nd_exec_report *report, const exec_job *jobs, size_t 
         report->direct_tiles += jobs[i].direct_tiles;
         report->gathered_bytes += jobs[i].gathered_bytes;
         report->scan_arithmetic_invalid |= (jobs[i].fp.flags & ME_FP_INVALID) != 0;
+        report->complex_map_ops = jobs[i].schedule->plan->complex_map_ops;
+        report->complex_map_flags |= jobs[i].complex_map_flags;
+        for (uint64_t flags = jobs[i].complex_map_flags; flags; flags >>= 4) report->fp.flags |= flags & 15;
         report->scan_arithmetic_flags |= jobs[i].fp.flags;
         report->cast_flags |= jobs[i].cast_flags | (jobs[i].cast_invalid ? ME_FP_INVALID : 0);
         report->cast_invalid |= (report->cast_flags & ME_FP_INVALID) != 0;
@@ -2899,6 +3012,10 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
             return exec_error(error, ME_ERR_INVALID_ARG, "Execution writer tile size overflow");
         }
         size_t writer_bytes = schedule->info.tile_items * width;
+        if (!plan->info.identity && width > plan->info.map_itemsize) {
+            if (per_job_mapped > SIZE_MAX - writer_bytes) return ME_ERR_INVALID_ARG;
+            writer_bytes += per_job_mapped;
+        }
         if (writer_bytes > per_job_mapped) per_job_mapped = writer_bytes;
         if (per_job_mapped > schedule->max_mapped_bytes) {
             return exec_error(error, ME_ERR_INVALID_ARG, "Execution writer tile budget exceeded");
@@ -3109,7 +3226,7 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
                 (plan->info.reducer != ME_REDUCTION_MIN && plan->info.reducer != ME_REDUCTION_MAX)),
             single_group_acc ? initial_val : identity_val,
             0, 0, 0, 0, 0, 0, {0}, false, false, ME_SUCCESS, {0}, task_readers, false,
-            {0}, {0}, {0}, parallel_pw, NULL, 0, writer, false, 0, 0};
+            {0}, {0}, {0}, parallel_pw, NULL, 0, writer, false, 0, 0, 0};
         if (gather) {
             unsigned char *base = gather + i * per_job_gather;
             for (size_t s = 0; s < ninputs; s++) {
@@ -3323,7 +3440,8 @@ void b2nd_exec_schedule_layout(const b2nd_exec_schedule *schedule, size_t slot,
 }
 
 void b2nd_exec_set_complex_contraction(b2nd_exec_schedule *schedule, unsigned contraction) {
-    schedule->complex_contraction = contraction;
+    schedule->complex_contraction = contraction & 15;
+    schedule->map_contraction = contraction >> 4;
 }
 
 const me_kernel *b2nd_exec_schedule_kernel(const b2nd_exec_schedule *schedule,

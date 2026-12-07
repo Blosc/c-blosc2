@@ -1675,7 +1675,8 @@ b2nd_exec_status_t b2nd_schedule_create(const b2nd_plan_t *plan,
                            "Invalid schedule options struct_size");
     }
   }
-  if (sopts.complex_contraction > 10 || (sopts.complex_contraction & 3) == 3) {
+  if (sopts.complex_contraction > 10 || (sopts.complex_contraction & 3) == 3 ||
+      sopts.complex_map_contraction > 10 || (sopts.complex_map_contraction & 3) == 3) {
     return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                          "Invalid complex product contraction");
   }
@@ -1797,7 +1798,7 @@ b2nd_exec_status_t b2nd_schedule_create(const b2nd_plan_t *plan,
       free(sched);
       return api_from_me_error(error, mst, &me_err, UINT32_MAX, SIZE_MAX);
     }
-    b2nd_exec_set_complex_contraction(sched->single, sopts.complex_contraction);
+    b2nd_exec_set_complex_contraction(sched->single, sopts.complex_contraction | ((unsigned)sopts.complex_map_contraction << 4));
   }
   api_plan_retain(plan);
   sched->owner = plan;
@@ -2522,6 +2523,8 @@ static void api_fill_report_exec(b2nd_exec_report_t *dst, const b2nd_exec_report
   dst->fp.flags = src->fp.flags;
   dst->fp.supported = src->fp.supported;
   dst->fp_observed = src->fp_observed;
+  dst->complex_map_ops = src->complex_map_ops;
+  dst->complex_map_flags = src->complex_map_flags;
   dst->mean_divide_flags = src->mean_divide_flags;
   dst->cast_flags = src->cast_flags;
   dst->scan_arithmetic_flags = src->scan_arithmetic_flags;

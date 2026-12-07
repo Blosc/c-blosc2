@@ -192,7 +192,7 @@ typedef enum {
 #define B2ND_EXEC_STRIDED_STORAGE_OUTPUT_API 1
 #define B2ND_EXEC_SCAN_API 1
 /* V3 admits complex64 scans with a complex128 accumulator with miniexpr scan spans V4. */
-#define B2ND_EXEC_COMPLEX_REDUCTIONS_API 4
+#define B2ND_EXEC_COMPLEX_REDUCTIONS_API 5
 #define B2ND_EXEC_STREAMED_REDUCTIONS_API 2
 #define B2ND_EXEC_EXPRESSION_MASK_API 1
 
@@ -447,11 +447,12 @@ typedef struct {
   uint8_t reserved[3];
   const b2nd_partition_spec_t *partition_spec;
   uint8_t complex_contraction; /* Complex product fused terms, real in bits 0/1, imaginary in 2/3. */
+  uint64_t complex_map_contraction; /* Independent product policy for mapped values. */
 } b2nd_schedule_options_t;
 
 #define B2ND_SCHEDULE_OPTIONS_INITIALIZER \
   {sizeof(b2nd_schedule_options_t), 4096, (size_t)64 * 1024 * 1024, \
-   (size_t)64 * 1024 * 1024, false, {0}, NULL, 0}
+   (size_t)64 * 1024 * 1024, false, {0}, NULL, 0, 0}
 #define B2ND_SCHEDULE_OPTIONS_V1_SIZE \
   (offsetof(b2nd_schedule_options_t, partition_spec) + \
    sizeof(((b2nd_schedule_options_t *)0)->partition_spec))
@@ -705,12 +706,13 @@ typedef struct {
   size_t stage_reports_cap;
   bool cast_invalid, scan_arithmetic_invalid;  /* Precision-changing complex scan diagnostics. */
   unsigned cast_flags, scan_arithmetic_flags, mean_divide_flags;
+  uint64_t complex_map_ops, complex_map_flags; /* Four bits per operation in evaluation order. */
 } b2nd_exec_report_t;
 
 #define B2ND_EXEC_REPORT_INITIALIZER \
   {sizeof(b2nd_exec_report_t), 0, 0, 0, 0, {0, false}, false, 0, 0, 0, 0, 0, 0, 0, \
    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, SIZE_MAX, \
-   UINT32_MAX, NULL, 0, false, false, 0, 0, 0}
+   UINT32_MAX, NULL, 0, false, false, 0, 0, 0, 0, 0}
 #define B2ND_EXEC_REPORT_V1_SIZE \
   (offsetof(b2nd_exec_report_t, stage_reports_cap) + \
    sizeof(((b2nd_exec_report_t *)0)->stage_reports_cap))
