@@ -1693,7 +1693,8 @@ b2nd_exec_status_t b2nd_schedule_create(const b2nd_plan_t *plan,
     }
   }
   if (sopts.complex_contraction > 10 || (sopts.complex_contraction & 3) == 3 ||
-      sopts.complex_map_contraction > 10 || (sopts.complex_map_contraction & 3) == 3) {
+      sopts.complex_map_contraction > 26 || (sopts.complex_map_contraction & 15) > 10 ||
+      (sopts.complex_map_contraction & 3) == 3) {
     return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                          "Invalid complex product contraction");
   }

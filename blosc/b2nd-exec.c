@@ -568,6 +568,10 @@ static me_status prepare_complex_steps(b2nd_exec_plan *plan, const bool *reachab
             case B2ND_EXEC_MULTIPLY: code = 3; break;
             case B2ND_EXEC_NEGATE: code = 4; break;
             case B2ND_EXEC_POS: code = 5; break;
+            case B2ND_EXEC_DIVIDE:
+                if (ME_SCAN_SPAN_API < 8) return exec_error(error, ME_ERR_UNSUPPORTED, "Complex division unavailable");
+                code = 7;
+                break;
             case B2ND_EXEC_FUNCTION:
                 if (ME_SCAN_SPAN_API >= 7 && node->nargs == 1 && strcmp(node->function, "conj") == 0) {
                     code = 6;
@@ -577,7 +581,7 @@ static me_status prepare_complex_steps(b2nd_exec_plan *plan, const bool *reachab
             default: return exec_error(error, ME_ERR_UNSUPPORTED, "Unsupported complex map operation");
         }
         size_t step = plan->ncomplex_steps++;
-        plan->complex_steps[step] = (complex_map_step){" +-*npc"[code], slots[node->args[0]],
+        plan->complex_steps[step] = (complex_map_step){" +-*npc/"[code], slots[node->args[0]],
                                                       slots[node->args[node->nargs - 1]]};
         plan->complex_map_ops |= (uint64_t)code << (step * 4);
         slots[i] = (uint16_t)(B2ND_EXEC_MAX_INPUTS + step);
@@ -2259,7 +2263,8 @@ static void exec_eval_tile(exec_job *job, size_t group, size_t pos, size_t count
             unsigned flags = 0;
             void *dst = (unsigned char *)job->mapped + i * count * map_width;
             if (!me_complex_map_span(plan->info.map_dtype, step.op, slots[step.left], slots[step.right],
-                                     count, schedule->map_contraction, dst, &flags)) {
+                                     count, step.op == '/' ? schedule->map_contraction >> 4 : schedule->map_contraction & 15,
+                                     dst, &flags)) {
                 job->status = exec_error(&job->error, ME_ERR_EVAL, "Complex map evaluation failed");
                 return;
             }
