@@ -676,11 +676,12 @@ int b2nd_random_pcg64(b2nd_array_t *out, const uint64_t *states, size_t count) {
 }
 
 #include "blosc-parallel.h"
+#include "b2nd-random-tables.h"
 
 typedef struct {
   pcg64_word state, increment;
   uint32_t buffered;
-  bool has_buffered;
+  bool has_buffered, fused;
 } pcg64_stream;
 
 static uint64_t sample_uint64(pcg64_stream *s) {
@@ -700,6 +701,87 @@ static uint32_t sample_uint32(pcg64_stream *s) {
 
 static double sample_double(pcg64_stream *s) {
   return (double)(sample_uint64(s) >> 11) * 0x1p-53;
+}
+
+static float sample_float(pcg64_stream *s) {
+  return (float)(sample_uint32(s) >> 8) * 0x1p-24f;
+}
+
+static double sample_normal_interpolate(pcg64_stream *s, double a, double b) {
+  double u = sample_double(s);
+  return s->fused ? fma(a, u, b) : a*u+b;
+}
+
+static float sample_normal_interpolate_f(pcg64_stream *s, float a, float b) {
+  float u = sample_float(s);
+  return s->fused ? fmaf(a, u, b) : a*u+b;
+}
+
+static double random_standard_normal(pcg64_stream *bitgen_state) {
+  uint64_t r;
+  int sign;
+  uint64_t rabs;
+  int idx;
+  double x, xx, yy;
+  for (;;) {
+    /* r = e3n52sb8 */
+    r = sample_uint64(bitgen_state);
+    idx = r & 0xff;
+    r >>= 8;
+    sign = r & 0x1;
+    rabs = (r >> 1) & 0x000fffffffffffff;
+    x = rabs * wi_double[idx];
+    if (sign & 0x1)
+      x = -x;
+    if (rabs < ki_double[idx])
+      return x; /* 99.3% of the time return here */
+    if (idx == 0) {
+      for (;;) {
+        /* Switch to 1.0 - U to avoid log(0.0), see GH 13361 */
+        xx = -ziggurat_nor_inv_r * log1p(-sample_double(bitgen_state));
+        yy = -log1p(-sample_double(bitgen_state));
+        if (yy + yy > xx * xx)
+          return ((rabs >> 8) & 0x1) ? -(ziggurat_nor_r + xx)
+                                     : ziggurat_nor_r + xx;
+      }
+    } else {
+      if (sample_normal_interpolate(bitgen_state, fi_double[idx - 1] - fi_double[idx], fi_double[idx]) < exp(-0.5 * x * x))
+        return x;
+    }
+  }
+}
+
+static float random_standard_normal_f(pcg64_stream *bitgen_state) {
+  uint32_t r;
+  int sign;
+  uint32_t rabs;
+  int idx;
+  float x, xx, yy;
+  for (;;) {
+    /* r = n23sb8 */
+    r = sample_uint32(bitgen_state);
+    idx = r & 0xff;
+    sign = (r >> 8) & 0x1;
+    rabs = (r >> 9) & 0x0007fffff;
+    x = rabs * wi_float[idx];
+    if (sign & 0x1)
+      x = -x;
+    if (rabs < ki_float[idx])
+      return x; /* # 99.3% of the time return here */
+    if (idx == 0) {
+      for (;;) {
+        /* Switch to 1.0 - U to avoid log(0.0), see GH 13361 */
+        xx = -ziggurat_nor_inv_r_f * log1pf(-sample_float(bitgen_state));
+        yy = -log1pf(-sample_float(bitgen_state));
+        if (yy + yy > xx * xx)
+          return ((rabs >> 8) & 0x1) ? -(ziggurat_nor_r_f + xx)
+                                     : ziggurat_nor_r_f + xx;
+      }
+    } else {
+      if (sample_normal_interpolate_f(bitgen_state, fi_float[idx - 1] - fi_float[idx], fi_float[idx]) < exp(-0.5 * x * x))
+        return x;
+    }
+  }
 }
 
 static uint64_t sample_bounded(pcg64_stream *s, uint64_t offset, uint64_t range) {
@@ -732,7 +814,7 @@ typedef struct {
 static void sample_chunk(void *opaque) {
   sample_job *job = opaque;
   const uint64_t *seed = job->initial;
-  pcg64_stream stream = {{seed[0], seed[1]}, {seed[2], seed[3]}, 0, false};
+  pcg64_stream stream = {{seed[0], seed[1]}, {seed[2], seed[3]}, 0, false, job->options.fused};
   memset(job->values, 0, (size_t)job->bytes);
   for (size_t i = 0; i < job->valid; ++i) {
     if (job->options.kind == B2ND_RANDOM_INTEGERS) {
@@ -742,9 +824,16 @@ static void sample_chunk(void *opaque) {
         memcpy(job->values + i*4, &narrow, 4);
       } else memcpy(job->values + i*8, &value, 8);
     } else if (job->width == 8) {
-      double z = sample_double(&stream);
+      double z = job->options.kind == B2ND_RANDOM_UNIFORM ? sample_double(&stream)
+                                                         : random_standard_normal(&stream);
+      if (job->options.kind == B2ND_RANDOM_STANDARD_NORMAL) {
+        ((double *)job->values)[i] = z;
+        continue;
+      }
       ((double *)job->values)[i] = job->options.fused ? fma(job->options.scale, z, job->options.location)
                                                     : job->options.location + job->options.scale*z;
+    } else {
+      ((float *)job->values)[i] = random_standard_normal_f(&stream);
     }
   }
   job->cbytes = blosc2_compress_ctx(job->compressor, job->values, job->bytes,
@@ -756,7 +845,7 @@ int b2nd_random_sample(b2nd_array_t *out, const uint64_t *states, size_t count,
   if (!out || !out->sc || !options || options->struct_size != sizeof(*options) ||
       out->ndim != 1 || out->shape[0] < 0 || !out->dtype ||
       out->dtype_format != DTYPE_NUMPY_FORMAT || !out->sc->cctx ||
-      options->kind < B2ND_RANDOM_UNIFORM || options->kind > B2ND_RANDOM_INTEGERS ||
+      options->kind < B2ND_RANDOM_UNIFORM || options->kind > B2ND_RANDOM_STANDARD_NORMAL ||
       count != (uint64_t)out->sc->nchunks || (count && !states) ||
       count > SIZE_MAX / (4*sizeof(*states))) return BLOSC2_ERROR_INVALID_PARAM;
   const char *dtype = out->dtype;
@@ -772,7 +861,9 @@ int b2nd_random_sample(b2nd_array_t *out, const uint64_t *states, size_t count,
     uint64_t origin = options->offset ^ (*dtype == 'i' ? UINT64_C(1) << (width*8-1) : 0);
     if (options->offset > mask || options->range > mask - origin) return BLOSC2_ERROR_INVALID_PARAM;
   } else if (*dtype != 'f' || !isfinite(options->location) || !isfinite(options->scale) ||
-             options->scale < 0 || width != 8) return BLOSC2_ERROR_INVALID_PARAM;
+             options->scale < 0 ||
+             (options->kind == B2ND_RANDOM_STANDARD_NORMAL && (options->location != 0 || options->scale != 1)) ||
+             (width == 4 && options->kind != B2ND_RANDOM_STANDARD_NORMAL)) return BLOSC2_ERROR_INVALID_PARAM;
   for (size_t i = 0; i < count; ++i) {
     if (!(states[4*i+2] & 1)) return BLOSC2_ERROR_INVALID_PARAM;
   }
@@ -812,6 +903,11 @@ int b2nd_random_sample(b2nd_array_t *out, const uint64_t *states, size_t count,
     jobs[j].compressor = blosc2_create_cctx(cp);
     if (!jobs[j].values || !jobs[j].encoded || !jobs[j].compressor) {
       rc = BLOSC2_ERROR_MEMORY_ALLOC;
+      goto done;
+    }
+    if (jobs[j].compressor->nthreads != 1 || jobs[j].compressor->blocksize != cp.blocksize ||
+        jobs[j].compressor->typesize != width) {
+      rc = 1;
       goto done;
     }
   }
