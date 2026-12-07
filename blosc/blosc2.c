@@ -173,6 +173,7 @@ struct blosc_job_group {
   blosc2_context *context;
   int64_t next_block;
   int32_t active_workers;
+  int32_t workers;
   int32_t pending_workers;
   int64_t output_bytes;
   int giveup_code;
@@ -5970,8 +5971,8 @@ static void t_blosc_do_job(void *ctxt) {
   }
 
   if (job->static_schedule) {
-    tblocks = nblocks / context->nthreads;
-    leftover2 = nblocks % context->nthreads;
+    tblocks = nblocks / job->workers;
+    leftover2 = nblocks % job->workers;
     tblocks = (leftover2 > 0) ? tblocks + 1 : tblocks;
     nblock_ = thcontext->tid * tblocks;
     tblock = nblock_ + tblocks;
@@ -6100,6 +6101,7 @@ job_done:
 static void job_group_init(struct blosc_job_group *job, blosc2_context *context) {
   memset(job, 0, sizeof(*job));
   job->context = context;
+  job->workers = context ? context->nthreads : 1;
   job->next_block = 0;
   job->giveup_code = 1;
   job->dref_not_init = 1;
@@ -6641,6 +6643,7 @@ static int submit_shared_pool_job(struct blosc_shared_pool *pool,
                                   void *main_arg) {
   int32_t pool_workers = workers - 1;
   job->active_workers = workers;
+  job->workers = workers;
   job->pending_workers = pool_workers;
 
   if (pool_workers > 0) {
@@ -6791,6 +6794,8 @@ static int parallel_blosc(blosc2_context* context) {
     struct blosc_shared_pool *pool = context->thread_pool;
     /* More workers than blocks cannot add useful parallel work. */
     int32_t workers = context->nthreads < context->nblocks ? context->nthreads : context->nblocks;
+    /* A nested request must not wait for workers occupied by its parent job. */
+    if (shared_pool_worker_depth > 0) workers = 1;
     if (workers > 0) {
       struct thread_context *main_thcontext = serial_context_get(context);
       if (main_thcontext == NULL) {
