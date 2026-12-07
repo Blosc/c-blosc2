@@ -3277,8 +3277,7 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
     }
     b2nd_output_t resident = B2ND_OUTPUT_INITIALIZER;
     resident.kind = B2ND_OUTPUT_VIEW;
-    resident.as.view.base = temporary;
-    resident.as.view.capacity = bytes;
+    resident.as.view = (b2nd_output_view_t){.base = temporary, .capacity = bytes};
     size_t stride = pinfo.itemsize;
     for (size_t d = sinfo.output_ndim; d-- > 0;) {
       resident.as.view.strides[d] = (int64_t)stride;
@@ -3679,8 +3678,7 @@ b2nd_exec_status_t b2nd_eval(const char *source, const char *const *names,
     }
     b2nd_output_t out_desc = B2ND_OUTPUT_INITIALIZER;
     out_desc.kind = B2ND_OUTPUT_VIEW;
-    out_desc.as.view.base = buf;
-    out_desc.as.view.capacity = out_bytes;
+    out_desc.as.view = (b2nd_output_view_t){.base = buf, .capacity = out_bytes};
     size_t stride = pinfo.itemsize;
     for (size_t d = sinfo.output_ndim; d-- > 0;) {
       out_desc.as.view.strides[d] = (int64_t)stride;
