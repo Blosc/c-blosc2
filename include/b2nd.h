@@ -310,6 +310,19 @@ BLOSC_EXPORT int b2nd_random_sample(b2nd_array_t *out, const uint64_t *states, s
 BLOSC_EXPORT int b2nd_group_counts(b2nd_array_t *keys, b2nd_array_t *values, b2nd_array_t *live, uint16_t *groups,
                                   int64_t *counts, size_t capacity, size_t *ngroups, size_t decode_budget);
 
+#define B2ND_GROUP_SUM_MEAN_API 1
+/** Sum or mean native float64 values by uint8/uint16 key, in logical row order.
+ * When skip_nan is true, all-NaN groups have sum zero and mean NaN. Otherwise
+ * NaN values participate in arithmetic and counts. A Boolean live
+ * mask excludes rows entirely. Keys are returned in ascending order. Supply
+ * room for min(number of rows, key domain size) keys and results. Decode
+ * caches share decode_budget. Dense states occupy 17 bytes per possible key.
+ * Up to eight 65536-row tiles can be decoded concurrently, then folded in row
+ * order. Those additional key/value tile buffers occupy at most 5 MiB. */
+BLOSC_EXPORT int b2nd_group_sum_mean(b2nd_array_t *keys, b2nd_array_t *values, b2nd_array_t *live, bool mean, bool skip_nan,
+                                     uint16_t *groups, double *results, size_t capacity,
+                                     size_t *ngroups, size_t decode_budget);
+
 /** Fill a 1-D uint8 destination with repetitions of a nonempty byte pattern.
  * The final repetition may end at the logical extent. */
 #define B2ND_REPEAT_BYTES_API 1

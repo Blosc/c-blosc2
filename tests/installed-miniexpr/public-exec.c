@@ -1390,6 +1390,14 @@ static void check_group_counts(void) {
   assert(counts[0] == 0 && counts[1] == 1 && counts[2] == 1);
   assert(b2nd_group_counts(keys, NULL, NULL, groups, counts, 5, &found, 1024) == 0);
   assert(found == 3 && counts[0] == 2 && counts[1] == 1 && counts[2] == 2);
+  double reduced[5];
+  assert(b2nd_group_sum_mean(keys, values, NULL, false, true, groups, reduced, 5, &found, 1) < 0 && !found);
+  assert(b2nd_group_sum_mean(keys, values, NULL, false, true, groups, reduced, 5, &found, 1024) == 0);
+  assert(found == 3 && reduced[0] == 0 && reduced[1] == 5 && reduced[2] == 4);
+  assert(b2nd_group_sum_mean(keys, values, NULL, true, true, groups, reduced, 5, &found, 1024) == 0);
+  assert(isnan(reduced[0]) && reduced[1] == 5 && reduced[2] == 4);
+  assert(b2nd_group_sum_mean(keys, values, NULL, false, false, groups, reduced, 5, &found, 1024) == 0);
+  assert(isnan(reduced[0]) && reduced[1] == 5 && isnan(reduced[2]));
   cp.typesize = 1;
   ctx = b2nd_create_ctx(&storage, 1, shape, chunks, blocks, "|b1", 0, NULL, 0);
   uint8_t live_data[] = {0, 1, 0, 1, 0};
@@ -1398,9 +1406,49 @@ static void check_group_counts(void) {
   b2nd_free_ctx(ctx);
   assert(b2nd_group_counts(keys, values, live, groups, counts, 5, &found, 1024) == 0);
   assert(found == 2 && groups[0] == 3 && groups[1] == 7 && counts[0] == 0 && counts[1] == 1);
+  assert(b2nd_group_sum_mean(keys, values, live, false, true, groups, reduced, 5, &found, 1024) == 0);
+  assert(found == 2 && groups[0] == 3 && groups[1] == 7 && reduced[0] == 0 && reduced[1] == 5);
   b2nd_free(live);
   b2nd_free(values);
   b2nd_free(keys);
+}
+
+static void check_parallel_group_sum_mean(void) {
+  const size_t count = 131077, capacity = 65536;
+  uint16_t *keys = malloc(count*2), *groups = malloc(capacity*2);
+  double *values = malloc(count*8), *actual = malloc(capacity*8);
+  double sums[3] = {0};
+  size_t counts[3] = {0};
+  assert(keys && groups && values && actual);
+  for (size_t i = 0; i < count; ++i) {
+    keys[i] = (uint16_t)(i % 3);
+    values[i] = i % 17 ? (double)((int)(i % 7) - 3) : NAN;
+    if (!isnan(values[i])) { sums[keys[i]] += values[i]; counts[keys[i]]++; }
+  }
+  int64_t shape[] = {(int64_t)count};
+  b2nd_array_t *arrays[2];
+  for (int i = 0; i < 2; ++i) {
+    int32_t chunks[] = {i ? 8191 : 4097}, blocks[] = {i ? 1023 : 257};
+    blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+    blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
+    cp.nthreads = dp.nthreads = 4;
+    cp.typesize = i ? 8 : 2;
+    blosc2_storage storage = {.cparams=&cp, .dparams=&dp};
+    b2nd_context_t *ctx = b2nd_create_ctx(&storage, 1, shape, chunks, blocks,
+                                         i ? "=f8" : "=u2", 0, NULL, 0);
+    assert(ctx && b2nd_from_cbuffer(ctx, &arrays[i], i ? (void *)values : (void *)keys,
+                                   count * (i ? 8 : 2)) == 0);
+    b2nd_free_ctx(ctx);
+  }
+  for (int mean = 0; mean < 2; ++mean) {
+    size_t found = 0;
+    assert(b2nd_group_sum_mean(arrays[0], arrays[1], NULL, mean != 0, true, groups, actual,
+                              capacity, &found, 64*1024*1024) == 0);
+    assert(found == 3);
+    for (size_t i = 0; i < 3; ++i) assert(groups[i] == i && actual[i] == (mean ? sums[i]/counts[i] : sums[i]));
+  }
+  b2nd_free(arrays[0]); b2nd_free(arrays[1]);
+  free(keys); free(groups); free(values); free(actual);
 }
 #endif
 
@@ -1777,6 +1825,7 @@ int main(void) {
   check_scan_first_value_bits();
 #ifdef B2ND_GROUP_COUNTS_API
   check_group_counts();
+  check_parallel_group_sum_mean();
 #endif
 #ifdef B2ND_ARGSORT_ROWS_API
   check_argsort_rows();
