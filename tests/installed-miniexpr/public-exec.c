@@ -1558,10 +1558,57 @@ static void check_random_sample(void) {
   }
 }
 
+static void check_multidimensional_random_samples(void) {
+  uint64_t states[16];
+  for (size_t i = 0; i < 4; ++i) {
+    states[4*i] = UINT64_C(0x0123456789abcdef) + i;
+    states[4*i+1] = UINT64_C(0x0123456789abcdef);
+    states[4*i+2] = UINT64_C(0xfedcba9876543211);
+    states[4*i+3] = UINT64_C(0xfedcba9876543210);
+  }
+  for (int kind = 0; kind <= 4; ++kind) {
+    int width = kind == 1 || kind == 3 ? 8 : 4;
+    const char *dtype = kind == 2 ? "=i4" : width == 8 ? "=f8" : "=f4";
+    blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+    cp.nthreads = 4;
+    cp.typesize = width;
+    blosc2_storage storage = {.cparams=&cp};
+    int64_t shape[] = {3, 5};
+    int32_t chunks[] = {2, 3}, blocks[] = {2, 2};
+    b2nd_context_t *ctx = b2nd_create_ctx(&storage, 2, shape, chunks, blocks, dtype, 0, NULL, 0);
+    b2nd_array_t *array = NULL;
+    assert(ctx && b2nd_empty(ctx, &array) == 0);
+    b2nd_free_ctx(ctx);
+    b2nd_random_options options = {sizeof(options), (b2nd_random_kind)kind, 1, 2, UINT32_MAX-6, 106, false};
+    if (kind == 0 || kind == 4) { options.location = 0; options.scale = 1; }
+    assert((kind ? b2nd_random_sample(array, states, 4, &options)
+                 : b2nd_random_pcg64(array, states, 4)) == 0);
+    for (size_t chunk = 0; chunk < 4; ++chunk) {
+      int64_t start[] = {(int64_t)(chunk/2)*2, (int64_t)(chunk%2)*3};
+      int64_t extent[] = {start[0] ? 1 : 2, start[1] ? 2 : 3};
+      int64_t stop[] = {start[0]+extent[0], start[1]+extent[1]}, lanes = extent[0]*extent[1];
+      int32_t flat_chunk = (int32_t)lanes, flat_block = lanes < 3 ? (int32_t)lanes : 3;
+      ctx = b2nd_create_ctx(&storage, 1, &lanes, &flat_chunk, &flat_block, dtype, 0, NULL, 0);
+      b2nd_array_t *flat = NULL;
+      assert(ctx && b2nd_empty(ctx, &flat) == 0);
+      assert((kind ? b2nd_random_sample(flat, states+4*chunk, 1, &options)
+                   : b2nd_random_pcg64(flat, states+4*chunk, 1)) == 0);
+      uint8_t expected[48], actual[48];
+      assert(b2nd_to_cbuffer(flat, expected, sizeof(expected)) == 0);
+      assert(b2nd_get_slice_cbuffer(array, start, stop, actual, extent, sizeof(actual)) == 0);
+      assert(memcmp(expected, actual, (size_t)lanes*width) == 0);
+      b2nd_free(flat);
+      b2nd_free_ctx(ctx);
+    }
+    b2nd_free(array);
+  }
+}
+
 int main(void) {
   blosc2_init();
   check_reader_stripe();
   check_random_sample();
+  check_multidimensional_random_samples();
   automatic_schedule_contract();
   expression_mask_contract();
   selected_mask_mean_contract();

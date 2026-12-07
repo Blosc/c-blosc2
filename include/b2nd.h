@@ -276,9 +276,10 @@ BLOSC_EXPORT int b2nd_random_pcg64(b2nd_array_t *out, const uint64_t *states, si
 /** Options for PCG64-derived distributions. The integer range is inclusive,
  * and offset stores the output dtype's integer bit pattern. Floating samples
  * use location + scale * U or a standard-normal ziggurat draw. Each logical chunk starts from its supplied state.
- * Eligible rank-one arrays use bounded parallel chunk generation. */
-#define B2ND_RANDOM_SAMPLE_API 2
+ * Eligible arrays use bounded parallel chunk generation. */
+#define B2ND_RANDOM_SAMPLE_API 3
 typedef enum {
+  B2ND_RANDOM_UNIT_UNIFORM = 0,
   B2ND_RANDOM_UNIFORM = 1,
   B2ND_RANDOM_INTEGERS = 2,
   B2ND_RANDOM_NORMAL = 3,
@@ -291,8 +292,10 @@ typedef struct {
   uint64_t offset, range;
   bool fused; /* Use fma for floating affine conversion when requested. */
 } b2nd_random_options;
-/** Fill a preallocated rank-one native float32/64 or int32/64 or uint32/64 array.
- * Float32 supports standard normal draws.
+/** Fill a preallocated native float32/64 or int32/64 or uint32/64 array.
+ * API 3 supports multidimensional chunk/block grids. Float32 supports unit
+ * uniform and standard normal draws. Samples follow each chunk's valid
+ * logical C order; block and edge padding never consume random values.
  * Parameters are checked before writing. Failures after the first write can
  * leave a partially updated output. Streams are read-only and chunk-local.
  * The two worker buffers per chunk are bounded together to 64 MiB.

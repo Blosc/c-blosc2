@@ -653,6 +653,11 @@ int b2nd_random_pcg64(b2nd_array_t *out, const uint64_t *states, size_t count) {
   if ((uint64_t)grid_count != count || out->sc->chunksize > BLOSC2_MAX_BUFFERSIZE) {
     return BLOSC2_ERROR_INVALID_PARAM;
   }
+  if (out->ndim > 1) {
+    b2nd_random_options options = {sizeof(options), B2ND_RANDOM_UNIT_UNIFORM, 0, 1, 0, 0, false};
+    int status = b2nd_random_sample(out, states, count, &options);
+    if (status != 1) return status;
+  }
   blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
   if (pcg64_prefilter_params(out, max_lanes, &cp)) {
     int rc = pcg64_write_prefilter(out, states, count, cp);
@@ -814,6 +819,8 @@ typedef struct {
   const uint64_t *initial;
   b2nd_random_options options;
   size_t valid;
+  const b2nd_array_t *array;
+  int64_t extent[B2ND_MAX_DIM];
   int width;
   int32_t bytes, cbytes;
 } sample_job;
@@ -825,9 +832,12 @@ static void sample_chunk(void *opaque) {
   const b2nd_random_options options = job->options;
   const size_t valid = job->valid;
   const int width = job->width;
-  uint8_t *values = job->values;
+  const b2nd_array_t *a = job->array;
+  bool pack = a->ndim > 1;
+  /* Reuse the encoded buffer for logical samples before packing/compression. */
+  uint8_t *values = pack ? job->encoded : job->values;
   size_t valid_bytes = valid * (size_t)width;
-  memset(values + valid_bytes, 0, (size_t)job->bytes - valid_bytes);
+  if (!pack) memset(values + valid_bytes, 0, (size_t)job->bytes - valid_bytes);
   for (size_t i = 0; i < valid; ++i) {
     if (options.kind == B2ND_RANDOM_INTEGERS) {
       uint64_t value = sample_bounded(&stream, options.offset, options.range);
@@ -836,28 +846,50 @@ static void sample_chunk(void *opaque) {
         memcpy(values + i*4, &narrow, 4);
       } else memcpy(values + i*8, &value, 8);
     } else if (width == 8) {
-      double z = options.kind == B2ND_RANDOM_UNIFORM ? sample_double(&stream)
+      double z = options.kind <= B2ND_RANDOM_UNIFORM ? sample_double(&stream)
                                                        : random_standard_normal(&stream);
-      if (options.kind == B2ND_RANDOM_STANDARD_NORMAL) {
+      if (options.kind == B2ND_RANDOM_STANDARD_NORMAL || options.kind == B2ND_RANDOM_UNIT_UNIFORM) {
         ((double *)values)[i] = z;
         continue;
       }
       ((double *)values)[i] = options.fused ? fma(options.scale, z, options.location)
                                            : options.location + options.scale*z;
     } else {
-      ((float *)values)[i] = random_standard_normal_f(&stream);
+      ((float *)values)[i] = options.kind == B2ND_RANDOM_UNIT_UNIFORM
+          ? (float)(sample_uint32(&stream) >> 8) * 0x1p-24f : random_standard_normal_f(&stream);
     }
   }
-  job->cbytes = blosc2_compress_ctx(job->compressor, values, job->bytes,
+  if (pack) {
+    memset(job->values, 0, (size_t)job->bytes);
+    int64_t block_shape[B2ND_MAX_DIM], zero[B2ND_MAX_DIM] = {0};
+    for (int d = 0; d < a->ndim; ++d) block_shape[d] = a->blockshape[d];
+    for (int64_t block = 0; block < a->extchunknitems / a->blocknitems; ++block) {
+      int64_t index = block, start[B2ND_MAX_DIM], stop[B2ND_MAX_DIM];
+      bool live = true;
+      for (int d = a->ndim; d-- > 0;) {
+        int64_t grid = a->extchunkshape[d] / a->blockshape[d];
+        start[d] = (index % grid) * a->blockshape[d];
+        index /= grid;
+        stop[d] = start[d] + a->blockshape[d];
+        if (stop[d] > job->extent[d]) stop[d] = job->extent[d];
+        live &= start[d] < stop[d];
+      }
+      if (!live) continue;
+      int rc = b2nd_copy_buffer2(a->ndim, width, values, job->extent, start, stop,
+          job->values + block*a->blocknitems*width, block_shape, zero);
+      if (rc < 0) { job->cbytes = rc; return; }
+    }
+  }
+  job->cbytes = blosc2_compress_ctx(job->compressor, job->values, job->bytes,
                                    job->encoded, job->bytes + BLOSC2_MAX_OVERHEAD);
 }
 
 int b2nd_random_sample(b2nd_array_t *out, const uint64_t *states, size_t count,
                        const b2nd_random_options *options) {
   if (!out || !out->sc || !options || options->struct_size != sizeof(*options) ||
-      out->ndim != 1 || out->shape[0] < 0 || out->nitems != out->shape[0] || !out->dtype ||
+      out->ndim < 1 || out->ndim > B2ND_MAX_DIM || out->nitems < 0 || !out->dtype ||
       out->dtype_format != DTYPE_NUMPY_FORMAT || !out->sc->cctx ||
-      options->kind < B2ND_RANDOM_UNIFORM || options->kind > B2ND_RANDOM_STANDARD_NORMAL ||
+      options->kind < B2ND_RANDOM_UNIT_UNIFORM || options->kind > B2ND_RANDOM_STANDARD_NORMAL ||
       count != (uint64_t)out->sc->nchunks || (count && !states) ||
       count > SIZE_MAX / (4*sizeof(*states))) return BLOSC2_ERROR_INVALID_PARAM;
   const char *dtype = out->dtype;
@@ -874,16 +906,32 @@ int b2nd_random_sample(b2nd_array_t *out, const uint64_t *states, size_t count,
     if (options->offset > mask || options->range > mask - origin) return BLOSC2_ERROR_INVALID_PARAM;
   } else if (*dtype != 'f' || !isfinite(options->location) || !isfinite(options->scale) ||
              options->scale < 0 ||
-             (options->kind == B2ND_RANDOM_STANDARD_NORMAL && (options->location != 0 || options->scale != 1)) ||
-             (width == 4 && options->kind != B2ND_RANDOM_STANDARD_NORMAL)) return BLOSC2_ERROR_INVALID_PARAM;
+             ((options->kind == B2ND_RANDOM_STANDARD_NORMAL || options->kind == B2ND_RANDOM_UNIT_UNIFORM) &&
+               (options->location != 0 || options->scale != 1)) ||
+             (width == 4 && options->kind != B2ND_RANDOM_STANDARD_NORMAL &&
+               options->kind != B2ND_RANDOM_UNIT_UNIFORM)) return BLOSC2_ERROR_INVALID_PARAM;
   for (size_t i = 0; i < count; ++i) {
     if (!(states[4*i+2] & 1)) return BLOSC2_ERROR_INVALID_PARAM;
   }
   if (!count) return 0;
-  if (out->chunkshape[0] <= 0 || out->blockshape[0] <= 0 ||
-      out->extchunknitems < out->chunkshape[0] || out->extchunknitems < out->blockshape[0] ||
-      out->extchunknitems > BLOSC2_MAX_BUFFERSIZE / width ||
-      (uint64_t)(1 + (out->shape[0]-1)/out->chunkshape[0]) != count ||
+  int64_t grid[B2ND_MAX_DIM], grid_count = 1, logical = 1, physical = 1, block_items = 1, chunk_items = 1;
+  for (int d = 0; d < out->ndim; ++d) {
+    if (out->shape[d] <= 0 || out->chunkshape[d] <= 0 || out->blockshape[d] <= 0)
+      return BLOSC2_ERROR_INVALID_PARAM;
+    grid[d] = 1 + (out->shape[d] - 1) / out->chunkshape[d];
+    int64_t blocks = 1 + ((int64_t)out->chunkshape[d] - 1) / out->blockshape[d], extent;
+    if (!blosc2_checked_mul_i64_nonneg(blocks, out->blockshape[d], &extent) ||
+        out->extchunkshape[d] != extent ||
+        !blosc2_checked_mul_i64_nonneg(grid_count, grid[d], &grid_count) ||
+        !blosc2_checked_mul_i64_nonneg(logical, out->shape[d], &logical) ||
+        !blosc2_checked_mul_i64_nonneg(physical, extent, &physical) ||
+        !blosc2_checked_mul_i64_nonneg(block_items, out->blockshape[d], &block_items) ||
+        !blosc2_checked_mul_i64_nonneg(chunk_items, out->chunkshape[d], &chunk_items))
+      return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (out->nitems != logical || out->blocknitems != block_items || out->chunknitems != chunk_items ||
+      out->extchunknitems != physical || physical > BLOSC2_MAX_BUFFERSIZE / width ||
+      (uint64_t)grid_count != count ||
       out->sc->chunksize <= 0 || out->sc->chunksize > BLOSC2_MAX_BUFFERSIZE ||
       (uint64_t)out->extchunknitems * width != (uint64_t)out->sc->chunksize) {
     return BLOSC2_ERROR_INVALID_PARAM;
@@ -905,13 +953,14 @@ int b2nd_random_sample(b2nd_array_t *out, const uint64_t *states, size_t count,
   if (workers > (size_t)cp.nthreads) workers = (size_t)cp.nthreads;
   if (workers > count) workers = count;
   cp.nthreads = 1;
-  cp.blocksize = out->blockshape[0] * width;
+  cp.blocksize = (int32_t)(out->blocknitems * width);
   sample_job jobs[32] = {0};
   int rc = 0;
   for (size_t j = 0; j < workers; ++j) {
     jobs[j].bytes = out->sc->chunksize;
     jobs[j].width = width;
     jobs[j].options = *options;
+    jobs[j].array = out;
     jobs[j].values = malloc((size_t)jobs[j].bytes);
     jobs[j].encoded = malloc((size_t)jobs[j].bytes + BLOSC2_MAX_OVERHEAD);
     jobs[j].compressor = blosc2_create_cctx(cp);
@@ -929,8 +978,15 @@ int b2nd_random_sample(b2nd_array_t *out, const uint64_t *states, size_t count,
     size_t n = count - base < workers ? count - base : workers;
     for (size_t j = 0; j < n; ++j) {
       jobs[j].initial = states + 4*(base+j);
-      int64_t remaining = out->shape[0] - (int64_t)(base+j)*out->chunkshape[0];
-      jobs[j].valid = (size_t)(remaining < out->chunkshape[0] ? remaining : out->chunkshape[0]);
+      size_t index = base + j;
+      jobs[j].valid = 1;
+      for (int d = out->ndim; d-- > 0;) {
+        int64_t start = (int64_t)(index % (uint64_t)grid[d]) * out->chunkshape[d];
+        index /= (size_t)grid[d];
+        int64_t left = out->shape[d] - start;
+        jobs[j].extent[d] = left < out->chunkshape[d] ? left : out->chunkshape[d];
+        jobs[j].valid *= (size_t)jobs[j].extent[d];
+      }
     }
     rc = blosc2_run_parallel((int16_t)n, sample_chunk, sizeof(*jobs), jobs);
     if (rc < 0) goto done;
