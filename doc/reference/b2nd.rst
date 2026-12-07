@@ -234,3 +234,32 @@ products and mapped multiplication round both products separately. Scaled
 complex division also rounds the product before addition. Python may select
 different contraction settings for compatibility with its installed NumPy.
 The exponential uses the same component algorithm in either setting.
+
+Array constructors and specialized operations
+---------------------------------------------
+
+`b2nd_eye` writes an offset diagonal directly to compressed storage. Affine
+API revision 3 includes binary16 and complex64/128 in both byte orders.
+Chunks outside the diagonal retain the special zero representation.
+
+`b2nd_argsort_rows` writes stable last-axis positions for plain real numeric
+keys to a preallocated int64 array of the same shape. Positions are relative
+to each row. Output slabs are bounded by the workspace budget. The
+one-dimensional sort interface also supports structured projections and
+file-backed runs.
+
+`b2nd_matmul_integer` accepts equal native-endian signed or unsigned integer
+operands of rank two or higher. Leading axes broadcast. Products and sums
+wrap at the dtype width. The kernel reads bounded tiles and accumulates each
+output tile before writing it. The caller supplies distinct output storage.
+
+`b2nd_random_pcg64` writes float32 or float64 uniform samples into an existing
+array. Pass the four input words per logical chunk in C order. The generator
+starts each chunk from its own state and increment. The sequence uses high
+53 bits of each PCG64 word for a double, and high 24 bits of each 32-bit half
+for a float, with the low half consumed first.
+
+`b2nd_group_counts` groups compressed uint8 or uint16 keys in ascending key
+order. It can count all live rows or count rows with a non-NaN float value.
+An optional Boolean array supplies row validity. The arrays can have
+different chunk grids.

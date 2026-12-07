@@ -1273,6 +1273,44 @@ static void check_integer_matmul(void) {
 }
 #endif
 
+#ifdef B2ND_GROUP_COUNTS_API
+static void check_group_counts(void) {
+  uint16_t key_data[] = {65535, 3, 65535, 7, 3}, groups[5];
+  double value_data[] = {4, NAN, NAN, 5, NAN};
+  int64_t counts[5], shape[] = {5};
+  int32_t chunks[] = {2}, blocks[] = {1};
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  blosc2_storage storage = {.cparams = &cp};
+  cp.typesize = 2;
+  b2nd_context_t *ctx = b2nd_create_ctx(&storage, 1, shape, chunks, blocks, "=u2", 0, NULL, 0);
+  b2nd_array_t *keys = NULL, *values = NULL;
+  assert(ctx && b2nd_from_cbuffer(ctx, &keys, key_data, sizeof(key_data)) == 0);
+  b2nd_free_ctx(ctx);
+  cp.typesize = 8;
+  chunks[0] = 3;
+  ctx = b2nd_create_ctx(&storage, 1, shape, chunks, blocks, "=f8", 0, NULL, 0);
+  assert(ctx && b2nd_from_cbuffer(ctx, &values, value_data, sizeof(value_data)) == 0);
+  b2nd_free_ctx(ctx);
+  size_t found = 0;
+  assert(b2nd_group_counts(keys, values, NULL, groups, counts, 5, &found, 1) < 0 && !found);
+  assert(b2nd_group_counts(keys, values, NULL, groups, counts, 5, &found, 1024) == 0);
+  assert(found == 3 && groups[0] == 3 && groups[1] == 7 && groups[2] == 65535);
+  assert(counts[0] == 0 && counts[1] == 1 && counts[2] == 1);
+  assert(b2nd_group_counts(keys, NULL, NULL, groups, counts, 5, &found, 1024) == 0);
+  assert(found == 3 && counts[0] == 2 && counts[1] == 1 && counts[2] == 2);
+  cp.typesize = 1;
+  ctx = b2nd_create_ctx(&storage, 1, shape, chunks, blocks, "|b1", 0, NULL, 0);
+  uint8_t live_data[] = {0, 1, 0, 1, 0};
+  b2nd_array_t *live = NULL;
+  assert(ctx && b2nd_from_cbuffer(ctx, &live, live_data, sizeof(live_data)) == 0);
+  b2nd_free_ctx(ctx);
+  assert(b2nd_group_counts(keys, values, live, groups, counts, 5, &found, 1024) == 0);
+  assert(found == 2 && groups[0] == 3 && groups[1] == 7 && counts[0] == 0 && counts[1] == 1);
+  b2nd_free(live);
+  b2nd_free(values);
+  b2nd_free(keys);
+}
+#endif
 
 #ifdef B2ND_ARGSORT_ROWS_API
 static void check_argsort_rows(void) {
@@ -1558,6 +1596,9 @@ int main(void) {
   check_streamed_decode_failure();
   check_inplace_scans();
   check_scan_first_value_bits();
+#ifdef B2ND_GROUP_COUNTS_API
+  check_group_counts();
+#endif
 #ifdef B2ND_ARGSORT_ROWS_API
   check_argsort_rows();
 #endif

@@ -270,6 +270,16 @@ BLOSC_EXPORT int b2nd_matmul_integer(const b2nd_array_t *left, const b2nd_array_
 #define B2ND_RANDOM_PCG64_API 1
 BLOSC_EXPORT int b2nd_random_pcg64(b2nd_array_t *out, const uint64_t *states, size_t count);
 
+/** Count rows by native-endian uint8 or uint16 key. Keys are returned in
+ * ascending order as uint16. Optional native float32/64 values exclude NaN
+ * from the counts. Groups with only NaNs remain present with count zero.
+ * An optional Boolean live mask excludes rows entirely.
+ * Supply room for min(number of rows, key domain size) keys and counts.
+ * Each borrowed array needs a decoded chunk within the combined budget. */
+#define B2ND_GROUP_COUNTS_API 1
+BLOSC_EXPORT int b2nd_group_counts(b2nd_array_t *keys, b2nd_array_t *values, b2nd_array_t *live, uint16_t *groups,
+                                  int64_t *counts, size_t capacity, size_t *ngroups, size_t decode_budget);
+
 /** Fill a 1-D uint8 destination with repetitions of a nonempty byte pattern.
  * The final repetition may end at the logical extent. */
 #define B2ND_REPEAT_BYTES_API 1

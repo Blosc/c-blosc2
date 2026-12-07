@@ -206,6 +206,7 @@ list(APPEND SOURCES
     blosc/b2nd.c
     blosc/b2nd-constructors.c
     blosc/b2nd-matmul.c
+    blosc/b2nd-group.c
     blosc/b2nd_utils.c
     blosc/b2nd-exec-api.c
     blosc/embed-store/embed-store.c
