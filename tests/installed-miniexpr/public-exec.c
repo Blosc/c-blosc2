@@ -1318,6 +1318,57 @@ int main(void) {
     b2nd_schedule_free(sched);
     b2nd_plan_free(plan);
   }
+#if B2ND_EXEC_MEAN_API >= 5
+  if (b2nd_exec_mean_api() >= 5) {
+    double values[] = {300.0, NAN};
+    spec.dtype = meta.dtype = B2ND_DTYPE_FLOAT64;
+    meta.shape[0] = 2;
+    in_op.as.view.base = values;
+    in_op.as.view.capacity = sizeof(values);
+    for (int graph_route = 0; graph_route < 2; graph_route++) {
+      if (graph_route) {
+        b2nd_exec_node_t nodes[] = {B2ND_EXEC_NODE_INITIALIZER, B2ND_EXEC_NODE_INITIALIZER};
+        nodes[0].op = B2ND_OP_INPUT;
+        nodes[0].dtype = B2ND_DTYPE_FLOAT64;
+        nodes[0].itemsize = 8;
+        nodes[1].id = 1;
+        nodes[1].op = B2ND_OP_MEAN;
+        nodes[1].dtype = B2ND_DTYPE_INT8;
+        nodes[1].itemsize = 1;
+        nodes[1].nargs = 1;
+        b2nd_exec_graph_t graph = B2ND_EXEC_GRAPH_INITIALIZER;
+        graph.nodes = nodes;
+        graph.nnodes = 2;
+        graph.ninputs = 1;
+        graph.root = 1;
+        assert(b2nd_plan_from_graph(&graph, NULL, &plan, &err) == B2ND_EXEC_SUCCESS);
+      } else {
+        b2nd_reduce_options_t reduce = B2ND_REDUCE_OPTIONS_INITIALIZER;
+        reduce.reduction = B2ND_REDUCTION_MEAN;
+        reduce.accumulator = B2ND_DTYPE_INT8;
+        b2nd_expr_options_t expr = B2ND_EXPR_OPTIONS_INITIALIZER;
+        expr.reduce = &reduce;
+        assert(b2nd_plan_from_expr("v", &spec, 1, NULL, &expr, &plan, &err) == B2ND_EXEC_SUCCESS);
+      }
+      b2nd_schedule_options_t options = B2ND_SCHEDULE_OPTIONS_INITIALIZER;
+      options.tile_items = 1;
+      assert(b2nd_schedule_create(plan, &meta, 1, &options, &sched, &err) == B2ND_EXEC_SUCCESS);
+      double mean;
+      out_op.as.view.base = &mean;
+      out_op.as.view.capacity = sizeof(mean);
+      for (int workers = 1; workers <= 4; workers *= 4) {
+        b2nd_run_options_t run = B2ND_RUN_OPTIONS_INITIALIZER;
+        run.workers = workers;
+        b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
+        assert(b2nd_execute(sched, &in_op, 1, &out_op, &run, &report, &err) == B2ND_EXEC_SUCCESS);
+        assert(mean == 63.5 && report.fp.flags == B2ND_FP_INVALID);
+        assert(report.cast_flags == B2ND_FP_INVALID && !report.mean_divide_flags && !report.scan_arithmetic_flags);
+      }
+      b2nd_schedule_free(sched);
+      b2nd_plan_free(plan);
+    }
+  }
+#endif
   /* Explicit Boolean accumulators preserve truth, including NaNs. */
   double truth_values[] = {0.0, NAN};
   spec.dtype = B2ND_DTYPE_FLOAT64;

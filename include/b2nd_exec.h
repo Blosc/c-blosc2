@@ -184,7 +184,11 @@ typedef enum {
 /* V2 admits an integer accumulator for real integer maps: sum modulo its
  * width, then return the quotient as float64. */
 /* V3 reads masked integer spans and defers modular narrowing to finalization. */
-#define B2ND_EXEC_MEAN_API 4
+/* V5 with ME_SATURATING_MEAN_SPAN_API admits float32/64 maps with integer
+ * accumulators. Selected values truncate toward zero, then clamp to the
+ * accumulator range. NaN contributes zero. Clamping and NaN set INVALID in
+ * cast_flags. The modular sum divided by the selected count returns float64. */
+#define B2ND_EXEC_MEAN_API 5
 #define B2ND_EXEC_SIGNED_DDOF_API 2
 #define B2ND_EXEC_MASKED_STATISTICS_API 1
 #define B2ND_EXEC_AUTOMATIC_SCHEDULE_API 1
@@ -741,6 +745,8 @@ typedef struct {
  * @brief Return whether this C-Blosc2 build includes numerical execution support.
  */
 BLOSC_EXPORT bool b2nd_exec_available(void);
+/* Return the mean API revision supported by the linked executor, or zero. */
+BLOSC_EXPORT unsigned b2nd_exec_mean_api(void);
 
 /**
  * @brief Compile a formula or Menudet kernel source (with optional reduction options).

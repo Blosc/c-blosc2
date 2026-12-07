@@ -105,15 +105,26 @@ static bool integer_dtype(me_dtype dtype) {
     }
 }
 
+static bool saturating_mean(b2nd_exec_op op, me_dtype source, me_dtype accumulator) {
+#ifdef ME_SATURATING_MEAN_SPAN_API
+    return op == B2ND_EXEC_MEAN && (source == ME_FLOAT32 || source == ME_FLOAT64) &&
+           integer_dtype(accumulator);
+#else
+    (void)op; (void)source; (void)accumulator;
+    return false;
+#endif
+}
+
 static bool defer_integer_cast(b2nd_exec_op op, me_dtype source, me_dtype accumulator) {
     /* Casting each integer before modular addition is equivalent to narrowing the sum once. */
-    return integer_dtype(accumulator) &&
-        ((op == B2ND_EXEC_MEAN && integer_dtype(source)) || (op == B2ND_EXEC_SUM && source == ME_BOOL));
+    return saturating_mean(op, source, accumulator) || (integer_dtype(accumulator) &&
+        ((op == B2ND_EXEC_MEAN && integer_dtype(source)) || (op == B2ND_EXEC_SUM && source == ME_BOOL)));
 }
 
 static bool integer_sum(const b2nd_exec_plan *plan) {
     return plan->info.reducer == ME_REDUCTION_SUM &&
-        (integer_dtype(plan->info.map_dtype) || plan->info.map_dtype == ME_BOOL) &&
+        (integer_dtype(plan->info.map_dtype) || plan->info.map_dtype == ME_BOOL ||
+         saturating_mean(plan->root_op, plan->info.map_dtype, plan->requested_dtype)) &&
         (integer_dtype(plan->info.dtype) || plan->root_op == B2ND_EXEC_MEAN);
 }
 
@@ -912,8 +923,8 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
         }
         if (status == ME_SUCCESS && plan->info.reduction && !is_moments_op(plan->root_op) &&
             plan->requested_dtype != ME_AUTO) {
-            me_dtype acc = exec_accumulator_dtype(info.output_dtype, plan->info.reducer,
-                                                       plan->requested_dtype);
+            me_dtype acc = saturating_mean(plan->root_op, info.output_dtype, plan->requested_dtype) ?
+                plan->requested_dtype : exec_accumulator_dtype(info.output_dtype, plan->info.reducer, plan->requested_dtype);
             if (acc == ME_AUTO || !numeric_width(acc)) {
                 status = exec_error(error, ME_ERR_SIGNATURE, "Incompatible reduction dtype");
             } else if (acc != info.output_dtype &&
@@ -1109,7 +1120,8 @@ me_status b2nd_exec_prepare_kernel_ex(me_kernel **kernel, bool take_ownership,
         plan->info.dtype = accumulator;
         plan->info.itemsize = numeric_width(accumulator);
     } else if (status == ME_SUCCESS && reducer != ME_REDUCTION_NONE && accumulator != ME_AUTO) {
-        me_dtype acc = exec_accumulator_dtype(plan->info.map_dtype, reducer, accumulator);
+        me_dtype acc = saturating_mean(root_op, plan->info.map_dtype, accumulator) ?
+                accumulator : exec_accumulator_dtype(plan->info.map_dtype, reducer, accumulator);
         if (acc == ME_AUTO || !numeric_width(acc)) {
             status = exec_error(error, ME_ERR_SIGNATURE, "Incompatible reduction dtype");
         } else if (acc != plan->info.map_dtype &&
@@ -1214,7 +1226,9 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
         !input_width(plan->info.map_dtype)) {
         return exec_error(error, ME_ERR_UNSUPPORTED, "Resident execution requires a context-free elementwise domain");
     }
-    if (plan->root_op == B2ND_EXEC_MEAN) pairwise_sum = plan->info.map_dtype == ME_FLOAT32 || plan->info.map_dtype == ME_FLOAT64;
+    if (plan->root_op == B2ND_EXEC_MEAN) {
+        pairwise_sum = !integer_sum(plan) && (plan->info.map_dtype == ME_FLOAT32 || plan->info.map_dtype == ME_FLOAT64);
+    }
     if (pairwise_sum &&
         ((plan->root_op != B2ND_EXEC_SUM && plan->root_op != B2ND_EXEC_MEAN) ||
          (plan->info.map_dtype != ME_FLOAT32 && plan->info.map_dtype != ME_FLOAT64) ||
@@ -2331,6 +2345,16 @@ static size_t exec_reduce_masked(exec_job *job, const void *values, size_t count
     const b2nd_exec_plan *plan = job->schedule->plan;
     size_t width = plan->info.map_itemsize;
     size_t selected = 0;
+#ifdef ME_SATURATING_MEAN_SPAN_API
+    if (saturating_mean(plan->root_op, plan->info.map_dtype, plan->requested_dtype)) {
+        if (!me_sum_saturating_float_span(plan->info.map_dtype, plan->requested_dtype, values,
+                                         job->mask, count, acc, &selected, &job->cast_flags)) {
+            job->status = exec_error(&job->error, ME_ERR_EVAL, "Saturating float sum failed");
+        }
+        *initialized |= selected != 0;
+        return selected;
+    }
+#endif
     if (job->mask && plan->root_op == B2ND_EXEC_MEAN && integer_dtype(plan->info.map_dtype)) {
         if (!me_sum_masked_integer_span(plan->info.map_dtype, values, job->mask, count, acc, &selected)) {
             job->status = exec_error(&job->error, ME_ERR_EVAL, "Masked integer sum failed");
@@ -2708,7 +2732,7 @@ static void exec_run(exec_job *job) {
                                                    job->initial_val, red_count > 0);
                     }
                     if (plan->root_op == B2ND_EXEC_MEAN) {
-                        acc = exec_mean_finish(plan->requested_dtype, acc, selected, &job->fp.flags);
+                        acc = exec_mean_finish(plan->requested_dtype, acc, selected, &job->mean_divide_flags);
                     }
                     if (!me_reduce_store_scalar(plan->info.dtype, acc, out_ptr)) {
                         job->status = exec_error(&job->error, ME_ERR_EVAL,
@@ -3394,7 +3418,8 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
             } else {
                 if (plan->root_op == B2ND_EXEC_MEAN) {
                     result = exec_mean_finish(plan->requested_dtype, result, plan->info.has_where ?
-                        parts[0].selected_partial : schedule->info.reduction_lanes, &report->fp.flags);
+                        parts[0].selected_partial : schedule->info.reduction_lanes, &report->mean_divide_flags);
+                    report->fp.flags |= report->mean_divide_flags;
                 }
                 if (report->fp.flags & raise_mask) {
                     status = exec_error(error, ME_ERR_EVAL, "Execution raised floating-point status");

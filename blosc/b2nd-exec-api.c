@@ -63,6 +63,10 @@ bool b2nd_exec_available(void) {
   return false;
 }
 
+unsigned b2nd_exec_mean_api(void) {
+  return 0;
+}
+
 b2nd_exec_status_t b2nd_plan_from_expr(const char *source, const b2nd_exec_input_spec_t *inputs,
                                        size_t ninputs, const b2nd_exec_options_t *exec_opts,
                                        const b2nd_expr_options_t *expr_opts,
@@ -1086,6 +1090,15 @@ static bool api_looks_like_menudet(const char *source) {
 bool b2nd_exec_available(void) {
   return true;
 }
+
+unsigned b2nd_exec_mean_api(void) {
+#ifdef ME_SATURATING_MEAN_SPAN_API
+  return B2ND_EXEC_MEAN_API;
+#else
+  return 4;
+#endif
+}
+
 
 b2nd_exec_status_t b2nd_plan_from_expr(const char *source, const b2nd_exec_input_spec_t *inputs,
                                        size_t ninputs, const b2nd_exec_options_t *exec_opts,
