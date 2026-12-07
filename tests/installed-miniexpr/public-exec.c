@@ -1143,6 +1143,91 @@ static void expression_mask_contract(void) {
   b2nd_plan_free(plan);
 }
 
+#if B2ND_EXEC_COMPLEX_REDUCTIONS_API >= 8
+static void check_complex_exp(void) {
+  if (b2nd_exec_complex_reductions_api() < 8) return;
+  _Alignas(16) double values[2][3][2] = {{{0}}, {{0}, {0}, {1000}}};
+  int64_t shape[2] = {2, 3};
+  int32_t chunks[2] = {1, 2}, blocks[2] = {1, 1};
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  cp.typesize = 16;
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+  storage.cparams = &cp;
+  b2nd_context_t *ctx = b2nd_create_ctx(&storage, 2, shape, chunks, blocks, "=c16", 0, NULL, 0);
+  b2nd_array_t *array = NULL;
+  assert(ctx && b2nd_from_cbuffer(ctx, &array, values, sizeof(values)) == 0);
+  b2nd_free_ctx(ctx);
+  b2nd_exec_input_meta_t meta = B2ND_EXEC_INPUT_META_INITIALIZER;
+  meta.dtype = B2ND_DTYPE_COMPLEX128;
+  meta.itemsize = 16;
+  meta.ndim = 2;
+  memcpy(meta.shape, shape, sizeof(shape));
+  b2nd_exec_error_t error = B2ND_EXEC_ERROR_INITIALIZER;
+  for (int scan = 0; scan < 2; scan++) {
+    b2nd_exec_node_t nodes[] = {B2ND_EXEC_NODE_INITIALIZER, B2ND_EXEC_NODE_INITIALIZER,
+                                B2ND_EXEC_NODE_INITIALIZER};
+    nodes[0].op = B2ND_OP_INPUT;
+    nodes[0].dtype = B2ND_DTYPE_COMPLEX128;
+    nodes[0].itemsize = 16;
+    nodes[1].id = 1;
+    nodes[1].op = B2ND_OP_FUNCTION;
+    memcpy(nodes[1].function, "exp", sizeof("exp"));
+    nodes[1].nargs = 1;
+    nodes[2].id = 2;
+    nodes[2].op = scan ? B2ND_OP_CUMULATIVE_SUM : B2ND_OP_MEAN;
+    nodes[2].nargs = 1;
+    nodes[2].args[0] = 1;
+    nodes[2].has_axes = true;
+    nodes[2].naxes = 1;
+    nodes[2].axes[0] = 1;
+    b2nd_exec_graph_t graph = B2ND_EXEC_GRAPH_INITIALIZER;
+    graph.nodes = nodes;
+    graph.nnodes = 3;
+    graph.ninputs = 1;
+    graph.root = 2;
+    b2nd_plan_t *plan = NULL;
+    assert(b2nd_plan_from_graph(&graph, NULL, &plan, &error) == B2ND_EXEC_SUCCESS);
+    b2nd_schedule_t *schedule = NULL;
+    b2nd_schedule_options_t options = B2ND_SCHEDULE_OPTIONS_INITIALIZER;
+    options.tile_items = 1;
+    assert(b2nd_schedule_create(plan, &meta, 1, &options, &schedule, &error) == B2ND_EXEC_SUCCESS);
+    for (int stored = 0; stored < 2; stored++) {
+      b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+      input.kind = stored ? B2ND_OPERAND_ARRAY : B2ND_OPERAND_VIEW;
+      if (stored) input.as.array = array;
+      else {
+        input.as.view.base = values;
+        input.as.view.capacity = sizeof(values);
+        input.as.view.strides[0] = 48;
+        input.as.view.strides[1] = 16;
+      }
+      _Alignas(16) double actual[6][2];
+      b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+      output.kind = B2ND_OUTPUT_VIEW;
+      output.as.view.base = actual;
+      output.as.view.capacity = sizeof(actual);
+      output.as.view.strides[0] = scan ? 48 : 16;
+      output.as.view.strides[1] = 16;
+      b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
+      b2nd_exec_status_t status = b2nd_execute(schedule, &input, 1, &output, NULL, &report, &error);
+      if (status != B2ND_EXEC_SUCCESS) fprintf(stderr, "complex exp scan=%d stored=%d: %s\n", scan, stored, error.message);
+      assert(status == B2ND_EXEC_SUCCESS);
+      assert(actual[0][0] == 1 && actual[0][1] == 0);
+      assert(report.complex_map_ops == 8 && report.complex_map_flags == B2ND_FP_OVERFLOW);
+      if (scan) {
+        assert(actual[1][0] == 2 && actual[2][0] == 3 && actual[4][0] == 2);
+        assert(actual[5][0] == INFINITY && actual[5][1] == 0);
+      } else {
+        assert(actual[1][0] == INFINITY && isnan(actual[1][1]));
+      }
+    }
+    b2nd_schedule_free(schedule);
+    b2nd_plan_free(plan);
+  }
+  b2nd_free(array);
+}
+#endif
+
 int main(void) {
   blosc2_init();
   automatic_schedule_contract();
@@ -1400,6 +1485,9 @@ int main(void) {
   check_streamed_decode_failure();
   check_inplace_scans();
   check_scan_first_value_bits();
+#if B2ND_EXEC_COMPLEX_REDUCTIONS_API >= 8
+  check_complex_exp();
+#endif
   blosc2_destroy();
   return 0;
 }

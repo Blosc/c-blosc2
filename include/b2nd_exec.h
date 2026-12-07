@@ -197,7 +197,11 @@ typedef enum {
 #define B2ND_EXEC_SCAN_API 1
 #define B2ND_EXEC_REDUCTION_SOURCES_API 1
 /* V3 admits complex64 scans with a complex128 accumulator with miniexpr scan spans V4. */
-#define B2ND_EXEC_COMPLEX_REDUCTIONS_API 7
+/* V8 adds same-precision complex exp maps to mean and ordered scans.
+ * Finite inputs scale components independently. The input imaginary zero
+ * keeps its sign. Software exp flags distinguish finite component overflow,
+ * tiny components and infinite imaginary inputs (see the Blosc2 NDim reference). */
+#define B2ND_EXEC_COMPLEX_REDUCTIONS_API 8
 #define B2ND_EXEC_STREAMED_REDUCTIONS_API 2
 #define B2ND_EXEC_EXPRESSION_MASK_API 1
 
@@ -455,8 +459,8 @@ typedef struct {
   bool pairwise_sum;
   uint8_t reserved[3];
   const b2nd_partition_spec_t *partition_spec;
-  uint8_t complex_contraction; /* Complex product fused terms, real in bits 0/1, imaginary in 2/3. */
-  uint64_t complex_map_contraction; /* Low nibble selects mapped product contraction; bit 4 selects fused division. */
+  uint8_t complex_contraction; /* Complex product fused terms, real in bits 0/1, imaginary in 2/3. Zero rounds both. */
+  uint64_t complex_map_contraction; /* Low nibble selects product contraction. Bit 4 fuses division. Zero rounds separately. */
 } b2nd_schedule_options_t;
 
 #define B2ND_SCHEDULE_OPTIONS_INITIALIZER \
@@ -715,7 +719,7 @@ typedef struct {
   size_t stage_reports_cap;
   bool cast_invalid, scan_arithmetic_invalid;  /* Precision-changing complex scan diagnostics. */
   unsigned cast_flags, scan_arithmetic_flags, mean_divide_flags;
-  uint64_t complex_map_ops, complex_map_flags; /* Four bits per operation in evaluation order. */
+  uint64_t complex_map_ops, complex_map_flags; /* Four bits per operation in evaluation order. Exp has operation code 8. */
 } b2nd_exec_report_t;
 
 #define B2ND_EXEC_REPORT_INITIALIZER \
@@ -747,6 +751,8 @@ typedef struct {
 BLOSC_EXPORT bool b2nd_exec_available(void);
 /* Return the mean API revision supported by the linked executor, or zero. */
 BLOSC_EXPORT unsigned b2nd_exec_mean_api(void);
+/* Return the complex reduction revision supported by the linked executor, or zero. */
+BLOSC_EXPORT unsigned b2nd_exec_complex_reductions_api(void);
 
 /**
  * @brief Compile a formula or Menudet kernel source (with optional reduction options).

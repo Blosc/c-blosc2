@@ -153,3 +153,84 @@ These functions may be used for working with plain C buffers representing multid
 .. doxygenfunction:: b2nd_concatenate
 .. doxygenfunction:: b2nd_copy_buffer2
 .. doxygenfunction:: b2nd_expand_dims
+
+Execution plans
+---------------
+
+Applications can include `b2nd_exec.h` and prepare, schedule and run a mean or
+ordered scan with `b2nd_plan_from_graph`, `b2nd_schedule_create` and
+`b2nd_execute`. The inputs can be resident views or compressed arrays.
+
+Integer-accumulator means
++++++++++++++++++++++++++
+
+`b2nd_exec_mean_api()` returns the revision supported by the linked library.
+Revision 5 accepts a float32 or float64 map with any signed or unsigned
+integer accumulator. The reducer skips masked lanes, truncates selected
+values toward zero and clamps values outside the accumulator range.
+Infinities clamp to the corresponding endpoint and NaNs contribute zero.
+Clamping and NaN set `B2ND_FP_INVALID` in `cast_flags`. The reducer adds
+modulo the requested width and divides by the selected count in float64.
+For an int8 accumulator, `[300.0, NaN]` returns 63.5 with invalid conversion.
+Empty-group diagnostics are reported in `mean_divide_flags`.
+
+Complex exponential maps
+++++++++++++++++++++++++
+
+Revision 8 from `b2nd_exec_complex_reductions_api()` adds same-precision
+complex64 and complex128 `exp` maps to ordered scans and means. For finite
+inputs, the two components of `exp(a) * (cos(b) + i sin(b))` are scaled
+independently. The component-wise error bounds for representative finite inputs
+are 3e-7 relative for complex64 and 4e-15 relative for complex128, with an
+absolute allowance of one smallest subnormal near zero. The contract uses
+round-to-nearest and leaves NaN payloads unspecified.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Real part a
+     - Imaginary part b
+     - Result
+     - Map flags
+   * - Finite
+     - Signed zero
+     - exp(a) and the input imaginary zero
+     - Overflow or underflow if the real component overflows or is tiny
+   * - Finite
+     - Infinite
+     - NaN, NaN
+     - Invalid
+   * - +Infinity
+     - Finite
+     - Signed infinities following cosine and sine, preserving zero factors
+     - None
+   * - -Infinity
+     - Finite
+     - Signed zeros following cosine and sine
+     - None
+   * - +Infinity
+     - Infinite or NaN
+     - +Infinity, NaN
+     - Invalid only for infinite b
+   * - -Infinity
+     - Infinite or NaN
+     - +0, +0
+     - None
+   * - NaN
+     - Signed zero
+     - NaN and the input imaginary zero
+     - None
+   * - NaN in either component
+     - Other cases
+     - NaN, NaN
+     - Invalid only for infinite b
+
+Finite inputs set overflow on an infinite result component. A nonzero
+trigonometric factor producing a subnormal or zero component sets underflow.
+These software flags populate the exponential's slot in `complex_map_flags`,
+including targets without hardware exception flags. Accumulation and mean
+division have their own diagnostics. With zero contraction fields, ordered
+products and mapped multiplication round both products separately. Scaled
+complex division also rounds the product before addition. Python may select
+different contraction settings for compatibility with its installed NumPy.
+The exponential uses the same component algorithm in either setting.

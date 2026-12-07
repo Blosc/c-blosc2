@@ -588,11 +588,15 @@ static me_status prepare_complex_steps(b2nd_exec_plan *plan, const bool *reachab
                     code = 6;
                     break;
                 }
+                if (ME_SCAN_SPAN_API >= 9 && node->nargs == 1 && strcmp(node->function, "exp") == 0) {
+                    code = 8;
+                    break;
+                }
                 return exec_error(error, ME_ERR_UNSUPPORTED, "Unsupported complex map function");
             default: return exec_error(error, ME_ERR_UNSUPPORTED, "Unsupported complex map operation");
         }
         size_t step = plan->ncomplex_steps++;
-        plan->complex_steps[step] = (complex_map_step){" +-*npc/"[code], slots[node->args[0]],
+        plan->complex_steps[step] = (complex_map_step){" +-*npc/e"[code], slots[node->args[0]],
                                                       slots[node->args[node->nargs - 1]]};
         plan->complex_map_ops |= (uint64_t)code << (step * 4);
         slots[i] = (uint16_t)(B2ND_EXEC_MAX_INPUTS + step);

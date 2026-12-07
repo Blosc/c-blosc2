@@ -67,6 +67,10 @@ unsigned b2nd_exec_mean_api(void) {
   return 0;
 }
 
+unsigned b2nd_exec_complex_reductions_api(void) {
+  return 0;
+}
+
 b2nd_exec_status_t b2nd_plan_from_expr(const char *source, const b2nd_exec_input_spec_t *inputs,
                                        size_t ninputs, const b2nd_exec_options_t *exec_opts,
                                        const b2nd_expr_options_t *expr_opts,
@@ -1096,6 +1100,22 @@ unsigned b2nd_exec_mean_api(void) {
   return B2ND_EXEC_MEAN_API;
 #else
   return 4;
+#endif
+}
+
+unsigned b2nd_exec_complex_reductions_api(void) {
+#if ME_SCAN_SPAN_API >= 9
+  return B2ND_EXEC_COMPLEX_REDUCTIONS_API;
+#elif ME_SCAN_SPAN_API >= 8
+  return 7;
+#elif ME_SCAN_SPAN_API >= 6
+  return 5;
+#elif ME_SCAN_SPAN_API >= 5
+  return 4;
+#elif ME_SCAN_SPAN_API >= 4
+  return 3;
+#else
+  return 2;
 #endif
 }
 
