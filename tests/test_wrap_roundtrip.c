@@ -54,6 +54,23 @@ static uint32_t fnv1a(const uint8_t* p, int32_t len) {
   return h;
 }
 
+/* One checksum over the associated data followed by the payload, so that
+   both are authenticated (models AEAD AAD; see the aad fields of
+   blosc2_codec_params). */
+static uint32_t fnv1a_aad_payload(const uint8_t* aad, int32_t aad_len,
+                                  const uint8_t* payload, int32_t payload_len) {
+  uint32_t h = 2166136261u;
+  for (int32_t i = 0; i < aad_len; i++) {
+    h ^= aad[i];
+    h *= 16777619u;
+  }
+  for (int32_t i = 0; i < payload_len; i++) {
+    h ^= payload[i];
+    h *= 16777619u;
+  }
+  return h;
+}
+
 /* The nonce binds (nchunk, nblock): a block region replayed from another
    position fails to decode even if its checksum is intact. */
 static uint32_t wrap_nonce(int64_t nchunk, int32_t nblock) {
@@ -72,7 +89,8 @@ static int wrap_encoder2(blosc2_codec_params* params) {
     return 0;
   }
   uint32_t nonce = wrap_nonce(params->nchunk, params->nblock);
-  uint32_t sum = fnv1a(params->input, params->input_len);
+  uint32_t sum = fnv1a_aad_payload(params->aad, params->aad_len,
+                                   params->input, params->input_len);
   memcpy(params->output, &nonce, sizeof(nonce));
   memcpy(params->output + 4, &sum, sizeof(sum));
   memcpy(params->output + EXPANSION, params->input, (size_t)params->input_len);
@@ -96,7 +114,8 @@ static int wrap_decoder2(blosc2_codec_params* params) {
   if (nonce != wrap_nonce(params->nchunk, params->nblock)) {
     return BLOSC2_ERROR_DATA;
   }
-  if (sum != fnv1a(params->input + EXPANSION, params->input_len - EXPANSION)) {
+  if (sum != fnv1a_aad_payload(params->aad, params->aad_len,
+                               params->input + EXPANSION, params->input_len - EXPANSION)) {
     return BLOSC2_ERROR_DATA;
   }
   int32_t inner_len = params->input_len - EXPANSION;
@@ -491,7 +510,8 @@ static char* test_write_refusals(void) {
   mu_assert("clevel 0 must refuse wrapping", rc == BLOSC2_ERROR_CODEC_EXPANSION);
   blosc2_free_ctx(cctx);
 
-  /* vl-blocks do not combine with wrapping (yet). */
+  /* vl-blocks combine with wrapping: every block region holds the cleartext
+     stream size followed by the outer codec's output for the cdata alone. */
   cparams = BLOSC2_CPARAMS_DEFAULTS;
   cparams.typesize = sizeof(int32_t);
   cparams.compcode2 = WRAP_CODEC;
@@ -500,7 +520,12 @@ static char* test_write_refusals(void) {
   const void* srcs[2] = {src, (const uint8_t*)src + BLOCKSIZE};
   int32_t srcsizes[2] = {BLOCKSIZE, BLOCKSIZE};
   rc = blosc2_vlcompress_ctx(cctx, srcs, srcsizes, 2, chunk, BLOCKSIZE * 2 + 4096);
-  mu_assert("vl-blocks must refuse wrapping", rc == BLOSC2_ERROR_CODEC_PARAM);
+  mu_assert("vl-blocks must combine with wrapping", rc > 0);
+  mu_assert("the wrapped VL chunk must carry both flags2 bits",
+            (chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] & (BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED)) ==
+            (BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED));
+  mu_assert("the wrapped VL chunk must be version 7",
+            chunk[BLOSC2_CHUNK_VERSION] == BLOSC2_VERSION_FORMAT_FLAGS);
   blosc2_free_ctx(cctx);
 
   /* Neither does the instrumented codec. */

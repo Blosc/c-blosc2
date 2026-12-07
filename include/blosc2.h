@@ -1626,6 +1626,12 @@ BLOSC_EXPORT int blosc2_compress_ctx(
 /**
  * @brief Context interface to Blosc compression for chunks with variable-length blocks.
  *
+ * Can be combined with wrapping (context->compcode2 set): each block region then
+ * holds the cleartext stream size followed by the outer codec's output for the
+ * cdata alone, and @p destsize should account for nblocks times (the 4-byte
+ * cleartext size field plus the outer codec's maximum expansion beyond the
+ * inner stream sizes).
+ *
  * @param context A blosc2_context struct with the different compression params.
  * @param srcs A list of pointers, one per block.
  * @param srcsizes A list of uncompressed sizes, one per block.
@@ -1680,6 +1686,13 @@ BLOSC_EXPORT int blosc2_decompress_ctx(blosc2_context* context, const void* src,
 
 /**
  * @brief Context interface to Blosc decompression for chunks with variable-length blocks.
+ *
+ * Can be combined with wrapping (context->compcode2 set, or an attached
+ * super-chunk naming the outer codec): the per-block cleartext size field is
+ * then fed to the outer codec as associated data, and authentication covers
+ * it together with the cdata.  On success @p destsizes carries the
+ * authenticated per-block sizes, which also size the allocated @p dests
+ * buffers.
  *
  * @param context The blosc2_context struct with the different decompression params.
  * @param src The buffer of compressed data.
@@ -3102,7 +3115,9 @@ typedef int (* blosc2_codec_decoder_cb) (const uint8_t *input, int32_t input_len
  * (@ref blosc2_codec_encoder2_cb and @ref blosc2_codec_decoder2_cb).
  *
  * Carries everything the legacy callbacks receive, plus the chunk-relative
- * coordinates of the stream being processed (@ref nchunk, @ref nblock, @ref nstream).
+ * coordinates of the stream being processed (@ref nchunk, @ref nblock,
+ * @ref nstream) and the associated data the wrapped dispatch asks the codec
+ * to authenticate (@ref aad).
  */
 typedef struct {
   const uint8_t *input;
@@ -3130,6 +3145,11 @@ typedef struct {
   //!< The index of the block inside the chunk.
   int32_t nstream;
   //!< The index of the stream inside the block (0 unless split mode is on).
+  const uint8_t *aad;
+  //!< AEAD associated data: authenticate together with @ref input, never encrypt.
+  //!< Set only by the wrapped dispatch; outer-slot codecs must MAC it.  NULL/0 when empty.
+  int32_t aad_len;
+  //!< The length of the associated data in bytes (0 when @ref aad is NULL).
 } blosc2_codec_params;
 
 typedef int (* blosc2_codec_encoder2_cb) (blosc2_codec_params *params);
