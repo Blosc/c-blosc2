@@ -18,6 +18,9 @@
 #include <stdlib.h>
 #include <stdint.h>
 
+/* Borrow a caller-owned mutex while fetching encoded chunks in parallel readers. */
+void b2nd_field_reader_set_fetch_lock(b2nd_field_reader_t *reader, void *lock);
+
 /*********************************************************************
 
   Functions meant to be used internally.

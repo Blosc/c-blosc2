@@ -1433,7 +1433,7 @@ static void check_parallel_group_sum_mean(void) {
     blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
     cp.nthreads = dp.nthreads = 4;
     cp.typesize = i ? 8 : 2;
-    blosc2_storage storage = {.cparams=&cp, .dparams=&dp};
+    blosc2_storage storage = {.cparams=&cp, .dparams=&dp, .contiguous=true};
     b2nd_context_t *ctx = b2nd_create_ctx(&storage, 1, shape, chunks, blocks,
                                          i ? "=f8" : "=u2", 0, NULL, 0);
     assert(ctx && b2nd_from_cbuffer(ctx, &arrays[i], i ? (void *)values : (void *)keys,

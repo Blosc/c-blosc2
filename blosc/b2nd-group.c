@@ -4,7 +4,10 @@
 **********************************************************************/
 
 #include "b2nd.h"
+#include "b2nd-private.h"
 #include "blosc-parallel.h"
+#include "context.h"
+#include "frame.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +34,14 @@ static bool nonnan(const uint8_t *value, int width) {
   uint64_t bits;
   memcpy(&bits, value, sizeof(bits));
   return (bits & UINT64_C(0x7fffffffffffffff)) <= UINT64_C(0x7ff0000000000000);
+}
+
+static bool parallel_fields(const blosc2_schunk *sc) {
+  if (sc->compcode > BLOSC_ZSTD ||
+      (sc->frame && ((const blosc2_frame_s *)sc->frame)->schunk != sc)) return false;
+  for (size_t i = 0; i < BLOSC2_MAX_FILTERS; ++i)
+    if (sc->filters[i] > BLOSC_DELTA) return false;
+  return true;
 }
 
 typedef struct {
@@ -95,6 +106,8 @@ static int group_reduce(b2nd_array_t *keys, b2nd_array_t *values, b2nd_array_t *
   uint8_t *present = NULL;
   group_read_job jobs[8] = {0};
   size_t workers = 1;
+  blosc2_pthread_mutex_t fetch_locks[2];
+  bool fetch_lock_live[2] = {false, false};
   if (values) {
     rc = b2nd_field_reader_open(values, 0, (size_t)value_width, value_cache, &value_reader);
     if (rc < 0) goto done;
@@ -113,6 +126,7 @@ static int group_reduce(b2nd_array_t *keys, b2nd_array_t *values, b2nd_array_t *
   size_t used = operation ? bins : 0;
   blosc2_dparams key_dp, value_dp;
   if (operation && !live && size > 65536 && key_cache <= 1024*1024 && value_cache <= 1024*1024 &&
+      parallel_fields(keys->sc) && parallel_fields(values->sc) &&
       blosc2_ctx_get_dparams(keys->sc->dctx, &key_dp) == 0 && !key_dp.postfilter &&
       blosc2_ctx_get_dparams(values->sc->dctx, &value_dp) == 0 && !value_dp.postfilter) {
     size_t limit = key_dp.nthreads < value_dp.nthreads ? key_dp.nthreads : value_dp.nthreads;
@@ -124,6 +138,10 @@ static int group_reduce(b2nd_array_t *keys, b2nd_array_t *values, b2nd_array_t *
     if (!workers) workers = 1;
   }
   if (workers > 1) {
+    for (size_t i = 0; i < 2; ++i) {
+      if (blosc2_pthread_mutex_init(&fetch_locks[i], NULL)) { rc = BLOSC2_ERROR_FAILURE; goto done; }
+      fetch_lock_live[i] = true;
+    }
     for (size_t i = 0; i < workers; ++i) {
       jobs[i].width = width;
       jobs[i].buffer = malloc(65536 * ((size_t)width + 8));
@@ -135,6 +153,8 @@ static int group_reduce(b2nd_array_t *keys, b2nd_array_t *values, b2nd_array_t *
         rc = b2nd_field_reader_open(values, 0, 8, value_cache, &jobs[i].values);
         if (rc < 0) goto done;
       }
+      b2nd_field_reader_set_fetch_lock(jobs[i].keys, &fetch_locks[0]);
+      b2nd_field_reader_set_fetch_lock(jobs[i].values, &fetch_locks[1]);
     }
     for (size_t start = 0; start < size;) {
       size_t n = 0;
@@ -218,6 +238,7 @@ done:
   b2nd_field_reader_free(live_reader);
   b2nd_field_reader_free(value_reader);
   b2nd_field_reader_free(key_reader);
+  for (size_t i = 0; i < 2; ++i) if (fetch_lock_live[i]) blosc2_pthread_mutex_destroy(&fetch_locks[i]);
   return rc;
 }
 

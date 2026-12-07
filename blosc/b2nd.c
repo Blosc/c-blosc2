@@ -876,6 +876,7 @@ struct b2nd_field_reader_s {
   size_t nslots;
   int64_t *cached_chunks;
   blosc2_context *decoder;
+  blosc2_pthread_mutex_t *fetch_lock;
 };
 
 int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, size_t budget,
@@ -941,6 +942,10 @@ size_t b2nd_field_reader_decodes(const b2nd_field_reader_t *reader) {
   return reader ? reader->decodes : 0;
 }
 
+void b2nd_field_reader_set_fetch_lock(b2nd_field_reader_t *reader, void *lock) {
+  if (reader) reader->fetch_lock = lock;
+}
+
 size_t b2nd_field_reader_cache_bytes(const b2nd_field_reader_t *reader) {
   return reader && reader->array->nitems ? reader->nslots * (size_t)reader->array->sc->chunksize : 0;
 }
@@ -968,7 +973,9 @@ static int field_reader_chunk(b2nd_field_reader_t *r, int64_t chunk) {
     if (r->decoder) {
       uint8_t *encoded = NULL;
       bool needs_free = false;
+      if (r->fetch_lock) blosc2_pthread_mutex_lock(r->fetch_lock);
       rc = blosc2_schunk_get_chunk(a->sc, chunk, &encoded, &needs_free);
+      if (r->fetch_lock) blosc2_pthread_mutex_unlock(r->fetch_lock);
       if (rc > 0) rc = blosc2_decompress_ctx(r->decoder, encoded, rc, r->decoded, a->sc->chunksize);
       if (needs_free) free(encoded);
     } else rc = blosc2_schunk_decompress_chunk(a->sc, chunk, r->decoded, a->sc->chunksize);
