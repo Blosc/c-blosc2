@@ -1232,6 +1232,46 @@ static void check_complex_exp(void) {
 }
 #endif
 
+#ifdef B2ND_MATMUL_INTEGER_API
+static void check_integer_matmul(void) {
+  int64_t shapes[][4] = {{2, 1, 3, 131}, {1, 3, 131, 5}, {2, 3, 3, 5}};
+  int32_t chunks[][4] = {{1, 1, 2, 31}, {1, 2, 23, 3}, {2, 2, 3, 4}};
+  int32_t blocks[][4] = {{1, 1, 2, 9}, {1, 1, 7, 2}, {1, 1, 2, 2}};
+  uint16_t left[2*3*131], right[3*131*5], actual[2*3*3*5];
+  for (size_t i = 0; i < sizeof(left) / sizeof(*left); ++i) left[i] = (uint16_t)(65000 + i);
+  for (size_t i = 0; i < sizeof(right) / sizeof(*right); ++i) right[i] = (uint16_t)(7 - i);
+  const void *inputs[] = {left, right};
+  size_t lengths[] = {sizeof(left), sizeof(right)};
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  cp.typesize = 2;
+  blosc2_storage storage = {.cparams = &cp};
+  b2nd_array_t *arrays[3];
+  for (int i = 0; i < 3; ++i) {
+    b2nd_context_t *ctx = b2nd_create_ctx(&storage, 4, shapes[i], chunks[i], blocks[i], "=u2", 0, NULL, 0);
+    assert(ctx);
+    if (i < 2) assert(b2nd_from_cbuffer(ctx, &arrays[i], inputs[i], lengths[i]) == 0);
+    else assert(b2nd_uninit(ctx, &arrays[i]) == 0);
+    b2nd_free_ctx(ctx);
+  }
+  assert(b2nd_matmul_integer(arrays[0], arrays[1], arrays[0]) < 0);
+  assert(b2nd_matmul_integer(arrays[0], arrays[1], arrays[2]) == 0);
+  assert(b2nd_to_cbuffer(arrays[2], actual, sizeof(actual)) == 0);
+  for (int a = 0; a < 2; ++a) {
+    for (int b = 0; b < 3; ++b) {
+      for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 5; ++col) {
+          uint64_t expected = 0;
+          for (int k = 0; k < 131; ++k) {
+            expected += (uint64_t)left[(a*3 + row)*131 + k] * right[(b*131 + k)*5 + col];
+          }
+          assert(actual[((a*3 + b)*3 + row)*5 + col] == (uint16_t)expected);
+        }
+      }
+    }
+  }
+  for (int i = 0; i < 3; ++i) b2nd_free(arrays[i]);
+}
+#endif
 
 
 #ifdef B2ND_ARGSORT_ROWS_API
@@ -1520,6 +1560,9 @@ int main(void) {
   check_scan_first_value_bits();
 #ifdef B2ND_ARGSORT_ROWS_API
   check_argsort_rows();
+#endif
+#ifdef B2ND_MATMUL_INTEGER_API
+  check_integer_matmul();
 #endif
 #if B2ND_EXEC_COMPLEX_REDUCTIONS_API >= 8
   check_complex_exp();

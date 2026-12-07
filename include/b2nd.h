@@ -257,6 +257,13 @@ BLOSC_EXPORT int b2nd_integer_affine(b2nd_context_t *ctx, b2nd_array_t **array, 
  * Revision 3 also admits binary16 and complex64/128, in either byte order. */
 BLOSC_EXPORT int b2nd_eye(b2nd_context_t *ctx, b2nd_array_t **array, int64_t k);
 
+/** Compute a batched matrix product into a distinct, preallocated array.
+ * Native-endian equal signed or unsigned integer dtypes are required. Leading
+ * axes broadcast and sums wrap in the storage dtype. A failure after the
+ * first write may leave a partially updated output. */
+#define B2ND_MATMUL_INTEGER_API 1
+BLOSC_EXPORT int b2nd_matmul_integer(const b2nd_array_t *left, const b2nd_array_t *right, b2nd_array_t *out);
+
 /** Fill a 1-D uint8 destination with repetitions of a nonempty byte pattern.
  * The final repetition may end at the logical extent. */
 #define B2ND_REPEAT_BYTES_API 1
