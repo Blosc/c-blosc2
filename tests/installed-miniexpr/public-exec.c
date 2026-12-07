@@ -8,6 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Zero the entire view before any test selects it as the active union member. */
+#define TEST_OPERAND_INITIALIZER {sizeof(b2nd_operand_t), B2ND_OPERAND_ARRAY, {.view = {0}}}
+#define TEST_OUTPUT_INITIALIZER {sizeof(b2nd_output_t), B2ND_OUTPUT_ARRAY, {.view = {0}}}
+
 static void automatic_schedule_contract(void) {
   const size_t count = 300003;
   int32_t *values = malloc(count * sizeof(*values));
@@ -34,13 +38,13 @@ static void automatic_schedule_contract(void) {
   b2nd_schedule_info_t sinfo = B2ND_SCHEDULE_INFO_INITIALIZER;
   assert(b2nd_schedule_describe(schedule, &sinfo) == B2ND_EXEC_SUCCESS);
   assert(sinfo.tile_items > 0 && !sinfo.pairwise_sum);
-  b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+  b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
   input.kind = B2ND_OPERAND_VIEW;
   input.as.view.base = values;
   input.as.view.capacity = count * sizeof(*values);
   input.as.view.strides[0] = sizeof(*values);
   int64_t result = 0;
-  b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+  b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
   output.kind = B2ND_OUTPUT_VIEW;
   output.as.view.base = &result;
   output.as.view.capacity = sizeof(result);
@@ -85,7 +89,7 @@ static void compressed_reduction_sink_contract(void) {
   meta.itemsize = 4;
   meta.ndim = 1;
   meta.shape[0] = 4;
-  b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+  b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
   input.kind = B2ND_OPERAND_VIEW;
   input.as.view.base = values;
   input.as.view.capacity = sizeof(values);
@@ -101,7 +105,7 @@ static void compressed_reduction_sink_contract(void) {
   b2nd_array_t *input_array = NULL;
   assert(input_ctx && b2nd_from_cbuffer(input_ctx, &input_array, values, sizeof(values)) == 0);
   b2nd_free_ctx(input_ctx);
-  b2nd_operand_t stored_input = B2ND_OPERAND_INITIALIZER;
+  b2nd_operand_t stored_input = TEST_OPERAND_INITIALIZER;
   stored_input.kind = B2ND_OPERAND_ARRAY;
   stored_input.as.array = input_array;
   b2nd_expr_options_t expr = B2ND_EXPR_OPTIONS_INITIALIZER;
@@ -129,7 +133,7 @@ static void compressed_reduction_sink_contract(void) {
     b2nd_array_t *array = NULL;
     assert(ctx && b2nd_zeros(ctx, &array) == 0);
     b2nd_free_ctx(ctx);
-    b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+    b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
     output.kind = B2ND_OUTPUT_ARRAY;
     output.as.array = array;
     bool admitted = false;
@@ -186,10 +190,10 @@ static void strided_storage_output_contract(void) {
   b2nd_schedule_options_t sopts = B2ND_SCHEDULE_OPTIONS_INITIALIZER;
   sopts.tile_items = 0;
   assert(b2nd_schedule_create(plan, &meta, 1, &sopts, &schedule, &error) == B2ND_EXEC_SUCCESS);
-  b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+  b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
   input.kind = B2ND_OPERAND_ARRAY;
   input.as.array = array;
-  b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+  b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
   output.kind = B2ND_OUTPUT_VIEW;
   output.as.view.base = buffer;
   output.as.view.capacity = 2 * count * sizeof(*buffer);
@@ -391,7 +395,7 @@ static void check_scans(void) {
             assert(info.output_ndim == 3 && info.output_items == items);
             assert(memcmp(info.output_shape, out_shape, sizeof(out_shape)) == 0);
             for (int stored = 0; stored < 2; stored++) {
-              b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+              b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
               input.kind = stored ? B2ND_OPERAND_ARRAY : B2ND_OPERAND_VIEW;
               if (stored) input.as.array = array;
               else {
@@ -404,7 +408,7 @@ static void check_scans(void) {
               for (int negative = 0; negative < 2; negative++) {
                 unsigned char actual[120 * 8];
                 memset(actual, 0xa7, sizeof(actual));
-                b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+                b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
                 output.kind = B2ND_OUTPUT_VIEW;
                 output.as.view.base = actual;
                 output.as.view.capacity = items * width * 2;
@@ -466,7 +470,7 @@ static void check_empty_and_single_scan_group(void) {
         sopts.tile_items = 2;
         b2nd_schedule_t *schedule = NULL;
         assert(b2nd_schedule_create(plan, &meta, 1, &sopts, &schedule, &error) == B2ND_EXEC_SUCCESS);
-        b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+        b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
         input.kind = B2ND_OPERAND_VIEW;
         input.as.view.base = values;
         input.as.view.capacity = count * sizeof(double);
@@ -480,7 +484,7 @@ static void check_empty_and_single_scan_group(void) {
           }
           expected[i] = state;
         }
-        b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+        b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
         output.kind = B2ND_OUTPUT_VIEW;
         output.as.view.base = actual;
         output.as.view.capacity = (count + (size_t)initial) * sizeof(double);
@@ -536,7 +540,7 @@ static void check_flattened_scans(void) {
         assert(b2nd_schedule_describe(schedule, &info) == B2ND_EXEC_SUCCESS);
         assert(info.output_ndim == 1 && info.output_shape[0] == (int64_t)(count + (size_t)initial));
         for (int stored = 0; stored < 2; stored++) {
-          b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+          b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
           input.kind = stored ? B2ND_OPERAND_ARRAY : B2ND_OPERAND_VIEW;
           if (stored) input.as.array = array;
           else {
@@ -551,7 +555,7 @@ static void check_flattened_scans(void) {
             else if (i > (size_t)initial) state = product ? state * values[i - (size_t)initial] : state + values[i - (size_t)initial];
             expected[i] = state;
           }
-          b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+          b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
           output.kind = B2ND_OUTPUT_VIEW;
           output.as.view.base = actual;
           output.as.view.capacity = (count + (size_t)initial) * sizeof(double);
@@ -617,7 +621,7 @@ static void check_streamed_reduction_outputs(void) {
       assert(b2nd_schedule_create(plan, &meta, 1, NULL, &schedule, &error) == B2ND_EXEC_SUCCESS);
       for (int stored = 0; stored < 2; stored++) {
         for (int persistent = 0; persistent < 2; persistent++) {
-          b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+          b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
           input.kind = stored ? B2ND_OPERAND_ARRAY : B2ND_OPERAND_VIEW;
           if (stored) input.as.array = array;
           else {
@@ -649,7 +653,7 @@ static void check_streamed_reduction_outputs(void) {
           b2nd_array_t *target = NULL;
           assert(ctx && b2nd_zeros(ctx, &target) == 0);
           b2nd_free_ctx(ctx);
-          b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+          b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
           output.kind = B2ND_OUTPUT_ARRAY;
           output.as.array = target;
           b2nd_run_options_t run = B2ND_RUN_OPTIONS_INITIALIZER;
@@ -730,10 +734,10 @@ static void check_streamed_reduction_outputs(void) {
       meta.shape[0] = 257;
       b2nd_schedule_t *schedule = NULL;
       assert(b2nd_schedule_create(plan, &meta, 1, NULL, &schedule, &error) == B2ND_EXEC_SUCCESS);
-      b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+      b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
       input.kind = B2ND_OPERAND_ARRAY;
       input.as.array = array;
-      b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+      b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
       output.kind = B2ND_OUTPUT_ARRAY;
       output.as.array = array;
       b2nd_run_options_t run = B2ND_RUN_OPTIONS_INITIALIZER;
@@ -803,14 +807,14 @@ static void check_streamed_multidimensional_reduction(void) {
   b2nd_array_t *target = NULL;
   assert(ctx && b2nd_zeros(ctx, &target) == 0);
   b2nd_free_ctx(ctx);
-  b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+  b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
   input.kind = B2ND_OPERAND_VIEW;
   input.as.view.base = values;
   input.as.view.capacity = sizeof(values);
   input.as.view.strides[0] = LANES * COLS * sizeof(int32_t);
   input.as.view.strides[1] = COLS * sizeof(int32_t);
   input.as.view.strides[2] = sizeof(int32_t);
-  b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+  b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
   output.as.array = target;
   b2nd_run_options_t run = B2ND_RUN_OPTIONS_INITIALIZER;
   run.max_output_bytes = 2 * (size_t)target->extchunknitems * sizeof(int64_t) + BLOSC2_MAX_OVERHEAD;
@@ -936,10 +940,10 @@ static void check_streamed_decode_failure(void) {
   meta.shape[0] = (int64_t)count;
   b2nd_schedule_t *schedule = NULL;
   assert(b2nd_schedule_create(plan, &meta, 1, NULL, &schedule, &error) == B2ND_EXEC_SUCCESS);
-  b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+  b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
   input.kind = B2ND_OPERAND_ARRAY;
   input.as.array = input_array;
-  b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+  b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
   output.kind = B2ND_OUTPUT_ARRAY;
   output.as.array = target;
   b2nd_run_options_t run = B2ND_RUN_OPTIONS_INITIALIZER;
@@ -996,14 +1000,14 @@ static void check_inplace_scans(void) {
           }
         }
       }
-      b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+      b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
       input.kind = B2ND_OPERAND_VIEW;
       input.as.view.base = values;
       input.as.view.capacity = sizeof(values);
       input.as.view.offset = reversed ? 6 * 8 : 0;
       input.as.view.strides[0] = 7 * 8;
       input.as.view.strides[1] = reversed ? -8 : 8;
-      b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+      b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
       output.kind = B2ND_OUTPUT_VIEW;
       output.as.view.base = values;
       output.as.view.capacity = sizeof(values);
@@ -1050,13 +1054,13 @@ static void check_scan_first_value_bits(void) {
       b2nd_schedule_t *schedule = NULL;
       assert(b2nd_schedule_create(plan, &meta, 1, NULL, &schedule, &error) == B2ND_EXEC_SUCCESS);
       for (size_t sample = 0; sample < 3; sample++) {
-        b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+        b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
         input.kind = B2ND_OPERAND_VIEW;
         input.as.view.base = &patterns[sample];
         input.as.view.capacity = sizeof(uint64_t);
         input.as.view.strides[0] = sizeof(uint64_t);
         uint64_t actual[2] = {0, 0};
-        b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+        b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
         output.kind = B2ND_OUTPUT_VIEW;
         output.as.view.base = actual;
         output.as.view.capacity = (1 + (size_t)initial) * sizeof(uint64_t);
@@ -1120,7 +1124,7 @@ static void expression_mask_contract(void) {
   assert(ctx && b2nd_from_cbuffer(ctx, &array, values, sizeof(values)) == 0);
   b2nd_free_ctx(ctx);
   for (int stored = 0; stored < 2; stored++) {
-    b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+    b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
     input.kind = stored ? B2ND_OPERAND_ARRAY : B2ND_OPERAND_VIEW;
     if (stored) input.as.array = array;
     else {
@@ -1129,7 +1133,7 @@ static void expression_mask_contract(void) {
       input.as.view.strides[0] = 4;
     }
     double actual = -999;
-    b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+    b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
     output.kind = B2ND_OUTPUT_VIEW;
     output.as.view.base = &actual;
     output.as.view.capacity = sizeof(actual);
@@ -1192,7 +1196,7 @@ static void check_complex_exp(void) {
     options.tile_items = 1;
     assert(b2nd_schedule_create(plan, &meta, 1, &options, &schedule, &error) == B2ND_EXEC_SUCCESS);
     for (int stored = 0; stored < 2; stored++) {
-      b2nd_operand_t input = B2ND_OPERAND_INITIALIZER;
+      b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
       input.kind = stored ? B2ND_OPERAND_ARRAY : B2ND_OPERAND_VIEW;
       if (stored) input.as.array = array;
       else {
@@ -1202,7 +1206,7 @@ static void check_complex_exp(void) {
         input.as.view.strides[1] = 16;
       }
       _Alignas(16) double actual[6][2];
-      b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
+      b2nd_output_t output = TEST_OUTPUT_INITIALIZER;
       output.kind = B2ND_OUTPUT_VIEW;
       output.as.view.base = actual;
       output.as.view.capacity = sizeof(actual);
@@ -1340,13 +1344,13 @@ int main(void) {
   assert(b2nd_schedule_create(plan, &meta, 1, NULL, &sched, &err) == B2ND_EXEC_SUCCESS);
   b2nd_plan_free(plan);
 
-  b2nd_operand_t in_op = B2ND_OPERAND_INITIALIZER;
+  b2nd_operand_t in_op = TEST_OPERAND_INITIALIZER;
   in_op.kind = B2ND_OPERAND_VIEW;
   in_op.as.view.base = x_vals;
   in_op.as.view.capacity = sizeof(x_vals);
   in_op.as.view.strides[0] = sizeof(double);
 
-  b2nd_output_t out_op = B2ND_OUTPUT_INITIALIZER;
+  b2nd_output_t out_op = TEST_OUTPUT_INITIALIZER;
   out_op.kind = B2ND_OUTPUT_VIEW;
   out_op.as.view.base = got;
   out_op.as.view.capacity = sizeof(got);
