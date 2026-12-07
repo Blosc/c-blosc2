@@ -1381,21 +1381,28 @@ static void check_random_sample(void) {
   const int32_t integers[] = {71, 20, 85, -2, -1};
   const double normal[] = {0x1.02ef336a2de2dp-5, -0x1.0473769c0771ap+0, 0x1.927a2477fd860p-1,
                            -0x1.09297f72b189bp-1, -0x1.e8c1e152786a9p-1};
+  const float normal32[] = {0x1.64d0aep-1f, 0x1.65a9b2p-2f, -0x1.14d6a0p+1f,
+                            -0x1.52cde2p-6f, 0x1.1968d0p-4f};
   int64_t shape = 9;
   int32_t chunks = 5, blocks = 3;
-  for (int kind = 1; kind <= 3; ++kind) {
+  for (int kind = 1; kind <= 4; ++kind) {
     blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
-    cp.typesize = kind == 2 ? 4 : 8;
+    cp.typesize = (kind == 2 || kind == 4) ? 4 : 8;
     cp.nthreads = 4;
     blosc2_storage storage = {.cparams = &cp};
     b2nd_context_t *ctx = b2nd_create_ctx(&storage, 1, &shape, &chunks, &blocks,
-                                         kind == 2 ? "=i4" : "=f8", 0, NULL, 0);
+                                         kind == 2 ? "=i4" : kind == 4 ? "=f4" : "=f8", 0, NULL, 0);
     b2nd_array_t *array = NULL;
     assert(ctx && b2nd_empty(ctx, &array) == 0);
     b2nd_random_options options = {sizeof(options), (b2nd_random_kind)kind, 1, 2, UINT32_MAX-6, 106, false};
+    if (kind == 4) { options.location = 0; options.scale = 1; }
     assert(b2nd_random_sample(array, states, 1, &options) < 0);
     assert(b2nd_random_sample(array, states, 2, &options) == 0);
-    if (kind != 2) {
+    if (kind == 4) {
+      float got[9];
+      assert(b2nd_to_cbuffer(array, got, sizeof(got)) == 0);
+      for (int i = 0; i < 9; ++i) assert(got[i] == normal32[i%5]);
+    } else if (kind != 2) {
       double got[9];
       assert(b2nd_to_cbuffer(array, got, sizeof(got)) == 0);
       for (int i = 0; i < 9; ++i) assert(got[i] == 1 + 2*(kind == 1 ? uniform[i%5] : normal[i%5]));
