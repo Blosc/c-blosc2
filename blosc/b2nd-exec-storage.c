@@ -1985,7 +1985,7 @@ static me_status exec_execute_sources_impl(const b2nd_exec_schedule *schedule,
     b2nd_exec_schedule_info sched_info = {0};
     uint32_t direct_slot = 0;
     const me_kernel *kernel = b2nd_exec_schedule_kernel(schedule, &plan_info, &sched_info, &direct_slot);
-    if (!kernel || ninputs != plan_info.ninputs) {
+    if ((!kernel && !plan_info.identity) || ninputs != plan_info.ninputs) {
         return storage_error(error, ME_ERR_INVALID_ARG, "Mismatched source callback input count");
     }
     if (sink) {

@@ -191,6 +191,7 @@ typedef enum {
 #define B2ND_EXEC_REDUCTION_SINK_API 1
 #define B2ND_EXEC_STRIDED_STORAGE_OUTPUT_API 1
 #define B2ND_EXEC_SCAN_API 1
+#define B2ND_EXEC_REDUCTION_SOURCES_API 1
 /* V3 admits complex64 scans with a complex128 accumulator with miniexpr scan spans V4. */
 #define B2ND_EXEC_COMPLEX_REDUCTIONS_API 5
 #define B2ND_EXEC_STREAMED_REDUCTIONS_API 2
