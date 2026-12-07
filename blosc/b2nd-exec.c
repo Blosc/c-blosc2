@@ -1358,9 +1358,9 @@ me_status b2nd_exec_specialize_ex(const b2nd_exec_plan *plan,
             return exec_error(error, ME_ERR_INVALID_ARG, "Extremum of an empty execution domain");
         }
         if ((is_moments_op(plan->root_op) || plan->root_op == B2ND_EXEC_MEAN) && groups &&
-            (!red_count ||
+            ((!red_count && !plan->info.has_where) ||
 #ifdef ME_MOMENTS_SIGNED_DENOMINATOR_API
-             ((double)red_count <= plan->ddof && (plan->info.has_where || !is_moments_op(plan->root_op))) ||
+             (red_count && (double)red_count <= plan->ddof && (plan->info.has_where || !is_moments_op(plan->root_op))) ||
 #else
              (double)red_count <= plan->ddof ||
 #endif

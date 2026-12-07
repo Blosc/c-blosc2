@@ -184,7 +184,7 @@ typedef enum {
 /* V2 admits an integer accumulator for real integer maps: sum modulo its
  * width, then return the quotient as float64. */
 /* V3 reads masked integer spans and defers modular narrowing to finalization. */
-#define B2ND_EXEC_MEAN_API 3
+#define B2ND_EXEC_MEAN_API 4
 #define B2ND_EXEC_SIGNED_DDOF_API 2
 #define B2ND_EXEC_MASKED_STATISTICS_API 1
 #define B2ND_EXEC_AUTOMATIC_SCHEDULE_API 1
