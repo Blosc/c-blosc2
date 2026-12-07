@@ -231,6 +231,7 @@ b2nd_exec_status_t b2nd_eval_into(const char *source, const char *const *names,
 #include "context.h"
 #include "frame.h"
 #include "blosc-checked.h"
+#include "miniexpr.h"
 #include "miniexpr_reduce.h"
 
 #undef B2ND_EXEC_OPTIONS_INITIALIZER
@@ -871,6 +872,15 @@ static b2nd_exec_status_t api_read_exec_options(const b2nd_exec_options_t *in,
   return B2ND_EXEC_SUCCESS;
 }
 
+static const me_jit_options *api_jit_options(const b2nd_exec_options_t *opts, me_jit_options *jit) {
+  if (!opts->compiler_path && !opts->compiler_flags && !opts->compiler_cache_dir &&
+      !opts->compiler_trace && !opts->compiler_output) return NULL;
+  *jit = (me_jit_options){.compiler=opts->compiler_path, .cflags=opts->compiler_flags,
+                         .cache_dir=opts->compiler_cache_dir, .trace=opts->compiler_trace,
+                         .compiler_output=opts->compiler_output};
+  return jit;
+}
+
 static b2nd_exec_status_t api_read_reduce_opts(const b2nd_reduce_options_t *in,
                                                b2nd_reduce_options_t *out,
                                                b2nd_exec_error_t *error) {
@@ -1194,7 +1204,9 @@ b2nd_exec_status_t b2nd_plan_from_expr(const char *source, const b2nd_exec_input
     version = "0.2";
   }
 
+  me_jit_options jit_options;
   me_prepare_options popts = ME_PREPARE_OPTIONS_INITIALIZER;
+  popts.jit_options = api_jit_options(&eopts, &jit_options);
   popts.execution = (me_execution_policy)eopts.execution;
   popts.inherit_environment = eopts.inherit_environment;
   popts.menudet_forbidden_features = is_menudet ? xopts.forbidden_features : 0;
@@ -1344,6 +1356,7 @@ b2nd_exec_status_t b2nd_plan_from_graph(const b2nd_exec_graph_t *graph,
   }
 
   b2nd_exec_descriptor desc = {sizeof(desc), native, g.nnodes, g.ninputs, g.root};
+  me_jit_options jit_options;
   b2nd_exec_options opts = {
       sizeof(opts),
       (me_execution_policy)eopts.execution,
@@ -1353,7 +1366,8 @@ b2nd_exec_status_t b2nd_plan_from_graph(const b2nd_exec_graph_t *graph,
       (me_math_backend)eopts.math_backend,
       (me_jit_compiler)eopts.compiler,
       (me_fp_mode)eopts.fp_mode,
-      (me_math_accuracy)eopts.math_accuracy};
+      (me_math_accuracy)eopts.math_accuracy,
+      api_jit_options(&eopts, &jit_options)};
 
   me_error me_err = {0};
   bool try_single = g.disable_auto_stages;

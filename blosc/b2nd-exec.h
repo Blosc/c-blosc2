@@ -121,11 +121,12 @@ typedef struct {
     me_jit_compiler jit_compiler;
     me_fp_mode fp_mode;
     me_math_accuracy math_accuracy;
+    const struct me_jit_options *jit_options;
 } b2nd_exec_options;
 
 #define B2ND_EXEC_OPTIONS_INITIALIZER \
     {sizeof(b2nd_exec_options), ME_EXEC_INTERPRET, false, false, ME_CAST_UNSAFE, \
-     ME_MATH_DEFAULT, ME_COMPILER_DEFAULT, ME_FP_DEFAULT, ME_ACCURACY_DEFAULT}
+     ME_MATH_DEFAULT, ME_COMPILER_DEFAULT, ME_FP_DEFAULT, ME_ACCURACY_DEFAULT, NULL}
 
 typedef struct b2nd_exec_plan b2nd_exec_plan;
 typedef struct b2nd_exec_schedule b2nd_exec_schedule;

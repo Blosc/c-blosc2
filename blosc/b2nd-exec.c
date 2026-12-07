@@ -855,6 +855,7 @@ me_status b2nd_exec_prepare(const b2nd_exec_descriptor *d, const b2nd_exec_optio
     policy.fp_mode = options->fp_mode;
     policy.math_accuracy = options->math_accuracy;
     policy.jit_compiler = options->jit_compiler;
+    policy.jit_options = options->jit_options;
     policy.inherit_environment = options->inherit_environment;
     policy.menudet_forbidden_features = ME_MENUDET_FEATURE_BLOCK_REDUCTIONS |
         ME_MENUDET_FEATURE_CONTROL_FLOW | ME_MENUDET_FEATURE_FIXED_STRINGS;
