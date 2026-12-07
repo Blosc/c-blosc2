@@ -674,3 +674,168 @@ int b2nd_random_pcg64(b2nd_array_t *out, const uint64_t *states, size_t count) {
   free(buffer);
   return rc;
 }
+
+#include "blosc-parallel.h"
+
+typedef struct {
+  pcg64_word state, increment;
+  uint32_t buffered;
+  bool has_buffered;
+} pcg64_stream;
+
+static uint64_t sample_uint64(pcg64_stream *s) {
+  return pcg64_next(&s->state, s->increment);
+}
+
+static uint32_t sample_uint32(pcg64_stream *s) {
+  if (s->has_buffered) {
+    s->has_buffered = false;
+    return s->buffered;
+  }
+  uint64_t bits = sample_uint64(s);
+  s->buffered = (uint32_t)(bits >> 32);
+  s->has_buffered = true;
+  return (uint32_t)bits;
+}
+
+static double sample_double(pcg64_stream *s) {
+  return (double)(sample_uint64(s) >> 11) * 0x1p-53;
+}
+
+static uint64_t sample_bounded(pcg64_stream *s, uint64_t offset, uint64_t range) {
+  if (!range) return offset;
+  if (range == UINT64_MAX) return offset + sample_uint64(s);
+  if (range <= UINT32_MAX) {
+    if (range == UINT32_MAX) return offset + sample_uint32(s);
+    uint32_t bound = (uint32_t)range + 1, threshold = (0u - bound) % bound;
+    uint64_t product;
+    do { product = (uint64_t)sample_uint32(s) * bound; } while ((uint32_t)product < threshold);
+    return offset + (product >> 32);
+  }
+  uint64_t bound = range + 1, threshold = (0 - bound) % bound;
+  pcg64_word product;
+  do { product = pcg64_multiply((pcg64_word){sample_uint64(s), 0}, (pcg64_word){bound, 0}); }
+  while (product.lo < threshold);
+  return offset + product.hi;
+}
+
+typedef struct {
+  blosc2_context *compressor;
+  uint8_t *values, *encoded;
+  const uint64_t *initial;
+  b2nd_random_options options;
+  size_t valid;
+  int width;
+  int32_t bytes, cbytes;
+} sample_job;
+
+static void sample_chunk(void *opaque) {
+  sample_job *job = opaque;
+  const uint64_t *seed = job->initial;
+  pcg64_stream stream = {{seed[0], seed[1]}, {seed[2], seed[3]}, 0, false};
+  memset(job->values, 0, (size_t)job->bytes);
+  for (size_t i = 0; i < job->valid; ++i) {
+    if (job->options.kind == B2ND_RANDOM_INTEGERS) {
+      uint64_t value = sample_bounded(&stream, job->options.offset, job->options.range);
+      if (job->width == 4) {
+        uint32_t narrow = (uint32_t)value;
+        memcpy(job->values + i*4, &narrow, 4);
+      } else memcpy(job->values + i*8, &value, 8);
+    } else if (job->width == 8) {
+      double z = sample_double(&stream);
+      ((double *)job->values)[i] = job->options.fused ? fma(job->options.scale, z, job->options.location)
+                                                    : job->options.location + job->options.scale*z;
+    }
+  }
+  job->cbytes = blosc2_compress_ctx(job->compressor, job->values, job->bytes,
+                                   job->encoded, job->bytes + BLOSC2_MAX_OVERHEAD);
+}
+
+int b2nd_random_sample(b2nd_array_t *out, const uint64_t *states, size_t count,
+                       const b2nd_random_options *options) {
+  if (!out || !out->sc || !options || options->struct_size != sizeof(*options) ||
+      out->ndim != 1 || out->shape[0] < 0 || !out->dtype ||
+      out->dtype_format != DTYPE_NUMPY_FORMAT || !out->sc->cctx ||
+      options->kind < B2ND_RANDOM_UNIFORM || options->kind > B2ND_RANDOM_INTEGERS ||
+      count != (uint64_t)out->sc->nchunks || (count && !states) ||
+      count > SIZE_MAX / (4*sizeof(*states))) return BLOSC2_ERROR_INVALID_PARAM;
+  const char *dtype = out->dtype;
+  const uint16_t one = 1;
+  char endian = *(const uint8_t *)&one ? '<' : '>';
+  if (*dtype == '=' || *dtype == endian) ++dtype;
+  int width = out->sc->typesize;
+  if (width != 4 && width != 8) return BLOSC2_ERROR_INVALID_PARAM;
+  if (strlen(dtype) != 2 || dtype[1] - '0' != width) return BLOSC2_ERROR_INVALID_PARAM;
+  if (options->kind == B2ND_RANDOM_INTEGERS) {
+    if (*dtype != 'i' && *dtype != 'u') return BLOSC2_ERROR_INVALID_PARAM;
+    uint64_t mask = width == 4 ? UINT32_MAX : UINT64_MAX;
+    uint64_t origin = options->offset ^ (*dtype == 'i' ? UINT64_C(1) << (width*8-1) : 0);
+    if (options->offset > mask || options->range > mask - origin) return BLOSC2_ERROR_INVALID_PARAM;
+  } else if (*dtype != 'f' || !isfinite(options->location) || !isfinite(options->scale) ||
+             options->scale < 0 || width != 8) return BLOSC2_ERROR_INVALID_PARAM;
+  for (size_t i = 0; i < count; ++i) {
+    if (!(states[4*i+2] & 1)) return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (!count) return 0;
+  if (out->chunkshape[0] <= 0 || out->blockshape[0] <= 0 ||
+      (uint64_t)(1 + (out->shape[0]-1)/out->chunkshape[0]) != count ||
+      out->sc->chunksize <= 0 || out->sc->chunksize > BLOSC2_MAX_BUFFERSIZE ||
+      (uint64_t)out->extchunknitems * width != (uint64_t)out->sc->chunksize) {
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  if (blosc2_ctx_get_cparams(out->sc->cctx, &cp) < 0 || cp.prefilter || cp.use_dict ||
+      cp.compcode2 || cp.compcode > BLOSC_ZSTD || cp.tuner_id != BLOSC_STUNE || cp.instr_codec ||
+      cp.typesize != width) return 1;
+  for (size_t i = 0; i < BLOSC2_MAX_FILTERS; ++i) {
+    if (cp.filters[i] > BLOSC_DELTA) return 1;
+  }
+  const blosc2_frame_s *frame = (const blosc2_frame_s *)out->sc->frame;
+  if (frame && (frame->locking || frame->schunk != out->sc)) return 1;
+  /* Bound the pair of chunk buffers across all generation workers to 64 MiB. */
+  size_t scratch = 2*(size_t)out->sc->chunksize + BLOSC2_MAX_OVERHEAD;
+  size_t workers = (64*1024*1024) / scratch;
+  if (!workers) return 1;
+  if (workers > 32) workers = 32;
+  if (workers > (size_t)cp.nthreads) workers = (size_t)cp.nthreads;
+  if (workers > count) workers = count;
+  cp.nthreads = 1;
+  cp.blocksize = out->blockshape[0] * width;
+  sample_job jobs[32] = {0};
+  int rc = 0;
+  for (size_t j = 0; j < workers; ++j) {
+    jobs[j].bytes = out->sc->chunksize;
+    jobs[j].width = width;
+    jobs[j].options = *options;
+    jobs[j].values = malloc((size_t)jobs[j].bytes);
+    jobs[j].encoded = malloc((size_t)jobs[j].bytes + BLOSC2_MAX_OVERHEAD);
+    jobs[j].compressor = blosc2_create_cctx(cp);
+    if (!jobs[j].values || !jobs[j].encoded || !jobs[j].compressor) {
+      rc = BLOSC2_ERROR_MEMORY_ALLOC;
+      goto done;
+    }
+  }
+  for (size_t base = 0; base < count;) {
+    size_t n = count - base < workers ? count - base : workers;
+    for (size_t j = 0; j < n; ++j) {
+      jobs[j].initial = states + 4*(base+j);
+      int64_t remaining = out->shape[0] - (int64_t)(base+j)*out->chunkshape[0];
+      jobs[j].valid = (size_t)(remaining < out->chunkshape[0] ? remaining : out->chunkshape[0]);
+    }
+    rc = blosc2_run_parallel((int16_t)n, sample_chunk, sizeof(*jobs), jobs);
+    if (rc < 0) goto done;
+    for (size_t j = 0; j < n; ++j) {
+      if (jobs[j].cbytes <= 0) { rc = jobs[j].cbytes < 0 ? jobs[j].cbytes : BLOSC2_ERROR_FAILURE; goto done; }
+      int64_t updated = blosc2_schunk_update_chunk(out->sc, (int64_t)(base+j), jobs[j].encoded, true);
+      if (updated < 0) { rc = (int)updated; goto done; }
+    }
+    base += n;
+  }
+done:
+  for (size_t j = 0; j < workers; ++j) {
+    if (jobs[j].compressor) blosc2_free_ctx(jobs[j].compressor);
+    free(jobs[j].values);
+    free(jobs[j].encoded);
+  }
+  return rc;
+}

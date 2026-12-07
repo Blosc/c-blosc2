@@ -273,6 +273,30 @@ BLOSC_EXPORT int b2nd_matmul_integer(const b2nd_array_t *left, const b2nd_array_
 #define B2ND_RANDOM_PCG64_API 1
 BLOSC_EXPORT int b2nd_random_pcg64(b2nd_array_t *out, const uint64_t *states, size_t count);
 
+/** Options for PCG64-derived distributions. The integer range is inclusive,
+ * and offset stores the output dtype's integer bit pattern. Floating samples
+ * use location + scale * U. Each logical chunk starts from its supplied state.
+ * Eligible rank-one arrays use bounded parallel chunk generation. */
+#define B2ND_RANDOM_SAMPLE_API 1
+typedef enum {
+  B2ND_RANDOM_UNIFORM = 1,
+  B2ND_RANDOM_INTEGERS = 2
+} b2nd_random_kind;
+typedef struct {
+  size_t struct_size;
+  b2nd_random_kind kind;
+  double location, scale;
+  uint64_t offset, range;
+  bool fused; /* Use fma for floating affine conversion when requested. */
+} b2nd_random_options;
+/** Fill a preallocated rank-one native float64 or int32/64 or uint32/64 array.
+ * Parameters are checked before writing. Failures after the first write can
+ * leave a partially updated output. Streams are read-only and chunk-local.
+ * The two worker buffers per chunk are bounded together to 64 MiB.
+ * Return 1 for an unsupported storage configuration, before any write. */
+BLOSC_EXPORT int b2nd_random_sample(b2nd_array_t *out, const uint64_t *states, size_t count,
+                                    const b2nd_random_options *options);
+
 /** Count rows by native-endian uint8 or uint16 key. Keys are returned in
  * ascending order as uint16. Optional native float32/64 values exclude NaN
  * from the counts. Groups with only NaNs remain present with count zero.
