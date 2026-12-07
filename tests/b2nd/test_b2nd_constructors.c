@@ -313,22 +313,25 @@ static int check_pcg64(void) {
   int64_t shape[] = {9};
   int32_t chunks[] = {5}, blocks[] = {3};
   for (int width = 4; width <= 8; width *= 2) {
-    blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
-    cp.typesize = width;
-    blosc2_storage storage = {.cparams = &cp};
-    b2nd_context_t *ctx = b2nd_create_ctx(&storage, 1, shape, chunks, blocks,
-                                         width == 4 ? "=f4" : "=f8", 0, NULL, 0);
-    uint8_t actual[9 * 8];
-    b2nd_array_t *array = NULL;
-    CHECK(ctx && b2nd_empty(ctx, &array) == 0);
-    CHECK(b2nd_random_pcg64(array, states, 1) < 0);
-    CHECK(b2nd_random_pcg64(array, states, 2) == 0);
-    CHECK(b2nd_to_cbuffer(array, actual, 9 * width) == 0);
-    const uint8_t *expected = width == 4 ? (const uint8_t *)expected32 : (const uint8_t *)expected64;
-    for (int i = 0; i < 9; ++i) {
-      CHECK(memcmp(actual + i * width, expected + (i % 5) * width, width) == 0);
+    for (int workers = 1; workers <= 4; workers *= 4) {
+      blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+      cp.typesize = width;
+      cp.nthreads = (int16_t)workers;
+      blosc2_storage storage = {.cparams = &cp};
+      b2nd_context_t *ctx = b2nd_create_ctx(&storage, 1, shape, chunks, blocks,
+                                           width == 4 ? "=f4" : "=f8", 0, NULL, 0);
+      uint8_t actual[9 * 8];
+      b2nd_array_t *array = NULL;
+      CHECK(ctx && b2nd_empty(ctx, &array) == 0);
+      CHECK(b2nd_random_pcg64(array, states, 1) < 0);
+      CHECK(b2nd_random_pcg64(array, states, 2) == 0);
+      CHECK(b2nd_to_cbuffer(array, actual, 9 * width) == 0);
+      const uint8_t *expected = width == 4 ? (const uint8_t *)expected32 : (const uint8_t *)expected64;
+      for (int i = 0; i < 9; ++i) {
+        CHECK(memcmp(actual + i * width, expected + (i % 5) * width, width) == 0);
+      }
+      CHECK(b2nd_free(array) == 0 && b2nd_free_ctx(ctx) == 0);
     }
-    CHECK(b2nd_free(array) == 0 && b2nd_free_ctx(ctx) == 0);
   }
   return 0;
 }

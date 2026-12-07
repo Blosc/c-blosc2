@@ -266,7 +266,10 @@ BLOSC_EXPORT int b2nd_matmul_integer(const b2nd_array_t *left, const b2nd_array_
 
 /** Fill an existing native-endian float32 or float64 array with PCG64 draws in [0, 1).
  * Provide one stream per logical chunk in C order. Each stream has four words:
- * state low/high, then odd increment low/high. States are read-only. */
+ * state low/high, then odd increment low/high. States are read-only.
+ * Eligible 1-D arrays generate directly in compression blocks and honor the
+ * configured compression worker count. Other layouts use buffered writes.
+ * A failure after the first write may leave a partially updated output. */
 #define B2ND_RANDOM_PCG64_API 1
 BLOSC_EXPORT int b2nd_random_pcg64(b2nd_array_t *out, const uint64_t *states, size_t count);
 

@@ -5,6 +5,7 @@
 
 #include "b2nd.h"
 #include "context.h"
+#include "frame.h"
 #include "blosc-checked.h"
 
 #include <math.h>
@@ -480,18 +481,142 @@ int b2nd_repeat_bytes(b2nd_context_t *ctx, b2nd_array_t **out,
 }
 
 /* PCG XSL RR 128/64, with the 128-bit state kept as two portable words. */
-static uint64_t pcg64_next(uint64_t state[2], const uint64_t increment[2]) {
-  const uint64_t mul_lo = UINT64_C(4865540595714422341), mul_hi = UINT64_C(2549297995355413924);
-  uint64_t lo = state[0], hi = state[1];
-  uint64_t first = (uint64_t)(uint32_t)lo * (uint32_t)mul_lo;
-  uint64_t middle = (lo >> 32) * (uint32_t)mul_lo + (first >> 32);
-  uint64_t cross = (uint32_t)middle + (uint64_t)(uint32_t)lo * (mul_lo >> 32);
-  uint64_t upper = (lo >> 32) * (mul_lo >> 32) + (middle >> 32) + (cross >> 32);
-  state[0] = lo * mul_lo + increment[0];
-  state[1] = hi * mul_lo + lo * mul_hi + upper + increment[1] + (state[0] < increment[0]);
-  unsigned shift = (unsigned)(state[1] >> 58);
-  uint64_t bits = state[0] ^ state[1];
+typedef struct {
+  uint64_t lo, hi;
+} pcg64_word;
+
+static const pcg64_word pcg64_multiplier = {
+  UINT64_C(4865540595714422341), UINT64_C(2549297995355413924)
+};
+
+static pcg64_word pcg64_multiply(pcg64_word a, pcg64_word b) {
+  uint64_t first = (uint64_t)(uint32_t)a.lo * (uint32_t)b.lo;
+  uint64_t middle = (a.lo >> 32) * (uint32_t)b.lo + (first >> 32);
+  uint64_t cross = (uint32_t)middle + (uint64_t)(uint32_t)a.lo * (b.lo >> 32);
+  uint64_t upper = (a.lo >> 32) * (b.lo >> 32) + (middle >> 32) + (cross >> 32);
+  return (pcg64_word){a.lo * b.lo, a.hi * b.lo + a.lo * b.hi + upper};
+}
+
+static pcg64_word pcg64_add(pcg64_word a, pcg64_word b) {
+  uint64_t lo = a.lo + b.lo;
+  return (pcg64_word){lo, a.hi + b.hi + (lo < a.lo)};
+}
+
+static uint64_t pcg64_next(pcg64_word *state, pcg64_word increment) {
+  *state = pcg64_add(pcg64_multiply(*state, pcg64_multiplier), increment);
+  unsigned shift = (unsigned)(state->hi >> 58);
+  uint64_t bits = state->lo ^ state->hi;
   return (bits >> shift) | (bits << ((0u - shift) & 63));
+}
+
+static pcg64_word pcg64_advance(pcg64_word state, pcg64_word increment, size_t draws) {
+  pcg64_word multiplier = pcg64_multiplier;
+  /* Square the affine transition and apply the powers selected by draws. */
+  for (; draws; draws >>= 1) {
+    if (draws & 1) state = pcg64_add(pcg64_multiply(state, multiplier), increment);
+    increment = pcg64_multiply(increment, pcg64_add(multiplier, (pcg64_word){1, 0}));
+    multiplier = pcg64_multiply(multiplier, multiplier);
+  }
+  return state;
+}
+
+static void pcg64_fill(void *buffer, int width, size_t offset, size_t count, const uint64_t *initial) {
+  pcg64_word increment = {initial[2], initial[3]};
+  pcg64_word state = pcg64_advance((pcg64_word){initial[0], initial[1]}, increment,
+                                   width == 8 ? offset : offset / 2);
+  if (width == 8) {
+    double *values = buffer;
+    for (size_t i = 0; i < count; ++i) values[i] = (double)(pcg64_next(&state, increment) >> 11) * 0x1p-53;
+  } else {
+    float *values = buffer;
+    size_t i = 0;
+    /* An odd float32 offset starts with the high half of a 64-bit draw. */
+    if ((offset & 1) && count) values[i++] = (float)(pcg64_next(&state, increment) >> 40) * 0x1p-24f;
+    while (i < count) {
+      uint64_t bits = pcg64_next(&state, increment);
+      values[i++] = (float)((uint32_t)bits >> 8) * 0x1p-24f;
+      if (i < count) values[i++] = (float)(bits >> 40) * 0x1p-24f;
+    }
+  }
+}
+
+typedef struct {
+  const uint64_t *initial;
+  size_t valid;
+} pcg64_block_source;
+
+static int pcg64_prefilter(blosc2_prefilter_params *p) {
+  const pcg64_block_source *source = p->user_data;
+  int width = p->output_typesize;
+  size_t start = (size_t)p->output_offset / width;
+  size_t capacity = (size_t)p->output_size / width;
+  size_t count = start < source->valid ? source->valid - start : 0;
+  if (count > capacity) count = capacity;
+  if (count) pcg64_fill(p->output, width, start, count, source->initial);
+  if (count < capacity) memset(p->output + count * width, 0, (capacity - count) * width);
+  return 0;
+}
+
+static bool pcg64_prefilter_params(const b2nd_array_t *out, int64_t max_lanes, blosc2_cparams *cp) {
+  const blosc2_schunk *sc = out->sc;
+  const blosc2_frame_s *frame = (const blosc2_frame_s *)sc->frame;
+  /* shortcut: one logical run per block in 1-D, until multidimensional stream mapping is available. */
+  if (out->ndim != 1 || out->blockshape[0] <= 0 || max_lanes <= out->blockshape[0] ||
+      !sc->cctx || (frame && (frame->locking || frame->schunk != sc)) ||
+      blosc2_ctx_get_cparams(sc->cctx, cp) < 0 ||
+      cp->typesize != sc->typesize || cp->nthreads <= 1 || cp->prefilter || cp->use_dict || cp->compcode2 ||
+      cp->compcode > BLOSC_ZSTD || !cp->clevel || cp->tuner_id != BLOSC_STUNE || cp->instr_codec) {
+    return false;
+  }
+  for (size_t i = 0; i < BLOSC2_MAX_FILTERS; ++i) {
+    /* Filters such as delta can depend on the input of another block. */
+    if (cp->filters[i] > BLOSC_BITSHUFFLE) return false;
+  }
+  return true;
+}
+
+/* Return 1 to use the buffered writer when prefilter setup cannot be used. */
+static int pcg64_write_prefilter(b2nd_array_t *out, const uint64_t *states, size_t count,
+                               blosc2_cparams cp) {
+  pcg64_block_source source;
+  blosc2_prefilter_params pre = {.user_data = &source};
+  cp.prefilter = pcg64_prefilter;
+  cp.preparams = &pre;
+  cp.schunk = out->sc;
+  cp.blocksize = out->blockshape[0] * cp.typesize;
+  blosc2_context *compressor = blosc2_create_cctx(cp);
+  if (!compressor) return 1;
+  /* Context creation reads environment overrides again. */
+  if (compressor->typesize != cp.typesize || compressor->blocksize != cp.blocksize ||
+      compressor->compcode != cp.compcode || compressor->clevel != cp.clevel ||
+      compressor->nthreads <= 1 || compressor->tuner_id != cp.tuner_id ||
+      memcmp(compressor->filters, cp.filters, sizeof(cp.filters)) ||
+      blosc2_set_prefilter_full_write(compressor, true) < 0) {
+    blosc2_free_ctx(compressor);
+    return 1;
+  }
+
+  int32_t bytes = out->sc->chunksize;
+  uint8_t *dummy = calloc(1, (size_t)bytes);
+  uint8_t *chunk = malloc((size_t)bytes + BLOSC2_MAX_OVERHEAD);
+  int rc = dummy && chunk ? 0 : 1;
+  int64_t left = out->shape[0];
+  for (size_t i = 0; rc == 0 && i < count; ++i) {
+    source.initial = states + 4*i;
+    source.valid = (size_t)(left < out->chunkshape[0] ? left : out->chunkshape[0]);
+    left -= (int64_t)source.valid;
+    int32_t cbytes = blosc2_compress_ctx(compressor, dummy, bytes, chunk, bytes + BLOSC2_MAX_OVERHEAD);
+    if (cbytes <= 0) {
+      rc = cbytes < 0 ? cbytes : BLOSC2_ERROR_FAILURE;
+      break;
+    }
+    int64_t updated = blosc2_schunk_update_chunk(out->sc, (int64_t)i, chunk, true);
+    if (updated < 0) rc = (int)updated;
+  }
+  free(chunk);
+  free(dummy);
+  blosc2_free_ctx(compressor);
+  return rc;
 }
 
 int b2nd_random_pcg64(b2nd_array_t *out, const uint64_t *states, size_t count) {
@@ -520,7 +645,14 @@ int b2nd_random_pcg64(b2nd_array_t *out, const uint64_t *states, size_t count) {
         !blosc2_checked_mul_i64_nonneg(max_lanes, extent, &max_lanes) ||
         max_lanes > out->sc->chunksize / width) return BLOSC2_ERROR_INVALID_PARAM;
   }
-  if ((uint64_t)grid_count != count) return BLOSC2_ERROR_INVALID_PARAM;
+  if ((uint64_t)grid_count != count || out->sc->chunksize > BLOSC2_MAX_BUFFERSIZE) {
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  if (pcg64_prefilter_params(out, max_lanes, &cp)) {
+    int rc = pcg64_write_prefilter(out, states, count, cp);
+    if (rc <= 0) return rc;
+  }
   void *buffer = malloc((size_t)(max_lanes * width));
   if (!buffer) return BLOSC2_ERROR_MEMORY_ALLOC;
   int rc = 0;
@@ -535,20 +667,7 @@ int b2nd_random_pcg64(b2nd_array_t *out, const uint64_t *states, size_t count) {
       stop[d] = start[d] + shape[d];
       lanes *= shape[d];
     }
-    const uint64_t *initial = states + 4*chunk;
-    uint64_t state[] = {initial[0], initial[1]};
-    if (width == 8) {
-      double *values = buffer;
-      for (int64_t i = 0; i < lanes; ++i) values[i] = (double)(pcg64_next(state, initial + 2) >> 11) * 0x1p-53;
-    } else {
-      float *values = buffer;
-      uint64_t bits = 0;
-      for (int64_t i = 0; i < lanes; ++i) {
-        if (!(i & 1)) bits = pcg64_next(state, initial + 2);
-        values[i] = (float)((uint32_t)bits >> 8) * 0x1p-24f;
-        bits >>= 32;
-      }
-    }
+    pcg64_fill(buffer, width, 0, (size_t)lanes, states + 4*chunk);
     rc = b2nd_set_slice_cbuffer(buffer, shape, lanes * width, start, stop, out);
     if (rc < 0) break;
   }
