@@ -875,6 +875,7 @@ struct b2nd_field_reader_s {
   uint8_t *decoded, *cache;
   size_t nslots;
   int64_t *cached_chunks;
+  blosc2_context *decoder;
 };
 
 int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, size_t budget,
@@ -923,6 +924,15 @@ int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, siz
   r->decoded = r->cache;
   r->width = width;
   r->offset = offset;
+  blosc2_dparams dp;
+  if (bytes && bytes <= 1024*1024 && array->sc->dctx &&
+      blosc2_ctx_get_dparams(array->sc->dctx, &dp) == 0 && dp.nthreads > 1 && !dp.postfilter) {
+    /* Short bounded reads cost less than submitting a nested block job. */
+    dp.nthreads = 1;
+    dp.schunk = array->sc;
+    r->decoder = blosc2_create_dctx(dp);
+    if (!r->decoder) { b2nd_field_reader_free(r); return BLOSC2_ERROR_MEMORY_ALLOC; }
+  }
   *out = r;
   return BLOSC2_ERROR_SUCCESS;
 }
@@ -940,7 +950,7 @@ size_t b2nd_field_reader_metadata_bytes(const b2nd_field_reader_t *reader) {
 }
 
 void b2nd_field_reader_free(b2nd_field_reader_t *r) {
-  if (r) { free(r->cache); free(r->cached_chunks); }
+  if (r) { free(r->cache); free(r->cached_chunks); blosc2_free_ctx(r->decoder); }
   free(r);
 }
 
@@ -950,7 +960,14 @@ static int field_reader_chunk(b2nd_field_reader_t *r, int64_t chunk) {
   r->decoded = r->cache + slot * (size_t)a->sc->chunksize;
   if (r->cached_chunks[slot] != chunk) {
     r->cached_chunks[slot] = -1;
-    int rc = blosc2_schunk_decompress_chunk(a->sc, chunk, r->decoded, a->sc->chunksize);
+    int rc;
+    if (r->decoder) {
+      uint8_t *encoded = NULL;
+      bool needs_free = false;
+      rc = blosc2_schunk_get_chunk(a->sc, chunk, &encoded, &needs_free);
+      if (rc > 0) rc = blosc2_decompress_ctx(r->decoder, encoded, rc, r->decoded, a->sc->chunksize);
+      if (needs_free) free(encoded);
+    } else rc = blosc2_schunk_decompress_chunk(a->sc, chunk, r->decoded, a->sc->chunksize);
     if (rc != a->sc->chunksize) return rc < 0 ? rc : BLOSC2_ERROR_FAILURE;
     r->decodes++;
     r->cached_chunks[slot] = chunk;
