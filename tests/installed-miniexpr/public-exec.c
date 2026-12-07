@@ -1604,8 +1604,91 @@ static void check_multidimensional_random_samples(void) {
   }
 }
 
+static void check_pcg64_nd_padding(void) {
+  const int ndims[] = {2, 3, 4, B2ND_MAX_DIM, 2};
+  const int64_t shapes[][4] = {{7, 11}, {5, 7, 9}, {3, 5, 7, 9}, {0}, {1, 1}};
+  const int32_t chunks[][4] = {{4, 7}, {3, 4, 5}, {2, 3, 4, 5}, {0}, {5, 7}};
+  const int32_t blocks[][4] = {{3, 5}, {2, 3, 3}, {2, 2, 3, 3}, {0}, {3, 4}};
+  for (size_t layout = 0; layout < 5; ++layout) for (int width = 4; width <= 8; width += 4)
+    for (int workers = 1; workers <= 4; workers += 3) for (int level = 0; level <= 5; level += 5) {
+      int ndim = ndims[layout];
+      int64_t shape[B2ND_MAX_DIM];
+      int32_t chunkshape[B2ND_MAX_DIM], blockshape[B2ND_MAX_DIM];
+      size_t count = 1;
+      for (int d = 0; d < ndim; ++d) {
+        shape[d] = layout == 3 ? 1 : shapes[layout][d];
+        chunkshape[d] = layout == 3 ? 1 : chunks[layout][d];
+        blockshape[d] = layout == 3 ? 1 : blocks[layout][d];
+        if (layout == 3 && (d == 0 || d == ndim - 1)) {
+          shape[d] = d ? 7 : 3; chunkshape[d] = d ? 5 : 2; blockshape[d] = d ? 3 : 1;
+        }
+        count *= 1 + (size_t)(shape[d] - 1) / chunkshape[d];
+      }
+      uint64_t *states = malloc(4*count*sizeof(*states));
+      assert(states);
+      for (size_t i = 0; i < count; ++i) {
+        states[4*i] = UINT64_C(0x0123456789abcdef) + i;
+        states[4*i+1] = UINT64_C(0x0123456789abcdef);
+        states[4*i+2] = UINT64_C(0xfedcba9876543211);
+        states[4*i+3] = UINT64_C(0xfedcba9876543210);
+      }
+      blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+      cp.typesize = width; cp.nthreads = workers; cp.clevel = level; cp.compcode = BLOSC_ZSTD;
+      blosc2_storage storage = {.cparams = &cp};
+      const char *dtype = width == 4 ? "=f4" : "=f8";
+      b2nd_context_t *ctx = b2nd_create_ctx(&storage, ndim, shape, chunkshape, blockshape, dtype, 0, NULL, 0);
+      b2nd_array_t *array = NULL;
+      assert(ctx && b2nd_empty(ctx, &array) == 0);
+      b2nd_free_ctx(ctx);
+      array->extchunkshape[0]++;
+      assert(b2nd_random_pcg64(array, states, count) < 0);
+      array->extchunkshape[0]--;
+      assert(b2nd_random_pcg64(array, states, count) == 0);
+      uint8_t *raw = malloc((size_t)array->sc->chunksize);
+      assert(raw);
+      for (size_t chunk = 0; chunk < count; ++chunk) {
+        size_t index = chunk;
+        int64_t start[B2ND_MAX_DIM], stop[B2ND_MAX_DIM], extent[B2ND_MAX_DIM], lanes = 1;
+        for (int d = ndim - 1; d >= 0; --d) {
+          size_t grid = 1 + (size_t)(shape[d] - 1) / chunkshape[d];
+          start[d] = (int64_t)(index % grid) * chunkshape[d]; index /= grid;
+          extent[d] = shape[d] - start[d];
+          if (extent[d] > chunkshape[d]) extent[d] = chunkshape[d];
+          stop[d] = start[d] + extent[d]; lanes *= extent[d];
+        }
+        int32_t flat_chunk = (int32_t)lanes;
+        ctx = b2nd_create_ctx(&storage, 1, &lanes, &flat_chunk, &flat_chunk, dtype, 0, NULL, 0);
+        b2nd_array_t *flat = NULL;
+        assert(ctx && b2nd_empty(ctx, &flat) == 0);
+        assert(b2nd_random_pcg64(flat, states+4*chunk, 1) == 0);
+        uint8_t *expected = malloc((size_t)lanes*width), *actual = malloc((size_t)lanes*width);
+        assert(expected && actual);
+        assert(b2nd_to_cbuffer(flat, expected, lanes*width) == 0);
+        assert(b2nd_get_slice_cbuffer(array, start, stop, actual, extent, lanes*width) == 0);
+        assert(memcmp(expected, actual, (size_t)lanes*width) == 0);
+        free(expected); free(actual); b2nd_free(flat); b2nd_free_ctx(ctx);
+        assert(blosc2_schunk_decompress_chunk(array->sc, (int64_t)chunk, raw, array->sc->chunksize) > 0);
+        for (int64_t b = 0; b < array->extchunknitems / array->blocknitems; ++b)
+          for (int64_t lane = 0; lane < array->blocknitems; ++lane) {
+            int64_t block = b, item = lane;
+            bool padding = false;
+            for (int d = ndim - 1; d >= 0; --d) {
+              int64_t grid = array->extchunkshape[d] / blockshape[d];
+              int64_t pos = block % grid * blockshape[d] + item % blockshape[d];
+              block /= grid; item /= blockshape[d];
+              padding |= pos >= extent[d];
+            }
+            if (padding) for (int byte = 0; byte < width; ++byte)
+              assert(raw[(b*array->blocknitems+lane)*width+byte] == 0);
+          }
+      }
+      free(raw); free(states); b2nd_free(array);
+    }
+}
+
 int main(void) {
   blosc2_init();
+  check_pcg64_nd_padding();
   check_reader_stripe();
   check_random_sample();
   check_multidimensional_random_samples();

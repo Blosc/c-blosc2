@@ -548,6 +548,8 @@ static void pcg64_fill(void *buffer, int width, size_t offset, size_t count, con
 typedef struct {
   const uint64_t *initial;
   size_t valid;
+  const b2nd_array_t *array;
+  size_t extent[B2ND_MAX_DIM], strides[B2ND_MAX_DIM];
 } pcg64_block_source;
 
 static int pcg64_prefilter(blosc2_prefilter_params *p) {
@@ -555,6 +557,40 @@ static int pcg64_prefilter(blosc2_prefilter_params *p) {
   int width = p->output_typesize;
   size_t start = (size_t)p->output_offset / width;
   size_t capacity = (size_t)p->output_size / width;
+  const b2nd_array_t *a = source->array;
+  if (a->ndim > 1) {
+    if (capacity != (size_t)a->blocknitems || start % capacity) return BLOSC2_ERROR_INVALID_PARAM;
+    size_t block = start / capacity, base[B2ND_MAX_DIM], valid[B2ND_MAX_DIM], rows = 1;
+    int last = a->ndim - 1;
+    bool padded = false;
+    for (int d = last; d >= 0; --d) {
+      size_t grid = a->extchunkshape[d] / a->blockshape[d];
+      base[d] = block % grid * a->blockshape[d];
+      block /= grid;
+      if (base[d] >= source->extent[d]) {
+        memset(p->output, 0, (size_t)p->output_size);
+        return 0;
+      }
+      size_t left = source->extent[d] - base[d];
+      valid[d] = left < (size_t)a->blockshape[d] ? left : (size_t)a->blockshape[d];
+      padded |= valid[d] != (size_t)a->blockshape[d];
+      if (d < last) rows *= a->blockshape[d];
+    }
+    if (padded) memset(p->output, 0, (size_t)p->output_size);
+    for (size_t row = 0; row < rows; ++row) {
+      size_t index = row, offset = base[last];
+      bool live = true;
+      for (int d = last - 1; d >= 0; --d) {
+        size_t pos = index % a->blockshape[d];
+        index /= a->blockshape[d];
+        if (pos >= valid[d]) { live = false; break; }
+        offset += (base[d] + pos) * source->strides[d];
+      }
+      if (live) pcg64_fill(p->output + row*a->blockshape[last]*width, width, offset,
+                            valid[last], source->initial);
+    }
+    return 0;
+  }
   size_t count = start < source->valid ? source->valid - start : 0;
   if (count > capacity) count = capacity;
   if (count) pcg64_fill(p->output, width, start, count, source->initial);
@@ -565,8 +601,8 @@ static int pcg64_prefilter(blosc2_prefilter_params *p) {
 static bool pcg64_prefilter_params(const b2nd_array_t *out, int64_t max_lanes, blosc2_cparams *cp) {
   const blosc2_schunk *sc = out->sc;
   const blosc2_frame_s *frame = (const blosc2_frame_s *)sc->frame;
-  /* shortcut: one logical run per block in 1-D, until multidimensional stream mapping is available. */
-  if (out->ndim != 1 || out->blockshape[0] <= 0 || max_lanes <= out->blockshape[0] ||
+  if (max_lanes <= out->blocknitems ||
+      (out->ndim > 1 && 2*(size_t)sc->chunksize + BLOSC2_MAX_OVERHEAD > 64*1024*1024) ||
       !sc->cctx || (frame && (frame->locking || frame->schunk != sc)) ||
       blosc2_ctx_get_cparams(sc->cctx, cp) < 0 ||
       cp->typesize != sc->typesize || cp->nthreads <= 1 || cp->prefilter || cp->use_dict || cp->compcode2 ||
@@ -583,12 +619,12 @@ static bool pcg64_prefilter_params(const b2nd_array_t *out, int64_t max_lanes, b
 /* Return 1 to use the buffered writer when prefilter setup cannot be used. */
 static int pcg64_write_prefilter(b2nd_array_t *out, const uint64_t *states, size_t count,
                                blosc2_cparams cp) {
-  pcg64_block_source source;
+  pcg64_block_source source = {.array = out};
   blosc2_prefilter_params pre = {.user_data = &source};
   cp.prefilter = pcg64_prefilter;
   cp.preparams = &pre;
   cp.schunk = out->sc;
-  cp.blocksize = out->blockshape[0] * cp.typesize;
+  cp.blocksize = (int32_t)(out->blocknitems * cp.typesize);
   blosc2_context *compressor = blosc2_create_cctx(cp);
   if (!compressor) return 1;
   /* Context creation reads environment overrides again. */
@@ -605,11 +641,19 @@ static int pcg64_write_prefilter(b2nd_array_t *out, const uint64_t *states, size
   uint8_t *dummy = calloc(1, (size_t)bytes);
   uint8_t *chunk = malloc((size_t)bytes + BLOSC2_MAX_OVERHEAD);
   int rc = dummy && chunk ? 0 : 1;
-  int64_t left = out->shape[0];
   for (size_t i = 0; rc == 0 && i < count; ++i) {
     source.initial = states + 4*i;
-    source.valid = (size_t)(left < out->chunkshape[0] ? left : out->chunkshape[0]);
-    left -= (int64_t)source.valid;
+    size_t index = i, stride = 1;
+    for (int d = out->ndim - 1; d >= 0; --d) {
+      size_t grid = 1 + (out->shape[d] - 1) / out->chunkshape[d];
+      int64_t start = (int64_t)(index % grid) * out->chunkshape[d];
+      index /= grid;
+      int64_t left = out->shape[d] - start;
+      source.extent[d] = (size_t)(left < out->chunkshape[d] ? left : out->chunkshape[d]);
+      source.strides[d] = stride;
+      stride *= source.extent[d];
+    }
+    source.valid = stride;
     int32_t cbytes = blosc2_compress_ctx(compressor, dummy, bytes, chunk, bytes + BLOSC2_MAX_OVERHEAD);
     if (cbytes <= 0) {
       rc = cbytes < 0 ? cbytes : BLOSC2_ERROR_FAILURE;
@@ -641,19 +685,33 @@ int b2nd_random_pcg64(b2nd_array_t *out, const uint64_t *states, size_t count) {
     if (!(states[4*chunk + 2] & 1)) return BLOSC2_ERROR_INVALID_PARAM;
   }
   int64_t grid[B2ND_MAX_DIM], start[B2ND_MAX_DIM], stop[B2ND_MAX_DIM], shape[B2ND_MAX_DIM];
-  int64_t grid_count = 1, max_lanes = 1;
+  int64_t grid_count = 1, max_lanes = 1, block_items = 1, physical = 1, logical = 1;
   for (int d = 0; d < out->ndim; ++d) {
-    if (out->chunkshape[d] <= 0 || out->shape[d] <= 0) return BLOSC2_ERROR_INVALID_PARAM;
+    if (out->chunkshape[d] <= 0 || out->shape[d] <= 0 || out->blockshape[d] <= 0)
+      return BLOSC2_ERROR_INVALID_PARAM;
     grid[d] = 1 + (out->shape[d] - 1) / out->chunkshape[d];
     int64_t extent = out->shape[d] < out->chunkshape[d] ? out->shape[d] : out->chunkshape[d];
+    int64_t blocks = 1 + ((int64_t)out->chunkshape[d] - 1) / out->blockshape[d], padded;
     if (!blosc2_checked_mul_i64_nonneg(grid_count, grid[d], &grid_count) ||
         !blosc2_checked_mul_i64_nonneg(max_lanes, extent, &max_lanes) ||
+        !blosc2_checked_mul_i64_nonneg(blocks, out->blockshape[d], &padded) ||
+        out->extchunkshape[d] != padded ||
+        !blosc2_checked_mul_i64_nonneg(block_items, out->blockshape[d], &block_items) ||
+        !blosc2_checked_mul_i64_nonneg(physical, padded, &physical) ||
+        !blosc2_checked_mul_i64_nonneg(logical, out->shape[d], &logical) ||
         max_lanes > out->sc->chunksize / width) return BLOSC2_ERROR_INVALID_PARAM;
   }
-  if ((uint64_t)grid_count != count || out->sc->chunksize > BLOSC2_MAX_BUFFERSIZE) {
+  if ((uint64_t)grid_count != count || out->sc->chunksize > BLOSC2_MAX_BUFFERSIZE ||
+      block_items != out->blocknitems || logical != out->nitems || physical != out->extchunknitems ||
+      physical > BLOSC2_MAX_BUFFERSIZE / width || physical * width != out->sc->chunksize) {
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   if (out->ndim > 1) {
+    blosc2_cparams prefilter = BLOSC2_CPARAMS_DEFAULTS;
+    if (pcg64_prefilter_params(out, max_lanes, &prefilter)) {
+      int rc = pcg64_write_prefilter(out, states, count, prefilter);
+      if (rc <= 0) return rc;
+    }
     b2nd_random_options options = {sizeof(options), B2ND_RANDOM_UNIT_UNIFORM, 0, 1, 0, 0, false};
     int status = b2nd_random_sample(out, states, count, &options);
     if (status != 1) return status;
