@@ -15,7 +15,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE 1
 #endif
-#include <stdatomic.h>
+#include "threading.h"
 #if defined(__APPLE__) && defined(__clang__)
 /* Keep the LP64 BLAS ABI available on older deployment targets. */
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -199,10 +199,19 @@ static int init_cblas(void) {
 }
 
 int b2nd_init_cblas(void) {
-    static atomic_flag lock = ATOMIC_FLAG_INIT;
-    while (atomic_flag_test_and_set_explicit(&lock, memory_order_acquire)) {}
+#if defined(_WIN32)
+    static SRWLOCK lock = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&lock);
+#else
+    static blosc2_pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    blosc2_pthread_mutex_lock(&lock);
+#endif
     int available = init_cblas();
-    atomic_flag_clear_explicit(&lock, memory_order_release);
+#if defined(_WIN32)
+    ReleaseSRWLockExclusive(&lock);
+#else
+    blosc2_pthread_mutex_unlock(&lock);
+#endif
     return available;
 }
 
