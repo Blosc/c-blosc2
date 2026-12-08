@@ -1,5 +1,8 @@
 name: CI CMake
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
 jobs:
   ci-cmake:
     name: ${{ matrix.name }}
@@ -160,6 +163,8 @@ jobs:
 
   ci-cygwin:
     name: Cygwin GCC
+    # Keep PR feedback fast; check Cygwin after integration or on demand.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: windows-latest
     env:
       # Keep the checkout as the working directory and exclude native Windows tools.
