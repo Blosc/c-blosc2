@@ -48,7 +48,14 @@ version::
   $ export LD_LIBRARY_PATH=../build/blosc      # Linux
   $ export DYLD_LIBRARY_PATH=../build/blosc    # macOS
   $ gcc -o filegen filegen.c -L../build/blosc -lblosc2 -I../include
-  $ ./filegen compress lz4 blosc-lz4-1.y.z.cdata
+  $ BLOSC_BLOSC1_COMPAT=1 BLOSC_SPLITMODE=ALWAYS ./filegen compress lz4 blosc-lz4-X.Y.Z.cdata
+
+The environment settings above generate the legacy Blosc1 chunk format
+with split blocks, as required by the oldest C-Blosc readers.  Without
+``BLOSC_BLOSC1_COMPAT``, current releases generate Blosc2 chunks that
+C-Blosc 1.x cannot read.  Also generate fixtures without these settings
+when checking the current chunk format against older C-Blosc2 releases
+that support it.
 
 In order to make sure that we are not breaking forward compatibility,
 link and run the `compat/filegen` utility against different versions of
@@ -65,7 +72,8 @@ Then, test the file created with the new version with::
   $ ./filegen decompress blosc-lz4-1.y.z.cdata
 
 Repeat this for every codec shipped with Blosc (blosclz, lz4, lz4hc, zlib and
-zstd).
+zstd), skipping codecs not supported by the target release (for example,
+Zstd in C-Blosc 1.3.0 and 1.7.0).
 
 For shuffle-only fixtures, use the matching inverse operation instead of
 ``decompress``::
