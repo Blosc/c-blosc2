@@ -263,3 +263,47 @@ for a float, with the low half consumed first.
 order. It can count all live rows or count rows with a non-NaN float value.
 An optional Boolean array supplies row validity. The arrays can have
 different chunk grids.
+
+
+Floating matrix products
+------------------------
+
+Include ``b2nd_matmul.h`` for ``B2ND_MATMUL_FLOAT_API`` revision 1.
+``b2nd_matmul_float`` owns float32/64 matrix multiplication, from bounded
+resident/compressed reads through packing, accumulation and complete output
+chunk writes. A source descriptor either borrows a ``b2nd_array_t`` or describes
+a contiguous native-endian resident buffer with its shape and byte capacity.
+Both operands and the preallocated two-dimensional output have the same dtype.
+Input and output chunk/block grids may differ. Promote vectors to ``(1, K)``
+or ``(K, 1)``; singleton output axes select dedicated GEMV kernels. An empty
+inner dimension writes zeros. Batched, mixed-dtype and strided resident inputs
+remain outside this API revision.
+
+Zero-initialized options select the output compression worker allowance and a
+64 MiB combined budget for panels, decoded caches, reader metadata and output
+buffers. Codec internals are additional. Each task completes an output chunk
+before publishing it; a late failure can leave completed chunks in place.
+Return value 1 declines an unsupported storage/resource contract before any
+write. Negative statuses are execution/validation errors and must propagate
+without replay. Registered user callbacks retain their separate contracts.
+
+The existing backend controls now live in C-Blosc2. Auto selection uses
+Accelerate, an available LP64 CBLAS provider, or portable C. Standalone CBLAS
+initialization probes platform library names; clients can register explicit
+library paths before initializing. Python retains its existing discovery and
+backend controls. Backend configuration must stay fixed during execution.
+Accelerate and MKL use a per-thread single-thread policy, restored on return,
+while C schedules output chunks. OpenBLAS without a local thread limiter runs
+one outer job when its configured thread count fits the requested allowance.
+Unknown or oversized BLAS thread pools use the portable kernel. The execution
+report records the effective backend, workers, kernel calls, decode/gather
+volume and accounted scratch.
+
+Accumulation stays in the input precision. BLAS implementations and changed
+panel boundaries can change low-order bits; neither bitwise NumPy agreement
+nor NumPy-specific floating exception diagnostics are part of this contract.
+Native tests compare against a long-double reference with an absolute error
+bound scaled by input precision, contraction length and summed product
+magnitudes. The standalone client covers both precisions, both GEMV directions,
+resident/compressed combinations, independent padded grids, limited cache
+budgets, worker limits, frame storage and empty dimensions.

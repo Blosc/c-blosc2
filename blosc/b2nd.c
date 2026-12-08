@@ -911,6 +911,8 @@ int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, siz
   }
   /* A logical row revisits the same inner chunk stripe on subsequent rows. */
   size_t stripe = array->ndim ? (size_t)r->chunk_strides[0] : 1;
+  /* A promoted column vector is reused across matrix row tiles. */
+  if (array->ndim == 2 && array->shape[1] == 1) stripe = (size_t)array->sc->nchunks;
   r->nslots = bytes ? budget / bytes : 1;
   if (r->nslots > stripe) r->nslots = stripe;
   if (r->nslots > SIZE_MAX / sizeof(*r->cached_chunks)) r->nslots = SIZE_MAX / sizeof(*r->cached_chunks);
@@ -936,6 +938,18 @@ int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, siz
   }
   *out = r;
   return BLOSC2_ERROR_SUCCESS;
+}
+
+int b2nd_field_reader_private_decoder(b2nd_field_reader_t *r) {
+  if (!r) return BLOSC2_ERROR_INVALID_PARAM;
+  if (r->decoder) return 0;
+  blosc2_dparams dp;
+  if (blosc2_ctx_get_dparams(r->array->sc->dctx, &dp) < 0 || dp.postfilter)
+    return BLOSC2_ERROR_INVALID_PARAM;
+  dp.nthreads = 1;
+  dp.schunk = r->array->sc;
+  r->decoder = blosc2_create_dctx(dp);
+  return r->decoder ? 0 : BLOSC2_ERROR_MEMORY_ALLOC;
 }
 
 size_t b2nd_field_reader_decodes(const b2nd_field_reader_t *reader) {
@@ -989,7 +1003,9 @@ static int field_reader_chunk(b2nd_field_reader_t *r, int64_t chunk) {
 /* Rank-one physical blocks retain logical C order within every chunk. */
 int b2nd_field_reader_read_contiguous(b2nd_field_reader_t *r, size_t start, size_t count,
                                       void *dst, size_t capacity) {
-  if (!r || r->selected || r->array->ndim != 1 || (count && !dst) ||
+  if (!r || r->selected || (r->array->ndim != 1 &&
+      !(r->array->ndim == 2 && r->array->shape[1] == 1 &&
+        r->array->chunkshape[1] == 1 && r->array->blockshape[1] == 1)) || (count && !dst) ||
       count > SIZE_MAX - start || start > (uint64_t)r->array->nitems || count > (uint64_t)r->array->nitems - start ||
       count > capacity / r->width) return BLOSC2_ERROR_INVALID_PARAM;
   const b2nd_array_t *a = r->array;
@@ -1014,16 +1030,31 @@ int b2nd_field_reader_read_contiguous(b2nd_field_reader_t *r, size_t start, size
 }
 
 static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t count,
-                           void *dst, size_t capacity) {
-  if (!r || (count && (!indices || !dst)) || count > capacity / r->width) {
+                           void *dst, size_t capacity, size_t start) {
+  if (!r || (count && !dst) || count > capacity / r->width) {
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   const b2nd_array_t *a = r->array;
+  if (!indices && (start > (uint64_t)a->nitems || count > (uint64_t)a->nitems-start))
+    return BLOSC2_ERROR_INVALID_INDEX;
   const size_t stride = (size_t)a->sc->typesize;
+  if (!indices && (a->ndim == 1 || (a->ndim == 2 && a->shape[1] == 1 &&
+      a->chunkshape[1] == 1 && a->blockshape[1] == 1)))
+    return b2nd_field_reader_read_contiguous(r, start, count, dst, capacity);
   if (count && r->linear) {
     if (a->nitems > a->extchunknitems) return BLOSC2_ERROR_INVALID_PARAM;
+    if (!indices) {
+      int rc = field_reader_chunk(r, 0);
+      if (rc < 0) return rc;
+      if (r->width == stride) { memcpy(dst, r->decoded+start*stride, count*stride); return 0; }
+    }
     int rc = field_reader_chunk(r, 0);
     if (rc < 0) return rc;
+    if (!indices) {
+      for (size_t i = 0; i < count; ++i)
+        memcpy((uint8_t *)dst+i*r->width, r->decoded+(start+i)*stride+r->offset, r->width);
+      return 0;
+    }
     if (r->width == stride && indices[0] < (uint64_t)a->nitems &&
         count <= (uint64_t)a->nitems - indices[0]) {
       size_t run = 1;
@@ -1040,7 +1071,7 @@ static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t
     return BLOSC2_ERROR_SUCCESS;
   }
   for (size_t i = 0; i < count;) {
-    uint64_t flat = indices[i];
+    uint64_t flat = indices ? indices[i] : start+i;
     if (flat >= (uint64_t)a->nitems) return BLOSC2_ERROR_INVALID_INDEX;
     int64_t chunk = 0, block = 0, item = 0;
     size_t run = 1;
@@ -1057,7 +1088,8 @@ static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t
         if (limit > (size_t)(a->chunkshape[d] - local)) limit = (size_t)(a->chunkshape[d] - local);
         if (limit > (size_t)(a->blockshape[d] - within)) limit = (size_t)(a->blockshape[d] - within);
         if (limit > count - i) limit = count - i;
-        while (run < limit && indices[i + run] == indices[i] + run) run++;
+        if (!indices) run = limit;
+        else while (run < limit && indices[i + run] == indices[i] + run) run++;
       }
     }
     int rc = field_reader_chunk(r, chunk);
@@ -1075,6 +1107,12 @@ static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t
     i += run;
   }
   return BLOSC2_ERROR_SUCCESS;
+}
+
+int b2nd_field_reader_read_range(b2nd_field_reader_t *r, size_t start, size_t count,
+                                 void *dst, size_t capacity) {
+  if (!r || r->selected) return BLOSC2_ERROR_INVALID_PARAM;
+  return field_read_flat(r, NULL, count, dst, capacity, start);
 }
 
 int b2nd_field_reader_select(b2nd_field_reader_t *r, const int64_t *start,
@@ -1104,7 +1142,7 @@ int b2nd_field_reader_read(b2nd_field_reader_t *r, const size_t *indices, size_t
                            void *dst, size_t capacity) {
   if (!r || (count && (!indices || !dst)) || count > capacity / r->width)
     return BLOSC2_ERROR_INVALID_PARAM;
-  if (!r->selected) return field_read_flat(r, indices, count, dst, capacity);
+  if (!r->selected) return field_read_flat(r, indices, count, dst, capacity, 0);
   for (size_t offset = 0; offset < count;) {
     size_t mapped[256], lanes = count - offset;
     if (lanes > 256) lanes = 256;
@@ -1122,7 +1160,7 @@ int b2nd_field_reader_read(b2nd_field_reader_t *r, const size_t *indices, size_t
       if (flat > SIZE_MAX) return BLOSC2_ERROR_INVALID_INDEX;
       mapped[i] = (size_t)flat;
     }
-    int rc = field_read_flat(r, mapped, lanes, (uint8_t *)dst + offset * r->width, lanes * r->width);
+    int rc = field_read_flat(r, mapped, lanes, (uint8_t *)dst + offset * r->width, lanes * r->width, 0);
     if (rc < 0) return rc;
     offset += lanes;
   }

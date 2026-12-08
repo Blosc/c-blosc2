@@ -18,6 +18,10 @@
 #include <stdlib.h>
 #include <stdint.h>
 
+int b2nd_field_reader_read_range(b2nd_field_reader_t *reader, size_t start, size_t count,
+                                  void *dst, size_t capacity);
+int b2nd_field_reader_private_decoder(b2nd_field_reader_t *reader);
+
 /* Borrow a caller-owned mutex while fetching encoded chunks in parallel readers. */
 void b2nd_field_reader_set_fetch_lock(b2nd_field_reader_t *reader, void *lock);
 

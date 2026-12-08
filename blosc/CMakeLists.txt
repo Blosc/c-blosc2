@@ -206,6 +206,8 @@ list(APPEND SOURCES
     blosc/b2nd.c
     blosc/b2nd-constructors.c
     blosc/b2nd-matmul.c
+    blosc/b2nd-matmul-float.c
+    blosc/b2nd-blas.c
     blosc/b2nd-group.c
     blosc/b2nd_utils.c
     blosc/b2nd-exec-api.c
@@ -481,6 +483,10 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     set_property(SOURCE b2nd-constructors.c APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
 elseif(MSVC)
     set_property(SOURCE b2nd-constructors.c APPEND PROPERTY COMPILE_OPTIONS "/fp:precise")
+endif()
+
+if(APPLE)
+    list(APPEND LIBS "-framework Accelerate")
 endif()
 
 if(BUILD_SHARED)

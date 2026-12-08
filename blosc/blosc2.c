@@ -2320,7 +2320,8 @@ static int32_t set_values(int32_t typesize, const uint8_t* src, uint8_t* dest, i
 
   switch (typesize) {
     case 8: {
-      int64_t val8 = ((int64_t*)(src + BLOSC_EXTENDED_HEADER_LENGTH))[0];
+      int64_t val8;
+      memcpy(&val8, src + BLOSC_EXTENDED_HEADER_LENGTH, sizeof(val8));
       int64_t* dest8 = (int64_t*)dest;
       for (int i = 0; i < nitems; i++) {
         dest8[i] = val8;
@@ -2328,7 +2329,8 @@ static int32_t set_values(int32_t typesize, const uint8_t* src, uint8_t* dest, i
       break;
     }
     case 4: {
-      int32_t val4 = ((int32_t*)(src + BLOSC_EXTENDED_HEADER_LENGTH))[0];
+      int32_t val4;
+      memcpy(&val4, src + BLOSC_EXTENDED_HEADER_LENGTH, sizeof(val4));
       int32_t* dest4 = (int32_t*)dest;
       for (int i = 0; i < nitems; i++) {
         dest4[i] = val4;
@@ -2336,7 +2338,8 @@ static int32_t set_values(int32_t typesize, const uint8_t* src, uint8_t* dest, i
       break;
     }
     case 2: {
-      int16_t val2 = ((int16_t*)(src + BLOSC_EXTENDED_HEADER_LENGTH))[0];
+      int16_t val2;
+      memcpy(&val2, src + BLOSC_EXTENDED_HEADER_LENGTH, sizeof(val2));
       int16_t* dest2 = (int16_t*)dest;
       for (int i = 0; i < nitems; i++) {
         dest2[i] = val2;

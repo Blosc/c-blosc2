@@ -1,0 +1,90 @@
+/*
+ * Copyright (c) 2019-present, Blosc Development Team <blosc@blosc.org>
+ * All rights reserved.
+ *
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Standalone float32/64 matrix products and their optional BLAS backends.
+ */
+
+#ifndef B2ND_MATMUL_H
+#define B2ND_MATMUL_H
+
+#include "b2nd.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum b2nd_matmul_backend {
+    B2_MATMUL_BACKEND_AUTO = 0,
+    B2_MATMUL_BACKEND_NAIVE = 1,
+    B2_MATMUL_BACKEND_ACCELERATE = 2,
+    B2_MATMUL_BACKEND_CBLAS = 3,
+} b2nd_matmul_backend;
+
+BLOSC_EXPORT int b2nd_has_accelerate(void);
+BLOSC_EXPORT int b2nd_has_cblas(void);
+BLOSC_EXPORT void b2nd_clear_cblas_candidates(void);
+BLOSC_EXPORT int b2nd_add_cblas_candidate(const char *path);
+BLOSC_EXPORT int b2nd_init_cblas(void);
+BLOSC_EXPORT void b2nd_set_matmul_backend(int backend);
+BLOSC_EXPORT int b2nd_get_matmul_backend(void);
+BLOSC_EXPORT int b2nd_get_selected_matmul_backend(void);
+BLOSC_EXPORT const char *b2nd_get_matmul_backend_name(void);
+BLOSC_EXPORT const char *b2nd_get_selected_matmul_backend_name(void);
+BLOSC_EXPORT const char *b2nd_get_loaded_cblas_path(void);
+
+BLOSC_EXPORT int b2nd_gemm_accelerate_f32(const float *A, const float *B, float *C, int M, int K, int N);
+BLOSC_EXPORT int b2nd_gemm_accelerate_f64(const double *A, const double *B, double *C, int M, int K, int N);
+BLOSC_EXPORT int b2nd_gemm_cblas_f32(const float *A, const float *B, float *C, int M, int K, int N);
+BLOSC_EXPORT int b2nd_gemm_cblas_f64(const double *A, const double *B, double *C, int M, int K, int N);
+
+
+/** API revision for C-owned float32/64 GEMM and GEMV execution. */
+#define B2ND_MATMUL_FLOAT_API 1
+
+/** A two-dimensional source: set array for compressed storage, otherwise data,
+ * nbytes, shape and typesize describe a contiguous native-endian resident view.
+ * Promote vectors to (K, 1) or (1, K); singleton output axes select GEMV. */
+typedef struct {
+  b2nd_array_t *array;
+  const void *data;
+  size_t nbytes;
+  int64_t shape[2];
+  int32_t typesize;
+} b2nd_matmul_source;
+
+typedef struct {
+  size_t max_scratch_bytes; /**< Zero selects 64 MiB, excluding codec internals. */
+  int16_t nthreads; /**< Zero selects the output compression worker allowance. */
+} b2nd_matmul_options;
+
+typedef struct {
+  size_t tasks, workers, kernel_calls, decodes, decoded_bytes;
+  size_t scratch_bytes, cache_bytes, gathered_bytes;
+  int backend; /**< Effective backend, including thread-budget admission. */
+  bool gemv;
+} b2nd_matmul_report;
+
+/** Compute left @ right into a distinct, preallocated 2-D float32/64 array.
+ * Inputs and output have the same native-endian dtype. Grids may differ.
+ * C owns bounded packing, scheduling, accumulation and complete chunk writes.
+ * K=0 writes zeros; empty outputs need no work. Accumulation stays in the input
+ * precision; tiling/BLAS may change low bits. No NumPy-specific FP warning or
+ * bitwise parity is promised. A failure after a write leaves partial output:
+ * callers must propagate it, never replay a compatibility implementation.
+ * Registered numerical/storage callbacks are outside this API's native scope.
+ * Keep arrays, source buffers and backend configuration stable during execution.
+ * Returns zero on success, one for an unsupported storage/resource contract
+ * before any write, or a negative BLOSC2_ERROR code. All admission and
+ * scratch allocation occur before the first output write. */
+BLOSC_EXPORT int b2nd_matmul_float(const b2nd_matmul_source *left,
+    const b2nd_matmul_source *right, b2nd_array_t *out,
+    const b2nd_matmul_options *options, b2nd_matmul_report *report);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

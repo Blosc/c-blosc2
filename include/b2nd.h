@@ -495,6 +495,7 @@ BLOSC_EXPORT int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size
 BLOSC_EXPORT int b2nd_field_reader_read(b2nd_field_reader_t *reader, const size_t *indices,
                                         size_t count, void *dst, size_t capacity);
 /** Read a contiguous rank-one range without constructing an index vector.
+ * Also accepts promoted column vectors whose second shape/chunk/block axis is one.
  * The reader must have no basic-slice selection installed. */
 BLOSC_EXPORT int b2nd_field_reader_read_contiguous(b2nd_field_reader_t *reader,
                                                   size_t start, size_t count, void *dst, size_t capacity);

@@ -1,0 +1,10 @@
+#ifndef B2ND_BLAS_PRIVATE_H
+#define B2ND_BLAS_PRIVATE_H
+#include "b2nd_matmul.h"
+
+int b2nd_blas_admit(int backend, int allowance, size_t *workers);
+int b2nd_blas_thread_enter(int backend);
+void b2nd_blas_thread_leave(int backend, int previous);
+void b2nd_blas_multiply(int backend, int width, int m, int k, int n,
+                        const void *a, const void *b, void *c);
+#endif
