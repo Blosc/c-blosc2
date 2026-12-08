@@ -148,6 +148,11 @@ static int resident_dot(int width) {
   CHECK((width == 4 ? got.f : got.d) == expected);
   CHECK(report.execution.gathered_bytes == 0 && report.execution.kernel_calls == 1);
   CHECK(report.execution.scratch_bytes < 1024);
+  for (int repeat = 0; repeat < 3; ++repeat) {
+    CHECK(b2nd_matmul_float_views(&x,&y,&z,NULL,&report) == 0);
+    memcpy(&got,bytes+1,(size_t)width);
+    CHECK((width == 4 ? got.f : got.d) == expected);
+  }
   free(a); return 0;
 }
 

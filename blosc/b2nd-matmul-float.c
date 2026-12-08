@@ -412,7 +412,7 @@ int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view
       src[0].strides[src[0].ndim-1] == width && src[1].strides[src[1].ndim-2] == width &&
       ((uintptr_t)src[0].data+src[0].offset)%width == 0 &&
       ((uintptr_t)src[1].data+src[1].offset)%width == 0) {
-    union { float f; double d; } sum = {0};
+    union { float f; double d; } sum = {.d = 0.0};
     int previous = b2nd_blas_thread_enter(result.execution.backend);
     if (previous < 0) return BLOSC2_ERROR_FAILURE;
     int64_t length = src[0].shape[src[0].ndim-1];
