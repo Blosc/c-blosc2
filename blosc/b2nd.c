@@ -869,7 +869,7 @@ int b2nd_to_cbuffer(const b2nd_array_t *array, void *buffer,
 struct b2nd_field_reader_s {
   b2nd_array_t *array;
   size_t offset, width, decodes;
-  bool linear, selected;
+  bool linear, selected, matrix;
   int64_t selection_items, start[B2ND_MAX_DIM], step[B2ND_MAX_DIM], length[B2ND_MAX_DIM];
   int64_t chunk_strides[B2ND_MAX_DIM];
   uint8_t *decoded, *cache;
@@ -879,8 +879,8 @@ struct b2nd_field_reader_s {
   blosc2_pthread_mutex_t *fetch_lock;
 };
 
-int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, size_t budget,
-                           b2nd_field_reader_t **out) {
+static int field_reader_open(b2nd_array_t *array, size_t offset, size_t width, size_t budget,
+                              bool matrix, b2nd_field_reader_t **out) {
   if (out == NULL) return BLOSC2_ERROR_NULL_POINTER;
   *out = NULL;
   if (array == NULL || array->sc == NULL) return BLOSC2_ERROR_NULL_POINTER;
@@ -905,6 +905,7 @@ int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, siz
     }
   }
   r->array = array;
+  r->matrix = matrix;
   r->linear = array->sc->nchunks == 1;
   for (int d = 1; d < array->ndim; d++) {
     r->linear &= array->shape[d] == array->blockshape[d] && array->shape[d] == array->chunkshape[d];
@@ -912,7 +913,7 @@ int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, siz
   /* A logical row revisits the same inner chunk stripe on subsequent rows. */
   size_t stripe = array->ndim ? (size_t)r->chunk_strides[0] : 1;
   /* A promoted column vector is reused across matrix row tiles. */
-  if (array->ndim == 2 && array->shape[1] == 1) stripe = (size_t)array->sc->nchunks;
+  if (matrix || (array->ndim == 2 && array->shape[1] == 1)) stripe = (size_t)array->sc->nchunks;
   r->nslots = bytes ? budget / bytes : 1;
   if (r->nslots > stripe) r->nslots = stripe;
   if (r->nslots > SIZE_MAX / sizeof(*r->cached_chunks)) r->nslots = SIZE_MAX / sizeof(*r->cached_chunks);
@@ -938,6 +939,16 @@ int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, siz
   }
   *out = r;
   return BLOSC2_ERROR_SUCCESS;
+}
+
+int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, size_t budget,
+                           b2nd_field_reader_t **out) {
+  return field_reader_open(array,offset,width,budget,false,out);
+}
+
+int b2nd_field_reader_open_matrix(b2nd_array_t *array, size_t width, size_t budget,
+                                  b2nd_field_reader_t **out) {
+  return field_reader_open(array,0,width,budget,true,out);
 }
 
 int b2nd_field_reader_private_decoder(b2nd_field_reader_t *r) {
@@ -979,7 +990,11 @@ void b2nd_field_reader_free(b2nd_field_reader_t *r) {
 
 static int field_reader_chunk(b2nd_field_reader_t *r, int64_t chunk) {
   const b2nd_array_t *a = r->array;
-  size_t slot = (size_t)chunk % r->nslots;
+  size_t key = (size_t)chunk;
+  /* Spread row/column chunk stripes in partial matrix caches. */
+  if (r->matrix && r->nslots < (uint64_t)a->sc->nchunks && a->ndim)
+    key += (size_t)chunk/(size_t)r->chunk_strides[0];
+  size_t slot = key % r->nslots;
   r->decoded = r->cache + slot * (size_t)a->sc->chunksize;
   if (r->cached_chunks[slot] != chunk) {
     r->cached_chunks[slot] = -1;

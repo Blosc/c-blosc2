@@ -78,8 +78,8 @@ jobs:
           -DBUILD_SHARED=OFF -DBUILD_TESTS=ON \
           -DBUILD_BENCHMARKS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_FUZZERS=OFF \
           -DWITH_ZLIB_OPTIM=OFF -DWITH_OPTIM=OFF -DWITH_RUNTIME_CPU_DETECTION=OFF
-        cmake --build build-blosc --parallel --target blosc2_static test_b2nd_exec_api test_b2nd_constructors
-        ctest --test-dir build-blosc -R "^(test_b2nd_exec_api|test_b2nd_constructors)$" --output-on-failure
+        cmake --build build-blosc --parallel --target blosc2_static test_b2nd_exec_api test_b2nd_constructors test_b2nd_matmul_float test_b2nd_matmul_views
+        ctest --test-dir build-blosc -R "^(test_b2nd_exec_api|test_b2nd_constructors|test_b2nd_matmul_float|test_b2nd_matmul_views)$" --output-on-failure
         cmake --install build-blosc
         cmake -S tests/installed-miniexpr -B build-consumer "${WASM_FLAGS[@]}" \
           -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/wasm-prefix"
@@ -96,6 +96,7 @@ jobs:
           - name: Ubuntu GCC
             os: ubuntu-latest
             compiler: gcc
+            packages: libopenblas-dev
 
           - name: Ubuntu GCC No Plugins
             os: ubuntu-latest
@@ -241,4 +242,11 @@ jobs:
 
     - name: Run test cases
       run: ctest -C Release -j 4 --output-on-failure --max-width 120
+      working-directory: ${{ matrix.build-dir || '.' }}
+
+    - name: Verify the private OpenBLAS pool preserves the shared provider
+      if: matrix.name == 'Ubuntu GCC'
+      env:
+        B2ND_TEST_BLAS_LIBRARY: libopenblas.so.0
+      run: ctest -C Release -R '^test_b2nd_blas_threads$' --output-on-failure
       working-directory: ${{ matrix.build-dir || '.' }}

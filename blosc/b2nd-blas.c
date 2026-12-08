@@ -29,6 +29,9 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#if defined(__linux__) && defined(__GLIBC__)
+#include <link.h>
+#endif
 #endif
 
 static int g_b2nd_matmul_backend = B2_MATMUL_BACKEND_AUTO;
@@ -57,6 +60,10 @@ typedef void (*b2nd_cblas_sgemv_fn)(int, int, int, int, float, const float *, in
                                      const float *, int, float, float *, int);
 typedef void (*b2nd_cblas_dgemv_fn)(int, int, int, int, double, const double *, int,
                                      const double *, int, double, double *, int);
+typedef float (*b2nd_cblas_sdot_fn)(int, const float *, int, const float *, int);
+typedef double (*b2nd_cblas_ddot_fn)(int, const double *, int, const double *, int);
+static b2nd_cblas_sdot_fn g_sdot;
+static b2nd_cblas_ddot_fn g_ddot;
 static b2nd_cblas_sgemv_fn g_sgemv;
 static b2nd_cblas_dgemv_fn g_dgemv;
 #define B2_CBLAS_MAX_CANDIDATES 16
@@ -65,6 +72,7 @@ static char *g_b2nd_cblas_candidates[B2_CBLAS_MAX_CANDIDATES];
 static int g_b2nd_cblas_ncandidates = 0;
 static int g_b2nd_cblas_initialized = 0;
 static int g_b2nd_cblas_available = 0;
+static bool g_blas_isolated = false;
 static const char *g_b2nd_cblas_path = NULL;
 
 #if defined(_WIN32)
@@ -79,7 +87,9 @@ static b2nd_cblas_dgemm_fn g_b2nd_cblas_dgemm = NULL;
 static void b2nd_reset_cblas_state(void) {
     g_b2nd_cblas_initialized = 0;
     g_b2nd_cblas_available = 0;
+    g_blas_isolated = false;
     g_b2nd_cblas_path = NULL;
+    g_sdot = NULL; g_ddot = NULL;
     g_sgemv = NULL;
     g_dgemv = NULL;
     g_b2nd_cblas_sgemm = NULL;
@@ -125,6 +135,24 @@ int b2nd_add_cblas_candidate(const char *path) {
     return 0;
 }
 
+#if defined(__linux__) && defined(__GLIBC__)
+static void *private_openblas(void *shared, const char *path) {
+    if (!dlsym(shared, "openblas_set_num_threads") || !dlsym(shared, "openblas_get_num_threads"))
+        return NULL;
+    void *handle = dlmopen(LM_ID_NEWLM, path, RTLD_NOW | RTLD_LOCAL);
+    if (!handle) return NULL;
+    void (*set_threads)(int) = (void (*)(int))dlsym(handle, "openblas_set_num_threads");
+    int (*get_threads)(void) = (int (*)(void))dlsym(handle, "openblas_get_num_threads");
+    if (set_threads && get_threads && dlsym(handle, "cblas_sgemm") && dlsym(handle, "cblas_dgemm") &&
+        dlsym(handle, "cblas_sgemv") && dlsym(handle, "cblas_dgemv")) {
+        set_threads(1);
+        if (get_threads() == 1) return handle;
+    }
+    dlclose(handle);
+    return NULL;
+}
+#endif
+
 static int init_cblas(void) {
     int i;
     if (!g_b2nd_cblas_ncandidates) {
@@ -151,9 +179,13 @@ static int init_cblas(void) {
         g_b2nd_cblas_sgemm = (b2nd_cblas_sgemm_fn)GetProcAddress(handle, "cblas_sgemm");
         g_b2nd_cblas_dgemm = (b2nd_cblas_dgemm_fn)GetProcAddress(handle, "cblas_dgemm");
 #if defined(_WIN32)
+        g_sdot = (b2nd_cblas_sdot_fn)GetProcAddress(handle, "cblas_sdot");
+        g_ddot = (b2nd_cblas_ddot_fn)GetProcAddress(handle, "cblas_ddot");
         g_sgemv = (b2nd_cblas_sgemv_fn)GetProcAddress(handle, "cblas_sgemv");
         g_dgemv = (b2nd_cblas_dgemv_fn)GetProcAddress(handle, "cblas_dgemv");
 #else
+        g_sdot = (b2nd_cblas_sdot_fn)dlsym(handle, "cblas_sdot");
+        g_ddot = (b2nd_cblas_ddot_fn)dlsym(handle, "cblas_ddot");
         g_sgemv = (b2nd_cblas_sgemv_fn)dlsym(handle, "cblas_sgemv");
         g_dgemv = (b2nd_cblas_dgemv_fn)dlsym(handle, "cblas_dgemv");
 #endif
@@ -172,12 +204,25 @@ static int init_cblas(void) {
             BLOSC_TRACE_INFO("matmul cblas reject: failed to load %s", g_b2nd_cblas_candidates[i]);
             continue;
         }
+#if defined(__linux__) && defined(__GLIBC__)
+        /* Own the BLAS pool without changing NumPy's process-global provider. */
+        void *private_handle = private_openblas(handle, g_b2nd_cblas_candidates[i]);
+        if (private_handle) {
+            dlclose(handle);
+            handle = private_handle;
+            g_blas_isolated = true;
+        }
+#endif
         g_b2nd_cblas_sgemm = (b2nd_cblas_sgemm_fn)dlsym(handle, "cblas_sgemm");
         g_b2nd_cblas_dgemm = (b2nd_cblas_dgemm_fn)dlsym(handle, "cblas_dgemm");
 #if defined(_WIN32)
+        g_sdot = (b2nd_cblas_sdot_fn)GetProcAddress(handle, "cblas_sdot");
+        g_ddot = (b2nd_cblas_ddot_fn)GetProcAddress(handle, "cblas_ddot");
         g_sgemv = (b2nd_cblas_sgemv_fn)GetProcAddress(handle, "cblas_sgemv");
         g_dgemv = (b2nd_cblas_dgemv_fn)GetProcAddress(handle, "cblas_dgemv");
 #else
+        g_sdot = (b2nd_cblas_sdot_fn)dlsym(handle, "cblas_sdot");
+        g_ddot = (b2nd_cblas_ddot_fn)dlsym(handle, "cblas_ddot");
         g_sgemv = (b2nd_cblas_sgemv_fn)dlsym(handle, "cblas_sgemv");
         g_dgemv = (b2nd_cblas_dgemv_fn)dlsym(handle, "cblas_dgemv");
 #endif
@@ -376,7 +421,7 @@ int b2nd_blas_admit(int backend, int allowance, size_t *workers) {
             return B2_MATMUL_BACKEND_NAIVE;
     } else if (backend == B2_MATMUL_BACKEND_CBLAS) {
         if (!g_sgemv || !g_dgemv) return B2_MATMUL_BACKEND_NAIVE;
-        if (!blas_symbol("mkl_set_num_threads_local")) {
+        if (!g_blas_isolated && !blas_symbol("mkl_set_num_threads_local")) {
             int (*get_threads)(void) = (int (*)(void))blas_symbol("openblas_get_num_threads");
             /* shortcut: providers without a thread-local limit run one tile job;
              * add their local API before allowing nested BLAS parallelism. */
@@ -415,6 +460,20 @@ void b2nd_blas_thread_leave(int backend, int previous) {
 
 void b2nd_blas_multiply(int backend, int width, int m, int k, int n,
                         const void *a, const void *b, void *c) {
+    if (m == 1 && n == 1) {
+#if defined(__APPLE__)
+        if (backend == B2_MATMUL_BACKEND_ACCELERATE) {
+            if (width == 4) *(float *)c += cblas_sdot(k, a, 1, b, 1);
+            else *(double *)c += cblas_ddot(k, a, 1, b, 1);
+            return;
+        }
+#endif
+        if (backend == B2_MATMUL_BACKEND_CBLAS && g_sdot && g_ddot) {
+            if (width == 4) *(float *)c += g_sdot(k, a, 1, b, 1);
+            else *(double *)c += g_ddot(k, a, 1, b, 1);
+            return;
+        }
+    }
     if (backend != B2_MATMUL_BACKEND_NAIVE) {
         if (n == 1 || m == 1) {
             int trans = n == 1 ? B2_CBLAS_NO_TRANS : B2_CBLAS_TRANS;
@@ -452,3 +511,14 @@ void b2nd_blas_multiply(int backend, int width, int m, int k, int n,
     if (width == 4) PORTABLE(float); else PORTABLE(double);
 #undef PORTABLE
 }
+
+int b2nd_blas_threads(int backend) {
+    if (backend == B2_MATMUL_BACKEND_CBLAS && !g_blas_isolated &&
+        !blas_symbol("mkl_set_num_threads_local")) {
+        int (*get)(void) = (int (*)(void))blas_symbol("openblas_get_num_threads");
+        return get ? get() : 0;
+    }
+    return 1;
+}
+
+bool b2nd_blas_isolated(void) { return g_blas_isolated; }

@@ -6,7 +6,6 @@
 #include "blosc-parallel.h"
 #include "context.h"
 #include "frame.h"
-
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,52 +13,91 @@
 #define MATMUL_TILE 256
 #define MATMUL_INNER 512
 #define MATMUL_WORKERS 32
+#define ND B2ND_MATMUL_MAX_DIM
 
 typedef struct {
-  b2nd_matmul_source source;
+  b2nd_matmul_view view;
   b2nd_field_reader_t *reader;
 } matrix_reader;
 
 typedef struct {
   matrix_reader left, right;
-  b2nd_array_t *out;
+  b2nd_matmul_view out;
   uint8_t *scratch, *a, *b, *c, *logical, *physical, *encoded;
   blosc2_context *compressor;
-  int64_t row, col, rows, cols, inner;
+  int64_t start[ND], extent[ND], inner;
   int width, backend, status, cbytes, tile_m, tile_n, tile_k;
+  int output_axes[B2ND_MAX_DIM];
   size_t calls, gathered;
 } matrix_job;
 
 static int float_width(const b2nd_array_t *a) {
-  if (!a || !a->sc || !a->dtype || a->ndim != 2 || a->dtype_format != DTYPE_NUMPY_FORMAT)
-    return 0;
+  if (!a || !a->sc || !a->dtype || a->ndim < 0 || a->ndim > B2ND_MAX_DIM ||
+      a->dtype_format != DTYPE_NUMPY_FORMAT) return 0;
   const uint16_t one = 1;
   const char *d = a->dtype;
   if (*d == '=' || *d == (*(const uint8_t *)&one ? '<' : '>')) ++d;
   if (strlen(d) != 2 || *d != 'f' || (d[1] != '4' && d[1] != '8') ||
-      d[1] - '0' != a->sc->typesize) return 0;
+      d[1]-'0' != a->sc->typesize) return 0;
   return a->sc->typesize;
 }
 
-static bool source_valid(b2nd_matmul_source *s, int width) {
-  if (s->array) {
-    if (float_width(s->array) != width) return false;
-    memcpy(s->shape, s->array->shape, sizeof(s->shape));
-    s->typesize = width;
-  }
-  int64_t items;
-  return s->typesize == width &&
-      blosc2_checked_mul_i64_nonneg(s->shape[0], s->shape[1], &items) &&
-      (uint64_t)items <= SIZE_MAX / (size_t)width &&
-      (s->array ? items == s->array->nitems :
-          (!items || s->data) && (size_t)items * width <= s->nbytes);
+static size_t magnitude(int64_t stride) {
+  return stride < 0 ? (size_t)(-(stride+1))+1 : (size_t)stride;
 }
 
-static bool aliases(const b2nd_array_t *a, const b2nd_array_t *out) {
-  if (!a) return false;
-  if (a->sc == out->sc) return true;
-  const char *x = a->sc->storage->urlpath, *y = out->sc->storage->urlpath;
-  return x && y && strcmp(x, y) == 0;
+static bool view_valid(b2nd_matmul_view *v, int width) {
+  if (v->ndim < 2 || v->ndim > ND || v->typesize != width) return false;
+  if (v->array) {
+    if (float_width(v->array) != width || v->array->nitems < 0 ||
+        (uint64_t)v->array->nitems > SIZE_MAX/(size_t)width) return false;
+    v->nbytes = (size_t)v->array->nitems*width;
+    if (v->offset % width) return false;
+    for (int d = 0; d < v->ndim; ++d) if (v->strides[d] % width) return false;
+  }
+  size_t items = 1;
+  for (int d = 0; d < v->ndim; ++d)
+    if (v->shape[d] < 0 || (uint64_t)v->shape[d] > SIZE_MAX ||
+        !blosc2_checked_mul_size(items, (size_t)v->shape[d], &items)) return false;
+  if (v->offset > v->nbytes || (!v->array && items && !v->data)) return false;
+  if (!items) return true;
+  size_t low = v->offset, high = v->offset;
+  for (int d = 0; d < v->ndim; ++d) {
+    size_t span;
+    uint64_t mag = v->strides[d] < 0 ? (uint64_t)(-(v->strides[d]+1))+1 : (uint64_t)v->strides[d];
+    if (mag > SIZE_MAX) return false;
+    if (!blosc2_checked_mul_size((size_t)(v->shape[d]-1), magnitude(v->strides[d]), &span)) return false;
+    if (v->strides[d] < 0) {
+      if (span > low) return false;
+      low -= span;
+    } else {
+      if (span > v->nbytes-high) return false;
+      high += span;
+    }
+  }
+  return (size_t)width <= v->nbytes-high;
+}
+
+static bool contiguous(const b2nd_matmul_view *v) {
+  size_t stride = (size_t)v->typesize;
+  for (int d = v->ndim; d-- > 0;) {
+    if (v->shape[d] > 1 && (v->strides[d] < 0 || (uint64_t)v->strides[d] != stride)) return false;
+    if (!blosc2_checked_mul_size(stride, (size_t)v->shape[d], &stride)) return false;
+  }
+  return true;
+}
+
+static bool aliases(const b2nd_matmul_view *src, const b2nd_matmul_view *dst) {
+  if (src->array && dst->array) {
+    if (src->array->sc == dst->array->sc) return true;
+    const char *a = src->array->sc->storage->urlpath, *b = dst->array->sc->storage->urlpath;
+    return a && b && strcmp(a,b) == 0;
+  }
+  if (!src->array && !dst->array && src->nbytes && dst->nbytes) {
+    uintptr_t a = (uintptr_t)src->data, b = (uintptr_t)dst->data;
+    return a <= b ? b-a < src->nbytes : a-b < dst->nbytes;
+  }
+  return false;
 }
 
 static bool native_storage(const b2nd_array_t *a) {
@@ -67,242 +105,417 @@ static bool native_storage(const b2nd_array_t *a) {
   blosc2_dparams dp;
   if (a->sc->compcode > BLOSC_ZSTD ||
       blosc2_ctx_get_dparams(a->sc->dctx, &dp) < 0 || dp.postfilter) return false;
-  for (int i = 0; i < BLOSC2_MAX_FILTERS; ++i)
-    if (a->sc->filters[i] > BLOSC_DELTA) return false;
+  for (int i = 0; i < BLOSC2_MAX_FILTERS; ++i) if (a->sc->filters[i] > BLOSC_DELTA) return false;
   const blosc2_frame_s *f = (const blosc2_frame_s *)a->sc->frame;
   return !f || (!f->locking && f->schunk == a->sc);
 }
 
-static int read_panel(matrix_reader *r, int64_t row, int64_t col, int rows, int cols,
-                        void *dst, int width) {
-  if (col == 0 && cols == r->source.shape[1]) {
-    size_t start = (size_t)row*cols, count = (size_t)rows*cols;
-    if (r->reader) return b2nd_field_reader_read_range(r->reader, start, count, dst, count*width);
-    memcpy(dst, (const uint8_t *)r->source.data+start*width, count*width);
+static size_t advance(size_t offset, int64_t coord, int64_t stride) {
+  size_t span = (size_t)coord*magnitude(stride);
+  return stride < 0 ? offset-span : offset+span;
+}
+
+static size_t batch_offset(const b2nd_matmul_view *v, const int64_t *coords, int out_ndim) {
+  size_t byte = v->offset;
+  for (int d = 0; d < v->ndim-2; ++d)
+    byte = advance(byte, v->shape[d] == 1 ? 0 : coords[d+out_ndim-v->ndim], v->strides[d]);
+  return byte;
+}
+
+static int read_panel(matrix_reader *r, size_t base, int64_t row, int64_t col,
+                      int rows, int cols, void *dst, int width) {
+  const b2nd_matmul_view *v = &r->view;
+  int m = v->ndim-2, n = m+1;
+  base = advance(advance(base,row,v->strides[m]),col,v->strides[n]);
+  if ((cols == 1 || v->strides[n] == width) && (rows == 1 || v->strides[m] == (int64_t)cols*width)) {
+    size_t count = (size_t)rows*cols;
+    if (r->reader) return b2nd_field_reader_read_range(r->reader,base/width,count,dst,count*width);
+    memcpy(dst,(const uint8_t *)v->data+base,count*width);
+    return 0;
+  }
+  if (r->reader && v->strides[m] == width && v->strides[n] > width && rows <= MATMUL_INNER) {
+    /* Read the physical row once, then transpose the bounded panel. */
+    uint8_t values[MATMUL_INNER*8];
+    for (int j = 0; j < cols; ++j) {
+      size_t byte = advance(base,j,v->strides[n]);
+      int rc = b2nd_field_reader_read_range(r->reader,byte/width,(size_t)rows,values,(size_t)rows*width);
+      if (rc < 0) return rc;
+      for (int i = 0; i < rows; ++i)
+        memcpy((uint8_t *)dst+((size_t)i*cols+j)*width,values+(size_t)i*width,(size_t)width);
+    }
     return 0;
   }
   for (int i = 0; i < rows; ++i) {
-    size_t start = (size_t)(row+i)*(size_t)r->source.shape[1]+(size_t)col;
+    size_t byte = advance(base,i,v->strides[m]);
     uint8_t *target = (uint8_t *)dst+(size_t)i*cols*width;
-    if (!r->reader) memcpy(target, (const uint8_t *)r->source.data+start*width, (size_t)cols*width);
-    else {
-      int rc = b2nd_field_reader_read_range(r->reader, start, (size_t)cols, target, (size_t)cols*width);
+    if (v->strides[n] == width) {
+      if (!r->reader) memcpy(target,(const uint8_t *)v->data+byte,(size_t)cols*width);
+      else {
+        int rc = b2nd_field_reader_read_range(r->reader,byte/width,(size_t)cols,target,(size_t)cols*width);
+        if (rc < 0) return rc;
+      }
+    } else if (r->reader) {
+      size_t indices[MATMUL_INNER];
+      for (int j = 0; j < cols; ++j) indices[j] = advance(byte,j,v->strides[n])/width;
+      int rc = b2nd_field_reader_read(r->reader,indices,(size_t)cols,target,(size_t)cols*width);
       if (rc < 0) return rc;
-    }
+    } else for (int j = 0; j < cols; ++j)
+      memcpy(target+(size_t)j*width,(const uint8_t *)v->data+advance(byte,j,v->strides[n]),(size_t)width);
   }
   return 0;
 }
 
 static void matrix_chunk(void *opaque) {
   matrix_job *job = opaque;
-  b2nd_array_t *out = job->out;
-  int width = job->width;
+  const b2nd_matmul_view *out = &job->out;
+  int ndim = out->ndim, m_axis = ndim-2, n_axis = ndim-1, width = job->width;
   int previous = b2nd_blas_thread_enter(job->backend);
   if (previous < 0) { job->status = BLOSC2_ERROR_FAILURE; return; }
-  job->status = 0;
-  job->calls = job->gathered = 0;
-  memset(job->logical, 0, (size_t)(job->rows*job->cols*width));
-  for (int64_t row = 0; row < job->rows; row += job->tile_m) {
-    int m = (int)(job->rows-row < job->tile_m ? job->rows-row : job->tile_m);
-    for (int64_t col = 0; col < job->cols; col += job->tile_n) {
-      int n = (int)(job->cols-col < job->tile_n ? job->cols-col : job->tile_n);
-      memset(job->c, 0, (size_t)m*n*width);
-      for (int64_t inner = 0; inner < job->inner; inner += job->tile_k) {
-        int k = (int)(job->inner-inner < job->tile_k ? job->inner-inner : job->tile_k);
-        job->status = read_panel(&job->left, job->row+row, inner, m, k, job->a, width);
-        if (job->status < 0) goto done;
-        job->status = read_panel(&job->right, inner, job->col+col, k, n, job->b, width);
-        if (job->status < 0) goto done;
-        b2nd_blas_multiply(job->backend, width, m, k, n, job->a, job->b, job->c);
-        job->calls++;
-        job->gathered += ((size_t)m*k+(size_t)k*n)*width;
+  job->status = 0; job->calls = job->gathered = 0;
+  int64_t rows = job->extent[m_axis], cols = job->extent[n_axis];
+  size_t batches = 1;
+  for (int d = 0; d < m_axis; ++d) batches *= (size_t)job->extent[d];
+  for (size_t batch = 0; batch < batches; ++batch) {
+    int64_t coords[ND];
+    memcpy(coords,job->start,sizeof(coords));
+    size_t index = batch;
+    for (int d = m_axis; d-- > 0;) {
+      coords[d] += (int64_t)(index%(size_t)job->extent[d]);
+      index /= (size_t)job->extent[d];
+    }
+    size_t left = batch_offset(&job->left.view,coords,ndim);
+    size_t right = batch_offset(&job->right.view,coords,ndim);
+    uint8_t *logical = job->logical+batch*(size_t)rows*cols*width;
+    for (int64_t row = 0; row < rows; row += job->tile_m) {
+      int m = (int)(rows-row < job->tile_m ? rows-row : job->tile_m);
+      for (int64_t col = 0; col < cols; col += job->tile_n) {
+        int n = (int)(cols-col < job->tile_n ? cols-col : job->tile_n);
+        memset(job->c,0,(size_t)m*n*width);
+        bool direct_dot = m == 1 && n == 1 && !job->left.reader && !job->right.reader &&
+            job->left.view.strides[job->left.view.ndim-1] == width &&
+            job->right.view.strides[job->right.view.ndim-2] == width;
+        size_t abyte = advance(left,job->start[m_axis]+row,job->left.view.strides[job->left.view.ndim-2]);
+        size_t bbyte = advance(right,job->start[n_axis]+col,job->right.view.strides[job->right.view.ndim-1]);
+        direct_dot = direct_dot && ((uintptr_t)job->left.view.data+abyte)%width == 0 &&
+                                  ((uintptr_t)job->right.view.data+bbyte)%width == 0;
+        int step = direct_dot ? INT_MAX : job->tile_k;
+        for (int64_t inner = 0; inner < job->inner;) {
+          int k = (int)(job->inner-inner < step ? job->inner-inner : step);
+          const void *a = job->a, *b = job->b;
+          if (direct_dot) {
+            a = (const uint8_t *)job->left.view.data+abyte+(size_t)inner*width;
+            b = (const uint8_t *)job->right.view.data+bbyte+(size_t)inner*width;
+          } else {
+            job->status = read_panel(&job->left,left,job->start[m_axis]+row,inner,m,k,job->a,width);
+            if (job->status < 0) goto done;
+            job->status = read_panel(&job->right,right,inner,job->start[n_axis]+col,k,n,job->b,width);
+            if (job->status < 0) goto done;
+            job->gathered += ((size_t)m*k+(size_t)k*n)*width;
+          }
+          b2nd_blas_multiply(job->backend,width,m,k,n,a,b,job->c);
+          job->calls++;
+          inner += k;
+        }
+        for (int i = 0; i < m; ++i)
+          memcpy(logical+((size_t)(row+i)*cols+col)*width,job->c+(size_t)i*n*width,(size_t)n*width);
       }
-      for (int i = 0; i < m; ++i)
-        memcpy(job->logical + ((size_t)(row+i)*job->cols+col)*width,
-            job->c + (size_t)i*n*width, (size_t)n*width);
+    }
+    if (!out->array) {
+      size_t base = batch_offset(out,coords,ndim);
+      base = advance(advance(base,job->start[m_axis],out->strides[m_axis]),job->start[n_axis],out->strides[n_axis]);
+      for (int64_t row = 0; row < rows; ++row)
+        memcpy((uint8_t *)out->data+advance(base,row,out->strides[m_axis]),logical+(size_t)row*cols*width,(size_t)cols*width);
     }
   }
-  memset(job->physical, 0, (size_t)out->sc->chunksize);
-  int64_t shape[2] = {job->rows, job->cols};
-  int64_t blockshape[2] = {out->blockshape[0], out->blockshape[1]}, zero[2] = {0};
-  int64_t block_cols = out->extchunkshape[1] / out->blockshape[1];
-  for (int64_t block = 0; block < out->extchunknitems / out->blocknitems; ++block) {
-    int64_t start[2] = {(block / block_cols)*out->blockshape[0],
-                         (block % block_cols)*out->blockshape[1]};
-    int64_t stop[2] = {start[0]+blockshape[0], start[1]+blockshape[1]};
-    if (stop[0] > shape[0]) stop[0] = shape[0];
-    if (stop[1] > shape[1]) stop[1] = shape[1];
-    if (start[0] >= stop[0] || start[1] >= stop[1]) continue;
-    job->status = b2nd_copy_buffer2(2, width, job->logical, shape, start, stop,
-        job->physical + (size_t)block*out->blocknitems*width, blockshape, zero);
-    if (job->status < 0) goto done;
+  if (out->array) {
+    b2nd_array_t *a = out->array;
+    memset(job->physical,0,(size_t)a->sc->chunksize);
+    if (!a->ndim) memcpy(job->physical,job->logical,(size_t)width);
+    else for (int64_t block = 0; block < a->extchunknitems/a->blocknitems; ++block) {
+      int64_t start[B2ND_MAX_DIM], stop[B2ND_MAX_DIM], blockshape[B2ND_MAX_DIM], shape[B2ND_MAX_DIM], zero[B2ND_MAX_DIM] = {0};
+      int64_t index = block;
+      bool live = true;
+      for (int d = a->ndim; d-- > 0;) {
+        int64_t grid = a->extchunkshape[d]/a->blockshape[d];
+        blockshape[d] = a->blockshape[d];
+        start[d] = (index%grid)*blockshape[d]; index /= grid;
+        shape[d] = job->extent[job->output_axes[d]];
+        stop[d] = start[d]+blockshape[d];
+        if (stop[d] > shape[d]) stop[d] = shape[d];
+        live &= start[d] < stop[d];
+      }
+      if (!live) continue;
+      job->status = b2nd_copy_buffer2(a->ndim,width,job->logical,shape,start,stop,
+          job->physical+(size_t)block*a->blocknitems*width,blockshape,zero);
+      if (job->status < 0) goto done;
+    }
+    job->cbytes = blosc2_compress_ctx(job->compressor,job->physical,a->sc->chunksize,
+        job->encoded,a->sc->chunksize+BLOSC2_MAX_OVERHEAD);
+    if (job->cbytes <= 0) job->status = job->cbytes < 0 ? job->cbytes : BLOSC2_ERROR_FAILURE;
   }
-  job->cbytes = blosc2_compress_ctx(job->compressor, job->physical, out->sc->chunksize,
-      job->encoded, out->sc->chunksize+BLOSC2_MAX_OVERHEAD);
-  if (job->cbytes <= 0) job->status = job->cbytes < 0 ? job->cbytes : BLOSC2_ERROR_FAILURE;
 done:
-  b2nd_blas_thread_leave(job->backend, previous);
+  b2nd_blas_thread_leave(job->backend,previous);
 }
 
-int b2nd_matmul_float(const b2nd_matmul_source *left, const b2nd_matmul_source *right,
-    b2nd_array_t *out, const b2nd_matmul_options *options, b2nd_matmul_report *report) {
-  b2nd_matmul_report result = {0};
-  if (report) *report = result;
-  if (!left || !right || (options && options->nthreads < 0)) return BLOSC2_ERROR_INVALID_PARAM;
-  int width = float_width(out);
-  b2nd_matmul_source sources[2] = {*left, *right};
-  if (!width || !source_valid(&sources[0], width) || !source_valid(&sources[1], width) ||
-      sources[0].shape[1] != sources[1].shape[0] ||
-      sources[0].shape[0] != out->shape[0] || sources[1].shape[1] != out->shape[1] ||
-      aliases(sources[0].array, out) || aliases(sources[1].array, out))
-    return BLOSC2_ERROR_INVALID_PARAM;
-  int64_t logical;
-  if (!blosc2_checked_mul_i64_nonneg(out->shape[0], out->shape[1], &logical) ||
-      logical != out->nitems) return BLOSC2_ERROR_INVALID_PARAM;
-  if (!logical) {
-    result.gemv = out->shape[0] == 1 || out->shape[1] == 1;
-    if (report) *report = result;
-    return 0;
+static bool compressed_output(const b2nd_matmul_view *out, int64_t *chunks, int *axes) {
+  b2nd_array_t *a = out->array;
+  if (out->offset || !contiguous(out)) return false;
+  int axis = 0;
+  for (int d = 0; d < out->ndim; ++d) {
+    if (axis < a->ndim && out->shape[d] == a->shape[axis]) {
+      axes[axis] = d;
+      chunks[d] = a->chunkshape[axis++];
+    } else if (out->shape[d] == 1) chunks[d] = 1;
+    else return false;
   }
-  blosc2_cparams cp;
-  if (!native_storage(sources[0].array) || !native_storage(sources[1].array) ||
-      blosc2_ctx_get_cparams(out->sc->cctx, &cp) < 0 || cp.prefilter || cp.use_dict ||
-      cp.compcode2 || cp.compcode > BLOSC_ZSTD || cp.tuner_id != BLOSC_STUNE || cp.instr_codec ||
-      cp.typesize != width) return 1;
-  for (int i = 0; i < BLOSC2_MAX_FILTERS; ++i) if (cp.filters[i] > BLOSC_DELTA) return 1;
-  const blosc2_frame_s *frame = (const blosc2_frame_s *)out->sc->frame;
-  if (frame && (frame->locking || frame->schunk != out->sc)) return 1;
+  if (axis != a->ndim) return false;
+  int64_t physical = 1, logical = 1, blocks = 1;
+  for (int d = 0; d < a->ndim; ++d) {
+    if (a->chunkshape[d] <= 0 || a->blockshape[d] <= 0) return false;
+    int64_t extent;
+    if (!blosc2_checked_mul_i64_nonneg(1+((int64_t)a->chunkshape[d]-1)/a->blockshape[d],a->blockshape[d],&extent) ||
+        extent != a->extchunkshape[d] || !blosc2_checked_mul_i64_nonneg(physical,extent,&physical) ||
+        !blosc2_checked_mul_i64_nonneg(logical,a->chunkshape[d],&logical) ||
+        !blosc2_checked_mul_i64_nonneg(blocks,a->blockshape[d],&blocks)) return false;
+  }
+  return physical == a->extchunknitems && logical == a->chunknitems && blocks == a->blocknitems &&
+      a->sc->chunksize > 0 && a->sc->chunksize <= BLOSC2_MAX_BUFFERSIZE &&
+      a->sc->chunksize % out->typesize == 0 && physical == a->sc->chunksize/out->typesize &&
+      blocks <= INT32_MAX/out->typesize;
+}
+
+int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view *right,
+    const b2nd_matmul_view *output, const b2nd_matmul_options *options, b2nd_matmul_view_report *report) {
+  b2nd_matmul_view_report result = {0};
+  if (report) *report = result;
+  if (!left || !right || !output || (options && options->nthreads < 0)) return BLOSC2_ERROR_INVALID_PARAM;
+  int width = output->typesize;
+  b2nd_matmul_view src[2] = {*left,*right}, out = *output;
+  if ((width != 4 && width != 8) || !view_valid(&out,width) || !contiguous(&out) ||
+      !view_valid(&src[0],width) || !view_valid(&src[1],width) ||
+      out.ndim != (src[0].ndim > src[1].ndim ? src[0].ndim : src[1].ndim) ||
+      src[0].shape[src[0].ndim-1] != src[1].shape[src[1].ndim-2] ||
+      src[0].shape[src[0].ndim-2] != out.shape[out.ndim-2] ||
+      src[1].shape[src[1].ndim-1] != out.shape[out.ndim-1] ||
+      aliases(&src[0],&out) || aliases(&src[1],&out)) return BLOSC2_ERROR_INVALID_PARAM;
+  size_t items = 1;
+  for (int d = 0; d < out.ndim; ++d) {
+    if (d < out.ndim-2) {
+      int da = d+src[0].ndim-out.ndim, db = d+src[1].ndim-out.ndim;
+      int64_t a = da < 0 ? 1 : src[0].shape[da], b = db < 0 ? 1 : src[1].shape[db];
+      if ((a != 1 && b != 1 && a != b) || out.shape[d] != (a == 1 ? b : a)) return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    if (!blosc2_checked_mul_size(items,(size_t)out.shape[d],&items)) return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (out.array && items != (uint64_t)out.array->nitems) return BLOSC2_ERROR_INVALID_PARAM;
+  result.execution.gemv = out.shape[out.ndim-2] == 1 || out.shape[out.ndim-1] == 1;
+  if (!items) { if (report) *report = result; return 0; }
+  if (!native_storage(src[0].array) || !native_storage(src[1].array)) return 1;
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  int64_t chunks[ND], grid[ND];
+  int output_axes[B2ND_MAX_DIM] = {0};
+  if (out.array) {
+    if (!compressed_output(&out,chunks,output_axes)) return BLOSC2_ERROR_INVALID_PARAM;
+    if (blosc2_ctx_get_cparams(out.array->sc->cctx,&cp) < 0 || cp.prefilter || cp.use_dict ||
+        cp.compcode2 || cp.compcode > BLOSC_ZSTD || cp.tuner_id != BLOSC_STUNE || cp.instr_codec ||
+        cp.typesize != width) return 1;
+    for (int i = 0; i < BLOSC2_MAX_FILTERS; ++i) if (cp.filters[i] > BLOSC_DELTA) return 1;
+    const blosc2_frame_s *frame = (const blosc2_frame_s *)out.array->sc->frame;
+    if (frame && (frame->locking || frame->schunk != out.array->sc)) return 1;
+  } else {
+    cp.nthreads = blosc2_get_nthreads();
+    for (int d = 0; d < out.ndim; ++d) {
+      int limit = d < out.ndim-2 ? (d == out.ndim-3 ? 64 : 1) : MATMUL_TILE;
+      if (result.execution.gemv && d >= out.ndim-2) limit = MATMUL_INNER;
+      chunks[d] = out.shape[d] < limit ? out.shape[d] : limit;
+    }
+  }
   int threads = options && options->nthreads ? options->nthreads : cp.nthreads;
   if (threads < 1) return BLOSC2_ERROR_INVALID_PARAM;
-  if (out->chunkshape[0] <= 0 || out->chunkshape[1] <= 0 || out->sc->chunksize <= 0 ||
-      out->sc->chunksize > BLOSC2_MAX_BUFFERSIZE || out->blocknitems <= 0 ||
-      out->blocknitems > INT32_MAX / width ||
-      out->extchunknitems != out->sc->chunksize / width) return BLOSC2_ERROR_INVALID_PARAM;
-  int64_t physical = 1, chunksize = 1, blocksize = 1;
-  for (int d = 0; d < 2; ++d) {
-    if (out->blockshape[d] <= 0) return BLOSC2_ERROR_INVALID_PARAM;
-    int64_t blocks = 1+((int64_t)out->chunkshape[d]-1)/out->blockshape[d], extent;
-    if (!blosc2_checked_mul_i64_nonneg(blocks, out->blockshape[d], &extent) ||
-        extent != out->extchunkshape[d] ||
-        !blosc2_checked_mul_i64_nonneg(physical, extent, &physical) ||
-        !blosc2_checked_mul_i64_nonneg(chunksize, out->chunkshape[d], &chunksize) ||
-        !blosc2_checked_mul_i64_nonneg(blocksize, out->blockshape[d], &blocksize))
-      return BLOSC2_ERROR_INVALID_PARAM;
+  size_t tasks = 1, chunkitems = 1;
+  for (int d = 0; d < out.ndim; ++d) {
+    grid[d] = 1+(out.shape[d]-1)/chunks[d];
+    if (!blosc2_checked_mul_size(tasks,(size_t)grid[d],&tasks) ||
+        !blosc2_checked_mul_size(chunkitems,(size_t)chunks[d],&chunkitems)) return BLOSC2_ERROR_INVALID_PARAM;
   }
-  if (physical != out->extchunknitems || chunksize != out->chunknitems ||
-      blocksize != out->blocknitems || out->sc->chunksize % width)
-    return BLOSC2_ERROR_INVALID_PARAM;
-  int64_t grid[2] = {1+(out->shape[0]-1)/out->chunkshape[0],
-                      1+(out->shape[1]-1)/out->chunkshape[1]}, tasks;
-  if (!blosc2_checked_mul_i64_nonneg(grid[0], grid[1], &tasks) || tasks != out->sc->nchunks)
-    return BLOSC2_ERROR_INVALID_PARAM;
+  if (out.array && tasks != (uint64_t)out.array->sc->nchunks) return BLOSC2_ERROR_INVALID_PARAM;
+  int m = result.execution.gemv && out.shape[out.ndim-1] == 1 ? MATMUL_INNER : MATMUL_TILE;
+  int n = result.execution.gemv && out.shape[out.ndim-2] == 1 ? MATMUL_INNER : MATMUL_TILE;
+  if (m > chunks[out.ndim-2]) m = (int)chunks[out.ndim-2];
+  if (n > chunks[out.ndim-1]) n = (int)chunks[out.ndim-1];
+  if (m > out.shape[out.ndim-2]) m = (int)out.shape[out.ndim-2];
+  if (n > out.shape[out.ndim-1]) n = (int)out.shape[out.ndim-1];
+  int k = result.execution.gemv ? MATMUL_INNER : MATMUL_TILE;
+  if (out.shape[out.ndim-2] == 1 && out.shape[out.ndim-1] == 1 &&
+      src[0].strides[src[0].ndim-1] == width && src[1].strides[src[1].ndim-2] == width)
+    k = 32768;
+  if (src[0].shape[src[0].ndim-1] < k) k = (int)src[0].shape[src[0].ndim-1];
+  size_t panels = ((size_t)m*k+(size_t)k*n+(size_t)m*n)*width, buffers;
+  size_t output_bytes = out.array ? (size_t)out.array->sc->chunksize : 0;
+  if (out.array) {
+    if (!blosc2_checked_mul_size(3,output_bytes,&buffers) ||
+        !blosc2_checked_add_size(buffers,BLOSC2_MAX_OVERHEAD,&buffers)) return BLOSC2_ERROR_INVALID_PARAM;
+  } else if (!blosc2_checked_mul_size(chunkitems,(size_t)width,&buffers)) return BLOSC2_ERROR_INVALID_PARAM;
+  if (!blosc2_checked_add_size(buffers,panels,&buffers)) return BLOSC2_ERROR_INVALID_PARAM;
   size_t budget = options && options->max_scratch_bytes ? options->max_scratch_bytes : 64*1024*1024;
-  int tile_m = out->shape[1] == 1 ? MATMUL_INNER : MATMUL_TILE;
-  int tile_n = out->shape[0] == 1 ? MATMUL_INNER : MATMUL_TILE;
-  if (tile_m > out->chunkshape[0]) tile_m = out->chunkshape[0];
-  if (tile_n > out->chunkshape[1]) tile_n = out->chunkshape[1];
-  if (tile_m > out->shape[0]) tile_m = (int)out->shape[0];
-  if (tile_n > out->shape[1]) tile_n = (int)out->shape[1];
-  int tile_k = out->shape[0] == 1 || out->shape[1] == 1 ? MATMUL_INNER : MATMUL_TILE;
-  if (sources[0].shape[1] < tile_k) tile_k = (int)sources[0].shape[1];
-  size_t panels = ((size_t)tile_m*tile_k+(size_t)tile_k*tile_n+(size_t)tile_m*tile_n)*width;
-  size_t buffers;
-  if (!blosc2_checked_mul_size(3, (size_t)out->sc->chunksize, &buffers) ||
-      !blosc2_checked_add_size(buffers, BLOSC2_MAX_OVERHEAD+panels, &buffers))
-    return BLOSC2_ERROR_INVALID_PARAM;
-  size_t cache_min[2] = {0}, minimum;
-  if (!blosc2_checked_add_size(buffers, 65536, &minimum)) return BLOSC2_ERROR_INVALID_PARAM;
-  for (int i = 0; i < 2; ++i) if (sources[i].array && sources[i].array->nitems) {
-    if (sources[i].array->sc->chunksize <= 0) return BLOSC2_ERROR_INVALID_PARAM;
-    cache_min[i] = (size_t)sources[i].array->sc->chunksize;
-    if (cache_min[i] > SIZE_MAX-minimum) return BLOSC2_ERROR_INVALID_PARAM;
-    minimum += cache_min[i];
+  size_t minimum, cache_min[2] = {0};
+  if (!blosc2_checked_add_size(buffers,65536,&minimum)) return BLOSC2_ERROR_INVALID_PARAM;
+  for (int s = 0; s < 2; ++s) if (src[s].array && src[s].array->nitems) {
+    if (src[s].array->sc->chunksize <= 0) return BLOSC2_ERROR_INVALID_PARAM;
+    cache_min[s] = (size_t)src[s].array->sc->chunksize;
+    if (!blosc2_checked_add_size(minimum,cache_min[s],&minimum)) return BLOSC2_ERROR_INVALID_PARAM;
   }
   if (minimum > budget) return 1;
   size_t workers = (size_t)threads < MATMUL_WORKERS ? (size_t)threads : MATMUL_WORKERS;
-  if (workers > (uint64_t)tasks) workers = (size_t)tasks;
+  if (workers > tasks) workers = tasks;
   if (workers > budget/minimum) workers = budget/minimum;
-  result.backend = b2nd_blas_admit(b2nd_get_selected_matmul_backend(), threads, &workers);
-  result.workers = workers;
-  result.gemv = out->shape[0] == 1 || out->shape[1] == 1;
+  result.execution.backend = b2nd_blas_admit(b2nd_get_selected_matmul_backend(),threads,&workers);
+  result.execution.workers = workers;
+  result.blas_threads = b2nd_blas_threads(result.execution.backend);
+  result.isolated_blas = result.execution.backend == B2_MATMUL_BACKEND_CBLAS && b2nd_blas_isolated();
+  if (!out.array && items == 1 && !src[0].array && !src[1].array &&
+      src[0].strides[src[0].ndim-1] == width && src[1].strides[src[1].ndim-2] == width &&
+      ((uintptr_t)src[0].data+src[0].offset)%width == 0 &&
+      ((uintptr_t)src[1].data+src[1].offset)%width == 0) {
+    union { float f; double d; } sum = {0};
+    int previous = b2nd_blas_thread_enter(result.execution.backend);
+    if (previous < 0) return BLOSC2_ERROR_FAILURE;
+    int64_t length = src[0].shape[src[0].ndim-1];
+    for (int64_t start = 0; start < length;) {
+      int count = length-start > INT_MAX ? INT_MAX : (int)(length-start);
+      b2nd_blas_multiply(result.execution.backend,width,1,count,1,
+          (const uint8_t *)src[0].data+src[0].offset+(size_t)start*width,
+          (const uint8_t *)src[1].data+src[1].offset+(size_t)start*width,&sum);
+      result.execution.kernel_calls++; start += count;
+    }
+    b2nd_blas_thread_leave(result.execution.backend,previous);
+    memcpy((uint8_t *)out.data+out.offset,&sum,(size_t)width);
+    result.execution.tasks = 1; result.execution.scratch_bytes = sizeof(sum);
+    if (report) *report = result;
+    return 0;
+  }
   matrix_job jobs[MATMUL_WORKERS] = {0};
   blosc2_pthread_mutex_t locks[2];
   bool lock_live[2] = {false};
   int rc = 0;
-  result.scratch_bytes = sizeof(jobs) + sizeof(locks);
+  result.execution.scratch_bytes = sizeof(jobs)+sizeof(locks);
   cp.nthreads = 1;
-  cp.blocksize = (int32_t)(out->blocknitems*width);
-  for (int i = 0; i < 2; ++i) if (sources[i].array) {
-    if (blosc2_pthread_mutex_init(&locks[i], NULL)) { rc = BLOSC2_ERROR_FAILURE; goto done; }
-    lock_live[i] = true;
+  if (out.array) cp.blocksize = (int32_t)(out.array->blocknitems*width);
+  for (int s = 0; s < 2; ++s) if (src[s].array) {
+    if (blosc2_pthread_mutex_init(&locks[s],NULL)) { rc = BLOSC2_ERROR_FAILURE; goto done; }
+    lock_live[s] = true;
   }
   for (size_t i = 0; i < workers; ++i) {
     matrix_job *j = &jobs[i];
-    j->out = out; j->width = width; j->backend = result.backend;
-    j->inner = sources[0].shape[1];
-    j->tile_m = tile_m; j->tile_n = tile_n; j->tile_k = tile_k;
+    j->out = out; j->width = width; j->backend = result.execution.backend;
+    memcpy(j->output_axes,output_axes,sizeof(output_axes));
+    j->inner = src[0].shape[src[0].ndim-1];
+    j->tile_m = m; j->tile_n = n; j->tile_k = k;
     j->scratch = malloc(buffers);
-    j->compressor = blosc2_create_cctx(cp);
-    if (!j->scratch || !j->compressor) { rc = BLOSC2_ERROR_MEMORY_ALLOC; goto done; }
-    if (j->compressor->nthreads != 1 || j->compressor->blocksize != cp.blocksize) { rc = 1; goto done; }
+    if (out.array) j->compressor = blosc2_create_cctx(cp);
+    if (!j->scratch || (out.array && !j->compressor)) { rc = BLOSC2_ERROR_MEMORY_ALLOC; goto done; }
+    if (j->compressor && (j->compressor->nthreads != 1 || j->compressor->blocksize != cp.blocksize)) { rc = 1; goto done; }
     j->a = j->scratch;
-    j->b = j->a + (size_t)tile_m*tile_k*width;
-    j->c = j->b + (size_t)tile_k*tile_n*width;
-    j->logical = j->scratch + panels;
-    j->physical = j->logical + out->sc->chunksize;
-    j->encoded = j->physical + out->sc->chunksize;
-    result.scratch_bytes += buffers;
-    matrix_reader *readers[2] = {&j->left, &j->right};
+    j->b = j->a+(size_t)m*k*width;
+    j->c = j->b+(size_t)k*n*width;
+    j->logical = j->scratch+panels;
+    j->physical = j->logical+output_bytes;
+    j->encoded = j->physical+output_bytes;
+    result.execution.scratch_bytes += buffers;
+    matrix_reader *readers[2] = {&j->left,&j->right};
     size_t extra = (budget/workers-minimum)/2;
     for (int s = 0; s < 2; ++s) {
-      readers[s]->source = sources[s];
-      if (!sources[s].array) continue;
-      size_t cache = cache_min[s] + extra;
+      readers[s]->view = src[s];
+      if (!src[s].array) continue;
+      size_t cache = cache_min[s]+extra;
       if (cache_min[s] && cache/cache_min[s] > 256) cache = cache_min[s]*256;
-      rc = b2nd_field_reader_open(sources[s].array, 0, (size_t)width, cache, &readers[s]->reader);
+      bool transposed = src[s].ndim > 2 || (src[s].shape[src[s].ndim-1] > 1 && src[s].strides[src[s].ndim-1] != width);
+      rc = transposed ? b2nd_field_reader_open_matrix(src[s].array,(size_t)width,cache,&readers[s]->reader) :
+                        b2nd_field_reader_open(src[s].array,0,(size_t)width,cache,&readers[s]->reader);
       if (rc < 0) goto done;
       rc = b2nd_field_reader_private_decoder(readers[s]->reader);
       if (rc < 0) goto done;
-      int lock = s == 1 && sources[0].array && sources[0].array->sc == sources[1].array->sc ? 0 : s;
-      b2nd_field_reader_set_fetch_lock(readers[s]->reader, &locks[lock]);
+      int lock = s == 1 && src[0].array && src[0].array->sc == src[1].array->sc ? 0 : s;
+      b2nd_field_reader_set_fetch_lock(readers[s]->reader,&locks[lock]);
       size_t allocated = b2nd_field_reader_cache_bytes(readers[s]->reader);
-      result.cache_bytes += allocated;
-      result.scratch_bytes += allocated + b2nd_field_reader_metadata_bytes(readers[s]->reader);
+      result.execution.cache_bytes += allocated;
+      result.execution.scratch_bytes += allocated+b2nd_field_reader_metadata_bytes(readers[s]->reader);
     }
   }
-  if (result.scratch_bytes > budget) { rc = 1; goto done; }
-  for (int64_t base = 0; base < tasks;) {
-    size_t count = (uint64_t)(tasks-base) < workers ? (size_t)(tasks-base) : workers;
+  if (result.execution.scratch_bytes > budget) { rc = 1; goto done; }
+  for (size_t base = 0; base < tasks;) {
+    size_t count = tasks-base < workers ? tasks-base : workers;
     for (size_t i = 0; i < count; ++i) {
-      matrix_job *j = &jobs[i];
-      j->row = ((base+(int64_t)i)/grid[1])*out->chunkshape[0];
-      j->col = ((base+(int64_t)i)%grid[1])*out->chunkshape[1];
-      j->rows = out->shape[0]-j->row < out->chunkshape[0] ? out->shape[0]-j->row : out->chunkshape[0];
-      j->cols = out->shape[1]-j->col < out->chunkshape[1] ? out->shape[1]-j->col : out->chunkshape[1];
+      size_t index = base+i;
+      for (int d = out.ndim; d-- > 0;) {
+        jobs[i].start[d] = (int64_t)(index%(size_t)grid[d])*chunks[d]; index /= (size_t)grid[d];
+        int64_t remain = out.shape[d]-jobs[i].start[d];
+        jobs[i].extent[d] = remain < chunks[d] ? remain : chunks[d];
+      }
     }
-    rc = blosc2_run_parallel((int16_t)count, matrix_chunk, sizeof(*jobs), jobs);
+    rc = blosc2_run_parallel((int16_t)count,matrix_chunk,sizeof(*jobs),jobs);
     if (rc < 0) goto done;
     for (size_t i = 0; i < count; ++i) if (jobs[i].status < 0) { rc = jobs[i].status; goto done; }
     for (size_t i = 0; i < count; ++i) {
-      int64_t updated = blosc2_schunk_update_chunk(out->sc, base+(int64_t)i, jobs[i].encoded, true);
-      if (updated < 0) { rc = (int)updated; goto done; }
-      result.tasks++; result.kernel_calls += jobs[i].calls; result.gathered_bytes += jobs[i].gathered;
+      if (out.array) {
+        int64_t updated = blosc2_schunk_update_chunk(out.array->sc,(int64_t)(base+i),jobs[i].encoded,true);
+        if (updated < 0) { rc = (int)updated; goto done; }
+      }
+      result.execution.tasks++; result.execution.kernel_calls += jobs[i].calls;
+      result.execution.gathered_bytes += jobs[i].gathered;
     }
-    base += (int64_t)count;
+    base += count;
   }
 done:
   for (size_t i = 0; i < workers; ++i) {
-    matrix_reader *readers[2] = {&jobs[i].left, &jobs[i].right};
+    matrix_reader *readers[2] = {&jobs[i].left,&jobs[i].right};
     for (int s = 0; s < 2; ++s) {
       size_t decodes = b2nd_field_reader_decodes(readers[s]->reader);
-      result.decodes += decodes;
-      result.decoded_bytes += decodes*cache_min[s];
+      result.execution.decodes += decodes; result.execution.decoded_bytes += decodes*cache_min[s];
       b2nd_field_reader_free(readers[s]->reader);
     }
     if (jobs[i].compressor) blosc2_free_ctx(jobs[i].compressor);
     free(jobs[i].scratch);
   }
-  for (int i = 0; i < 2; ++i) if (lock_live[i]) blosc2_pthread_mutex_destroy(&locks[i]);
+  for (int s = 0; s < 2; ++s) if (lock_live[s]) blosc2_pthread_mutex_destroy(&locks[s]);
   if (report) *report = result;
+  return rc;
+}
+
+static b2nd_matmul_view array_view(b2nd_array_t *array) {
+  b2nd_matmul_view v = {0}; v.array = array;
+  if (!array || !float_width(array)) return v;
+  v.ndim = array->ndim; v.typesize = array->sc->typesize;
+  int64_t stride = v.typesize;
+  for (int d = v.ndim; d-- > 0;) {
+    v.shape[d] = array->shape[d]; v.strides[d] = stride;
+    if (!blosc2_checked_mul_i64_nonneg(stride,v.shape[d],&stride)) { v.typesize = 0; break; }
+  }
+  return v;
+}
+
+int b2nd_matmul_float(const b2nd_matmul_source *left, const b2nd_matmul_source *right,
+    b2nd_array_t *out, const b2nd_matmul_options *options, b2nd_matmul_report *report) {
+  if (report) memset(report,0,sizeof(*report));
+  if (!left || !right || !out || out->ndim != 2 ||
+      (left->array && left->array->ndim != 2) || (right->array && right->array->ndim != 2))
+    return BLOSC2_ERROR_INVALID_PARAM;
+  b2nd_matmul_view sources[2], target = array_view(out);
+  const b2nd_matmul_source *original[2] = {left,right};
+  for (int s = 0; s < 2; ++s) {
+    if (original[s]->array) sources[s] = array_view(original[s]->array);
+    else {
+      memset(&sources[s],0,sizeof(sources[s]));
+      sources[s].data = (void *)original[s]->data; sources[s].nbytes = original[s]->nbytes;
+      sources[s].ndim = 2; sources[s].typesize = original[s]->typesize;
+      memcpy(sources[s].shape,original[s]->shape,sizeof(original[s]->shape));
+      sources[s].strides[1] = sources[s].typesize;
+      if (!blosc2_checked_mul_i64_nonneg(sources[s].shape[1],sources[s].typesize,&sources[s].strides[0]))
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+  }
+  b2nd_matmul_view_report result;
+  int rc = b2nd_matmul_float_views(&sources[0],&sources[1],&target,options,&result);
+  if (report) *report = result.execution;
   return rc;
 }

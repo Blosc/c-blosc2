@@ -276,8 +276,20 @@ a contiguous native-endian resident buffer with its shape and byte capacity.
 Both operands and the preallocated two-dimensional output have the same dtype.
 Input and output chunk/block grids may differ. Promote vectors to ``(1, K)``
 or ``(K, 1)``; singleton output axes select dedicated GEMV kernels. An empty
-inner dimension writes zeros. Batched, mixed-dtype and strided resident inputs
-remain outside this API revision.
+inner dimension writes zeros. This original interface and its structs retain
+their ABI.
+
+``B2ND_MATMUL_VIEWS_API`` revision 1 adds ``b2nd_matmul_float_views``. Byte-strided
+views admit negative, gapped, Fortran and broadcast resident layouts, compressed
+axis permutations, and leading batch broadcasting without whole-operand copies.
+A resident view specifies the owning allocation's base, capacity and offset;
+compressed strides address the array's logical C-order bytes. All extents and
+broadcast dimensions are checked before writes. Inputs are read-only and output
+must be distinct. Resident output must be contiguous. Compressed output can
+insert singleton matrix axes while keeping its stored scalar/vector shape.
+The maximum logical rank is ``B2ND_MAX_DIM + 1`` for vector normalization;
+compressed arrays retain the ordinary ``B2ND_MAX_DIM`` limit. Both operands and
+output still require the same native-endian float32/64 dtype.
 
 Zero-initialized options select the output compression worker allowance and a
 64 MiB combined budget for panels, decoded caches, reader metadata and output
@@ -293,11 +305,16 @@ initialization probes platform library names; clients can register explicit
 library paths before initializing. Python retains its existing discovery and
 backend controls. Backend configuration must stay fixed during execution.
 Accelerate and MKL use a per-thread single-thread policy, restored on return,
-while C schedules output chunks. OpenBLAS without a local thread limiter runs
-one outer job when its configured thread count fits the requested allowance.
-Unknown or oversized BLAS thread pools use the portable kernel. The execution
+while C schedules output chunks. On glibc Linux, a compatible shared OpenBLAS
+provider is loaded into a private linker namespace and that private pool is set
+to one thread. The process's existing provider and NumPy settings are unchanged.
+If isolation is unavailable, OpenBLAS runs one outer job when its configured
+thread count fits the allowance; unknown or oversized pools use portable C. The execution
 report records the effective backend, workers, kernel calls, decode/gather
-volume and accounted scratch.
+volume and accounted scratch. The view report also records effective BLAS
+threads and whether an isolated provider was admitted. Matrix readers bound
+transposed/batch reuse by the same combined scratch budget. Aligned contiguous
+resident vector dots read their inputs directly; other views use bounded packing.
 
 Accumulation stays in the input precision. BLAS implementations and changed
 panel boundaries can change low-order bits; neither bitwise NumPy agreement

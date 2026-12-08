@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #include <stdint.h>
 
+int b2nd_field_reader_open_matrix(b2nd_array_t *array, size_t width, size_t budget,
+                                  b2nd_field_reader_t **out);
 int b2nd_field_reader_read_range(b2nd_field_reader_t *reader, size_t start, size_t count,
                                   void *dst, size_t capacity);
 int b2nd_field_reader_private_decoder(b2nd_field_reader_t *reader);

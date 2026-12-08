@@ -2,6 +2,8 @@
 #define B2ND_BLAS_PRIVATE_H
 #include "b2nd_matmul.h"
 
+int b2nd_blas_threads(int backend);
+bool b2nd_blas_isolated(void);
 int b2nd_blas_admit(int backend, int allowance, size_t *workers);
 int b2nd_blas_thread_enter(int backend);
 void b2nd_blas_thread_leave(int backend, int previous);

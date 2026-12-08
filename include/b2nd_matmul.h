@@ -83,6 +83,40 @@ BLOSC_EXPORT int b2nd_matmul_float(const b2nd_matmul_source *left,
     const b2nd_matmul_source *right, b2nd_array_t *out,
     const b2nd_matmul_options *options, b2nd_matmul_report *report);
 
+/** Additive view API: v1 structs and b2nd_matmul_float remain ABI-compatible. */
+#define B2ND_MATMUL_VIEWS_API 1
+#define B2ND_MATMUL_MAX_DIM (B2ND_MAX_DIM + 1)
+
+/** Byte-strided native-endian float view, including broadcast/negative strides.
+ * array borrows compressed storage; offsets/strides then address its logical
+ * C-order bytes. Otherwise data/nbytes bound a resident owning allocation.
+ * Input views are read-only. Resident output must be writable and distinct.
+ * Compressed output may insert singleton matrix axes without changing its
+ * stored public shape (for vector and grouped dot products). */
+typedef struct {
+  b2nd_array_t *array;
+  void *data;
+  size_t nbytes, offset;
+  int32_t typesize;
+  int8_t ndim;
+  int64_t shape[B2ND_MATMUL_MAX_DIM], strides[B2ND_MATMUL_MAX_DIM];
+} b2nd_matmul_view;
+
+typedef struct {
+  b2nd_matmul_report execution;
+  int blas_threads;
+  bool isolated_blas;
+} b2nd_matmul_view_report;
+
+/** One C request for batched/broadcast matmul of rank >= 2 views. Source axes
+ * may be permuted without materialization. All view extents and broadcast
+ * shapes are checked before writes. Numerical, budget and error contracts are
+ * those of b2nd_matmul_float. Resident output is partitioned by C; compressed
+ * output uses complete physical chunks. */
+BLOSC_EXPORT int b2nd_matmul_float_views(const b2nd_matmul_view *left,
+    const b2nd_matmul_view *right, const b2nd_matmul_view *out,
+    const b2nd_matmul_options *options, b2nd_matmul_view_report *report);
+
 #ifdef __cplusplus
 }
 #endif

@@ -22,9 +22,7 @@
 
 #include <assert.h>
 #include <stdint.h>
-#if defined(BLOSC_STRICT_ALIGN)
 #include <string.h>
-#endif
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #endif
@@ -38,24 +36,12 @@
 
 
 static inline unsigned char *copy_2_bytes(unsigned char *out, const unsigned char *from) {
-#if defined(BLOSC_STRICT_ALIGN)
-  uint16_t chunk;
-  memcpy(&chunk, from, 2);
-  memcpy(out, &chunk, 2);
-#else
-  *(uint16_t *) out = *(uint16_t *) from;
-#endif
+  memcpy(out, from, 2);
   return out + 2;
 }
 
 static inline unsigned char *copy_4_bytes(unsigned char *out, const unsigned char *from) {
-#if defined(BLOSC_STRICT_ALIGN)
-  uint32_t chunk;
-  memcpy(&chunk, from, 4);
-  memcpy(out, &chunk, 4);
-#else
-  *(uint32_t *) out = *(uint32_t *) from;
-#endif
+  memcpy(out, from, 4);
   return out + 4;
 }
 
@@ -87,13 +73,7 @@ static inline unsigned char *copy_7_bytes(unsigned char *out, const unsigned cha
 #endif
 
 static inline unsigned char *copy_8_bytes(unsigned char *out, const unsigned char *from) {
-#if defined(BLOSC_STRICT_ALIGN)
-  uint64_t chunk;
-  memcpy(&chunk, from, 8);
-  memcpy(out, &chunk, 8);
-#else
-  *(uint64_t *) out = *(uint64_t *) from;
-#endif
+  memcpy(out, from, 8);
   return out + 8;
 }
 
@@ -108,9 +88,9 @@ static inline unsigned char *copy_16_bytes(unsigned char *out, const unsigned ch
   vst1q_u8(out, vld1q_u8(from));
   out += 16;
 #elif !defined(BLOSC_STRICT_ALIGN)
-  *(uint64_t*)out = *(uint64_t*)from;
+  memcpy(out, from, 8);
    from += 8; out += 8;
-   *(uint64_t*)out = *(uint64_t*)from;
+   memcpy(out, from, 8);
    from += 8; out += 8;
 #else
    int i;
@@ -142,13 +122,13 @@ static inline unsigned char *copy_32_bytes(unsigned char *out, const unsigned ch
   vst1q_u8(out + 16, v1);
   out += 32;
 #elif !defined(BLOSC_STRICT_ALIGN)
-  *(uint64_t*)out = *(uint64_t*)from;
+  memcpy(out, from, 8);
   from += 8; out += 8;
-  *(uint64_t*)out = *(uint64_t*)from;
+  memcpy(out, from, 8);
   from += 8; out += 8;
-  *(uint64_t*)out = *(uint64_t*)from;
+  memcpy(out, from, 8);
   from += 8; out += 8;
-  *(uint64_t*)out = *(uint64_t*)from;
+  memcpy(out, from, 8);
   from += 8; out += 8;
 #else
   int i;
