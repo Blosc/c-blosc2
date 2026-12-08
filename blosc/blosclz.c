@@ -1194,38 +1194,32 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
           uint64_t diff = seq ^ blosclz_readu64(ref);
           if ((diff & BLOSCLZ_PREFIX6_MASK) == 0) {
             uint8_t *orig_anchor = anchor;
+            /* distance is biased */
+            distance--;
+
+            /* get runs or matches; zero distance means a run */
+            if (BLOSCLZ_UNLIKELY(!distance)) {
+              ip = get_run_fast(anchor + 4, ip_bound, ref + 4);
+            }
+#if !BLOSCLZ_BIG_ENDIAN && defined(BLOSCLZ_HAVE_CTZ64)
+            else if (diff != 0) {
+              ip = anchor + (blosclz_ctz64(diff) >> 3) + 1;
+            }
+            else {
+              ip = get_match_fast(anchor + 8, ip_bound, ref + 8);
+            }
+#else
+            else {
+              ip = get_match_fast(anchor + 6, ip_bound, ref + 6);
+            }
+#endif
+
             /* Recover bytes skipped when a larger step lands inside a match. */
             if (BLOSCLZ_UNLIKELY(anchor > back_limit && ref > ibase && anchor[-1] == ref[-1])) {
               do {
                 anchor--;
                 ref--;
               } while (anchor > back_limit && ref > ibase && anchor[-1] == ref[-1]);
-              distance--;
-              if (BLOSCLZ_UNLIKELY(!distance)) {
-                ip = get_run_fast(anchor + 4, ip_bound, ref + 4);
-              } else {
-                ip = get_match_fast(anchor + 6, ip_bound, ref + 6);
-              }
-            } else {
-              /* distance is biased */
-              distance--;
-
-              /* get runs or matches; zero distance means a run */
-              if (BLOSCLZ_UNLIKELY(!distance)) {
-                ip = get_run_fast(anchor + 4, ip_bound, ref + 4);
-              }
-#if !BLOSCLZ_BIG_ENDIAN && defined(BLOSCLZ_HAVE_CTZ64)
-              else if (diff != 0) {
-                ip = anchor + (blosclz_ctz64(diff) >> 3) + 1;
-              }
-              else {
-                ip = get_match_fast(anchor + 8, ip_bound, ref + 8);
-              }
-#else
-              else {
-                ip = get_match_fast(anchor + 6, ip_bound, ref + 6);
-              }
-#endif
             }
 
             /* length is biased, '1' means a match of 3 bytes */
