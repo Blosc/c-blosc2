@@ -62,6 +62,10 @@ typedef void (*b2nd_cblas_dgemv_fn)(int, int, int, int, double, const double *, 
                                      const double *, int, double, double *, int);
 typedef float (*b2nd_cblas_sdot_fn)(int, const float *, int, const float *, int);
 typedef double (*b2nd_cblas_ddot_fn)(int, const double *, int, const double *, int);
+static unsigned (*g_accelerate_get_threads)(void);
+static int (*g_accelerate_set_threads)(unsigned);
+static int (*g_mkl_local_threads)(int);
+static int (*g_openblas_threads)(void);
 static b2nd_cblas_sdot_fn g_sdot;
 static b2nd_cblas_ddot_fn g_ddot;
 static b2nd_cblas_sgemv_fn g_sgemv;
@@ -84,12 +88,37 @@ static void *g_b2nd_cblas_handle = NULL;
 static b2nd_cblas_sgemm_fn g_b2nd_cblas_sgemm = NULL;
 static b2nd_cblas_dgemm_fn g_b2nd_cblas_dgemm = NULL;
 
+static void load_cblas_symbols(void *handle) {
+#if defined(_WIN32)
+#define SYMBOL(name) (void *)GetProcAddress((HMODULE)handle, name)
+#else
+#define SYMBOL(name) dlsym(handle, name)
+#endif
+    g_b2nd_cblas_sgemm = (b2nd_cblas_sgemm_fn)SYMBOL("cblas_sgemm");
+    g_b2nd_cblas_dgemm = (b2nd_cblas_dgemm_fn)SYMBOL("cblas_dgemm");
+    g_sgemv = (b2nd_cblas_sgemv_fn)SYMBOL("cblas_sgemv");
+    g_dgemv = (b2nd_cblas_dgemv_fn)SYMBOL("cblas_dgemv");
+    g_sdot = (b2nd_cblas_sdot_fn)SYMBOL("cblas_sdot");
+    g_ddot = (b2nd_cblas_ddot_fn)SYMBOL("cblas_ddot");
+    g_mkl_local_threads = (int (*)(int))SYMBOL("mkl_set_num_threads_local");
+    g_openblas_threads = (int (*)(void))SYMBOL("openblas_get_num_threads");
+#undef SYMBOL
+}
+
+#if defined(__APPLE__)
+static void load_accelerate_controls(void) {
+    g_accelerate_get_threads = (unsigned (*)(void))dlsym(RTLD_DEFAULT,"BLASGetThreading");
+    g_accelerate_set_threads = (int (*)(unsigned))dlsym(RTLD_DEFAULT,"BLASSetThreading");
+}
+#endif
+
 static void b2nd_reset_cblas_state(void) {
     g_b2nd_cblas_initialized = 0;
     g_b2nd_cblas_available = 0;
     g_blas_isolated = false;
     g_b2nd_cblas_path = NULL;
     g_sdot = NULL; g_ddot = NULL;
+    g_mkl_local_threads = NULL; g_openblas_threads = NULL;
     g_sgemv = NULL;
     g_dgemv = NULL;
     g_b2nd_cblas_sgemm = NULL;
@@ -176,19 +205,7 @@ static int init_cblas(void) {
             BLOSC_TRACE_INFO("matmul cblas reject: failed to load %s", g_b2nd_cblas_candidates[i]);
             continue;
         }
-        g_b2nd_cblas_sgemm = (b2nd_cblas_sgemm_fn)GetProcAddress(handle, "cblas_sgemm");
-        g_b2nd_cblas_dgemm = (b2nd_cblas_dgemm_fn)GetProcAddress(handle, "cblas_dgemm");
-#if defined(_WIN32)
-        g_sdot = (b2nd_cblas_sdot_fn)GetProcAddress(handle, "cblas_sdot");
-        g_ddot = (b2nd_cblas_ddot_fn)GetProcAddress(handle, "cblas_ddot");
-        g_sgemv = (b2nd_cblas_sgemv_fn)GetProcAddress(handle, "cblas_sgemv");
-        g_dgemv = (b2nd_cblas_dgemv_fn)GetProcAddress(handle, "cblas_dgemv");
-#else
-        g_sdot = (b2nd_cblas_sdot_fn)dlsym(handle, "cblas_sdot");
-        g_ddot = (b2nd_cblas_ddot_fn)dlsym(handle, "cblas_ddot");
-        g_sgemv = (b2nd_cblas_sgemv_fn)dlsym(handle, "cblas_sgemv");
-        g_dgemv = (b2nd_cblas_dgemv_fn)dlsym(handle, "cblas_dgemv");
-#endif
+        load_cblas_symbols(handle);
         if (g_b2nd_cblas_sgemm != NULL && g_b2nd_cblas_dgemm != NULL) {
             g_b2nd_cblas_handle = handle;
             g_b2nd_cblas_path = g_b2nd_cblas_candidates[i];
@@ -213,19 +230,7 @@ static int init_cblas(void) {
             g_blas_isolated = true;
         }
 #endif
-        g_b2nd_cblas_sgemm = (b2nd_cblas_sgemm_fn)dlsym(handle, "cblas_sgemm");
-        g_b2nd_cblas_dgemm = (b2nd_cblas_dgemm_fn)dlsym(handle, "cblas_dgemm");
-#if defined(_WIN32)
-        g_sdot = (b2nd_cblas_sdot_fn)GetProcAddress(handle, "cblas_sdot");
-        g_ddot = (b2nd_cblas_ddot_fn)GetProcAddress(handle, "cblas_ddot");
-        g_sgemv = (b2nd_cblas_sgemv_fn)GetProcAddress(handle, "cblas_sgemv");
-        g_dgemv = (b2nd_cblas_dgemv_fn)GetProcAddress(handle, "cblas_dgemv");
-#else
-        g_sdot = (b2nd_cblas_sdot_fn)dlsym(handle, "cblas_sdot");
-        g_ddot = (b2nd_cblas_ddot_fn)dlsym(handle, "cblas_ddot");
-        g_sgemv = (b2nd_cblas_sgemv_fn)dlsym(handle, "cblas_sgemv");
-        g_dgemv = (b2nd_cblas_dgemv_fn)dlsym(handle, "cblas_dgemv");
-#endif
+        load_cblas_symbols(handle);
         if (g_b2nd_cblas_sgemm != NULL && g_b2nd_cblas_dgemm != NULL) {
             g_b2nd_cblas_handle = handle;
             g_b2nd_cblas_path = g_b2nd_cblas_candidates[i];
@@ -407,22 +412,18 @@ int b2nd_gemm_cblas_f64(const double *A, const double *B, double *C, int M, int 
 
 #include "b2nd-blas.h"
 
-static void *blas_symbol(const char *name) {
-#if defined(_WIN32)
-    return g_b2nd_cblas_handle ? (void *)GetProcAddress(g_b2nd_cblas_handle, name) : NULL;
-#else
-    return dlsym(g_b2nd_cblas_handle ? g_b2nd_cblas_handle : RTLD_DEFAULT, name);
-#endif
-}
-
 int b2nd_blas_admit(int backend, int allowance, size_t *workers) {
     if (backend == B2_MATMUL_BACKEND_ACCELERATE) {
-        if (!blas_symbol("BLASSetThreading") || !blas_symbol("BLASGetThreading"))
+#if defined(__APPLE__)
+        static pthread_once_t once = PTHREAD_ONCE_INIT;
+        pthread_once(&once,load_accelerate_controls);
+#endif
+        if (!g_accelerate_set_threads || !g_accelerate_get_threads)
             return B2_MATMUL_BACKEND_NAIVE;
     } else if (backend == B2_MATMUL_BACKEND_CBLAS) {
         if (!g_sgemv || !g_dgemv) return B2_MATMUL_BACKEND_NAIVE;
-        if (!g_blas_isolated && !blas_symbol("mkl_set_num_threads_local")) {
-            int (*get_threads)(void) = (int (*)(void))blas_symbol("openblas_get_num_threads");
+        if (!g_blas_isolated && !g_mkl_local_threads) {
+            int (*get_threads)(void) = g_openblas_threads;
             /* shortcut: providers without a thread-local limit run one tile job;
              * add their local API before allowing nested BLAS parallelism. */
             if (!get_threads || get_threads() < 1 || get_threads() > allowance)
@@ -435,14 +436,11 @@ int b2nd_blas_admit(int backend, int allowance, size_t *workers) {
 
 int b2nd_blas_thread_enter(int backend) {
     if (backend == B2_MATMUL_BACKEND_ACCELERATE) {
-        unsigned (*get)(void) = (unsigned (*)(void))blas_symbol("BLASGetThreading");
-        int (*set)(unsigned) = (int (*)(unsigned))blas_symbol("BLASSetThreading");
-        int previous = (int)get();
-        return set(1) == 0 ? previous : -1;
+        int previous = (int)g_accelerate_get_threads();
+        return g_accelerate_set_threads(1) == 0 ? previous : -1;
     }
     if (backend == B2_MATMUL_BACKEND_CBLAS) {
-        int (*set)(int) = (int (*)(int))blas_symbol("mkl_set_num_threads_local");
-        if (set) return set(1);
+        if (g_mkl_local_threads) return g_mkl_local_threads(1);
     }
     return 0;
 }
@@ -450,12 +448,30 @@ int b2nd_blas_thread_enter(int backend) {
 void b2nd_blas_thread_leave(int backend, int previous) {
     if (previous < 0) return;
     if (backend == B2_MATMUL_BACKEND_ACCELERATE) {
-        int (*set)(unsigned) = (int (*)(unsigned))blas_symbol("BLASSetThreading");
-        set((unsigned)previous);
+        g_accelerate_set_threads((unsigned)previous);
     } else if (backend == B2_MATMUL_BACKEND_CBLAS) {
-        int (*set)(int) = (int (*)(int))blas_symbol("mkl_set_num_threads_local");
-        if (set) set(previous);
+        if (g_mkl_local_threads) g_mkl_local_threads(previous);
     }
+}
+
+void b2nd_blas_gemm_views(int backend, int width, int m, int k, int n,
+                          const void *a, int lda, bool transa,
+                          const void *b, int ldb, bool transb, void *c) {
+    int ta = transa ? B2_CBLAS_TRANS : B2_CBLAS_NO_TRANS;
+    int tb = transb ? B2_CBLAS_TRANS : B2_CBLAS_NO_TRANS;
+#if defined(__APPLE__)
+    if (backend == B2_MATMUL_BACKEND_ACCELERATE) {
+        if (width == 4) cblas_sgemm(CblasRowMajor, (enum CBLAS_TRANSPOSE)ta, (enum CBLAS_TRANSPOSE)tb,
+                                  m,n,k,1.0f,a,lda,b,ldb,1.0f,c,n);
+        else cblas_dgemm(CblasRowMajor, (enum CBLAS_TRANSPOSE)ta, (enum CBLAS_TRANSPOSE)tb,
+                        m,n,k,1.0,a,lda,b,ldb,1.0,c,n);
+        return;
+    }
+#else
+    (void)backend;
+#endif
+    if (width == 4) g_b2nd_cblas_sgemm(B2_CBLAS_ROW_MAJOR,ta,tb,m,n,k,1.0f,a,lda,b,ldb,1.0f,c,n);
+    else g_b2nd_cblas_dgemm(B2_CBLAS_ROW_MAJOR,ta,tb,m,n,k,1.0,a,lda,b,ldb,1.0,c,n);
 }
 
 void b2nd_blas_multiply(int backend, int width, int m, int k, int n,
@@ -514,8 +530,8 @@ void b2nd_blas_multiply(int backend, int width, int m, int k, int n,
 
 int b2nd_blas_threads(int backend) {
     if (backend == B2_MATMUL_BACKEND_CBLAS && !g_blas_isolated &&
-        !blas_symbol("mkl_set_num_threads_local")) {
-        int (*get)(void) = (int (*)(void))blas_symbol("openblas_get_num_threads");
+        !g_mkl_local_threads) {
+        int (*get)(void) = g_openblas_threads;
         return get ? get() : 0;
     }
     return 1;

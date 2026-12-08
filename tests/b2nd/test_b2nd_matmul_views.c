@@ -85,6 +85,16 @@ static int strided(int width, int compressed) {
   b2nd_matmul_view z = view(c,35*(size_t)width,2,cshape,width);
   x.shape[0] = 7; x.shape[1] = 9; x.strides[0] = width; x.strides[1] = -7*width; x.offset = 56*(size_t)width;
   if (compressed) { x.array = aa; y.array = bb; }
+  x.strides[1] = 7*width; x.offset = 0;
+  b2nd_matmul_view_report report;
+  CHECK(b2nd_matmul_float_views(&x,&y,&z,NULL,&report) == 0);
+  if (!compressed && report.execution.backend != B2_MATMUL_BACKEND_NAIVE) CHECK(report.execution.gathered_bytes == 0);
+  for (int m = 0; m < 7; ++m) for (int n = 0; n < 5; ++n) {
+    double expected = 0;
+    for (int k = 0; k < 9; ++k) expected += value(a,width,k*7+m)*value(b,width,k*5+n);
+    CHECK(value(c,width,m*5+n) == expected);
+  }
+  x.strides[1] = -7*width; x.offset = 56*(size_t)width;
   CHECK(b2nd_matmul_float_views(&x,&y,&z,NULL,NULL) == 0);
   for (int m = 0; m < 7; ++m) for (int n = 0; n < 5; ++n) {
     double expected = 0;

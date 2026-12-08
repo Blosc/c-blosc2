@@ -314,7 +314,9 @@ report records the effective backend, workers, kernel calls, decode/gather
 volume and accounted scratch. The view report also records effective BLAS
 threads and whether an isolated provider was admitted. Matrix readers bound
 transposed/batch reuse by the same combined scratch budget. Aligned contiguous
-resident vector dots read their inputs directly; other views use bounded packing.
+resident vector dots and supported dense resident GEMM layouts read inputs
+directly; other views use bounded packing. Provider thread controls are resolved
+once, avoiding symbol searches inside each request and job.
 
 Accumulation stays in the input precision. BLAS implementations and changed
 panel boundaries can change low-order bits; neither bitwise NumPy agreement

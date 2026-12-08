@@ -122,6 +122,10 @@ static size_t batch_offset(const b2nd_matmul_view *v, const int64_t *coords, int
   return byte;
 }
 
+static inline void copy_value(void *out, const void *in, int width) {
+  if (width == 4) memcpy(out,in,4); else memcpy(out,in,8);
+}
+
 static int read_panel(matrix_reader *r, size_t base, int64_t row, int64_t col,
                       int rows, int cols, void *dst, int width) {
   const b2nd_matmul_view *v = &r->view;
@@ -133,6 +137,16 @@ static int read_panel(matrix_reader *r, size_t base, int64_t row, int64_t col,
     memcpy(dst,(const uint8_t *)v->data+base,count*width);
     return 0;
   }
+  if (!r->reader && v->strides[m] == width) {
+    for (int col0 = 0; col0 < cols; col0 += 16) for (int row0 = 0; row0 < rows; row0 += 16)
+      for (int j = col0; j < cols && j < col0+16; ++j) {
+        size_t byte = advance(base,j,v->strides[n]);
+        for (int i = row0; i < rows && i < row0+16; ++i)
+          copy_value((uint8_t *)dst+((size_t)i*cols+j)*width,
+                     (const uint8_t *)v->data+byte+(size_t)i*width,width);
+      }
+    return 0;
+  }
   if (r->reader && v->strides[m] == width && v->strides[n] > width && rows <= MATMUL_INNER) {
     /* Read the physical row once, then transpose the bounded panel. */
     uint8_t values[MATMUL_INNER*8];
@@ -141,7 +155,7 @@ static int read_panel(matrix_reader *r, size_t base, int64_t row, int64_t col,
       int rc = b2nd_field_reader_read_range(r->reader,byte/width,(size_t)rows,values,(size_t)rows*width);
       if (rc < 0) return rc;
       for (int i = 0; i < rows; ++i)
-        memcpy((uint8_t *)dst+((size_t)i*cols+j)*width,values+(size_t)i*width,(size_t)width);
+        copy_value((uint8_t *)dst+((size_t)i*cols+j)*width,values+(size_t)i*width,width);
     }
     return 0;
   }
@@ -160,9 +174,23 @@ static int read_panel(matrix_reader *r, size_t base, int64_t row, int64_t col,
       int rc = b2nd_field_reader_read(r->reader,indices,(size_t)cols,target,(size_t)cols*width);
       if (rc < 0) return rc;
     } else for (int j = 0; j < cols; ++j)
-      memcpy(target+(size_t)j*width,(const uint8_t *)v->data+advance(byte,j,v->strides[n]),(size_t)width);
+      copy_value(target+(size_t)j*width,(const uint8_t *)v->data+advance(byte,j,v->strides[n]),width);
   }
   return 0;
+}
+
+static bool blas_layout(const b2nd_matmul_view *v, size_t byte, int *leading, bool *transpose) {
+  if (v->array || ((uintptr_t)v->data+byte)%v->typesize) return false;
+  int row = v->ndim-2, col = row+1;
+  int64_t stride, count;
+  if (v->strides[col] == v->typesize) {
+    *transpose = false; stride = v->strides[row]; count = v->shape[col];
+  } else if (v->strides[row] == v->typesize) {
+    *transpose = true; stride = v->strides[col]; count = v->shape[row];
+  } else return false;
+  if (stride <= 0 || stride%v->typesize || stride/v->typesize < count || stride/v->typesize > INT_MAX) return false;
+  *leading = (int)(stride/v->typesize);
+  return true;
 }
 
 static void matrix_chunk(void *opaque) {
@@ -198,6 +226,9 @@ static void matrix_chunk(void *opaque) {
         size_t bbyte = advance(right,job->start[n_axis]+col,job->right.view.strides[job->right.view.ndim-1]);
         direct_dot = direct_dot && ((uintptr_t)job->left.view.data+abyte)%width == 0 &&
                                   ((uintptr_t)job->right.view.data+bbyte)%width == 0;
+        int lda = 0, ldb = 0; bool transa = false, transb = false;
+        bool direct_gemm = m > 1 && n > 1 && job->backend != B2_MATMUL_BACKEND_NAIVE &&
+            blas_layout(&job->left.view,abyte,&lda,&transa) && blas_layout(&job->right.view,bbyte,&ldb,&transb);
         int step = direct_dot ? INT_MAX : job->tile_k;
         for (int64_t inner = 0; inner < job->inner;) {
           int k = (int)(job->inner-inner < step ? job->inner-inner : step);
@@ -205,6 +236,9 @@ static void matrix_chunk(void *opaque) {
           if (direct_dot) {
             a = (const uint8_t *)job->left.view.data+abyte+(size_t)inner*width;
             b = (const uint8_t *)job->right.view.data+bbyte+(size_t)inner*width;
+          } else if (direct_gemm) {
+            a = (const uint8_t *)job->left.view.data+advance(abyte,inner,job->left.view.strides[job->left.view.ndim-1]);
+            b = (const uint8_t *)job->right.view.data+advance(bbyte,inner,job->right.view.strides[job->right.view.ndim-2]);
           } else {
             job->status = read_panel(&job->left,left,job->start[m_axis]+row,inner,m,k,job->a,width);
             if (job->status < 0) goto done;
@@ -212,7 +246,8 @@ static void matrix_chunk(void *opaque) {
             if (job->status < 0) goto done;
             job->gathered += ((size_t)m*k+(size_t)k*n)*width;
           }
-          b2nd_blas_multiply(job->backend,width,m,k,n,a,b,job->c);
+          if (direct_gemm) b2nd_blas_gemm_views(job->backend,width,m,k,n,a,lda,transa,b,ldb,transb,job->c);
+          else b2nd_blas_multiply(job->backend,width,m,k,n,a,b,job->c);
           job->calls++;
           inner += k;
         }
@@ -345,7 +380,7 @@ int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view
   if (n > chunks[out.ndim-1]) n = (int)chunks[out.ndim-1];
   if (m > out.shape[out.ndim-2]) m = (int)out.shape[out.ndim-2];
   if (n > out.shape[out.ndim-1]) n = (int)out.shape[out.ndim-1];
-  int k = result.execution.gemv ? MATMUL_INNER : MATMUL_TILE;
+  int k = result.execution.gemv || (!src[0].array && !src[1].array) ? MATMUL_INNER : MATMUL_TILE;
   if (out.shape[out.ndim-2] == 1 && out.shape[out.ndim-1] == 1 &&
       src[0].strides[src[0].ndim-1] == width && src[1].strides[src[1].ndim-2] == width)
     k = 32768;
