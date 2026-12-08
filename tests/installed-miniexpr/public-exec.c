@@ -1393,7 +1393,7 @@ static void check_group_counts(void) {
   double reduced[5];
   assert(b2nd_group_sum_mean(keys, values, NULL, false, true, groups, reduced, 5, &found, 1) < 0 && !found);
   assert(b2nd_group_sum_mean(keys, values, NULL, false, true, groups, reduced, 5, &found, 1024) == 0);
-  assert(found == 3 && reduced[0] == 0 && reduced[1] == 5 && reduced[2] == 4);
+  assert(found == 3 && isnan(reduced[0]) && reduced[1] == 5 && reduced[2] == 4);
   assert(b2nd_group_sum_mean(keys, values, NULL, true, true, groups, reduced, 5, &found, 1024) == 0);
   assert(isnan(reduced[0]) && reduced[1] == 5 && reduced[2] == 4);
   assert(b2nd_group_sum_mean(keys, values, NULL, false, false, groups, reduced, 5, &found, 1024) == 0);
@@ -1407,7 +1407,7 @@ static void check_group_counts(void) {
   assert(b2nd_group_counts(keys, values, live, groups, counts, 5, &found, 1024) == 0);
   assert(found == 2 && groups[0] == 3 && groups[1] == 7 && counts[0] == 0 && counts[1] == 1);
   assert(b2nd_group_sum_mean(keys, values, live, false, true, groups, reduced, 5, &found, 1024) == 0);
-  assert(found == 2 && groups[0] == 3 && groups[1] == 7 && reduced[0] == 0 && reduced[1] == 5);
+  assert(found == 2 && groups[0] == 3 && groups[1] == 7 && isnan(reduced[0]) && reduced[1] == 5);
   b2nd_free(live);
   b2nd_free(values);
   b2nd_free(keys);

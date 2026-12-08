@@ -223,7 +223,7 @@ emit:
     if (!(operation ? present[key] : histogram[key])) continue;
     groups[*ngroups] = (uint16_t)key;
     uint64_t count = histogram[key] - (values != NULL && !operation);
-    if (operation) results[*ngroups] = operation == 2 ? (count ? sums[key] / (double)count : NAN) : sums[key];
+    if (operation) results[*ngroups] = !count ? NAN : operation == 2 ? sums[key] / (double)count : sums[key];
     else counts[*ngroups] = (int64_t)count;
     (*ngroups)++;
   }

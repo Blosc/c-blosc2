@@ -318,7 +318,7 @@ BLOSC_EXPORT int b2nd_group_counts(b2nd_array_t *keys, b2nd_array_t *values, b2n
 
 #define B2ND_GROUP_SUM_MEAN_API 1
 /** Sum or mean native float64 values by uint8/uint16 key, in logical row order.
- * When skip_nan is true, all-NaN groups have sum zero and mean NaN. Otherwise
+ * When skip_nan is true, all-NaN groups have sum and mean NaN. Otherwise
  * NaN values participate in arithmetic and counts. A Boolean live
  * mask excludes rows entirely. Keys are returned in ascending order. Supply
  * room for min(number of rows, key domain size) keys and results. Decode
