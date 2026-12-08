@@ -20,6 +20,12 @@ and improved Cygwin and CMake integration.
 
 There are no public API, ABI, or on-disk format changes in this release.
 
+Special thanks to **Farkhalit Rida** ([@fr-manvi](https://github.com/fr-manvi))
+for the frame-size validation fixes
+([#889](https://github.com/Blosc/c-blosc2/pull/889)), and **H. Joe Lee**
+([@hyoklee](https://github.com/hyoklee)) for the Cygwin and parent-project
+build fixes ([#895](https://github.com/Blosc/c-blosc2/pull/895)).
+
 For more info, see the release notes in:
 
 https://github.com/Blosc/c-blosc2/blob/main/RELEASE_NOTES.md

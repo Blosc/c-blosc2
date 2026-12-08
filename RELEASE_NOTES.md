@@ -25,6 +25,13 @@ public API, ABI, or on-disk format changes.
 * **Cygwin CI coverage**. Add a dedicated Cygwin GCC job that builds with
   Cygwin's CMake and Ninja and runs the test suite.
 
+Thanks to our external contributors:
+
+* **Farkhalit Rida** ([@fr-manvi](https://github.com/fr-manvi)) for the
+  frame-size validation fixes ([#889](https://github.com/Blosc/c-blosc2/pull/889)).
+* **H. Joe Lee** ([@hyoklee](https://github.com/hyoklee)) for the Cygwin and
+  parent-project build fixes ([#895](https://github.com/Blosc/c-blosc2/pull/895)).
+
 Changes from 3.8.0 to 3.9.0
 ===========================
 
