@@ -4,7 +4,26 @@ Release notes for C-Blosc2
 Changes from 3.9.0 to 3.9.1
 ===========================
 
-#XXX version-specific blurb XXX#
+This is a performance, robustness, and portability release. There are no
+public API, ABI, or on-disk format changes.
+
+* **BloscLZ 2.7.1 performance improvements**. Speed up compression with
+  32 KiB hash tables at levels 7-9, fused loads, faster short-match handling,
+  bounded literal copies at all compression levels, and improved entropy
+  probing (skipped at level 9). Accelerate decompression with a fused
+  literal-match fast loop.
+* **Stricter frame-size validation**. Reject negative compressed sizes and
+  sizes that would overflow when added to a contiguous frame's header length.
+  Validate these fields when parsing headers, including empty and
+  variable-length frames, to prevent malformed frames from bypassing bounds
+  checks or overflowing later operations.
+* **Cygwin and parent-project build fixes**. Avoid calling the unavailable
+  `mincore()` on Cygwin; cache residency is treated as unknown instead.
+  Always build fetched zlib-ng statically, even when a parent project sets
+  `BUILD_SHARED_LIBS=ON`, and disable its tests without forcing the parent's
+  `BUILD_TESTING` cache setting off (#895).
+* **Cygwin CI coverage**. Add a dedicated Cygwin GCC job that builds with
+  Cygwin's CMake and Ninja and runs the test suite.
 
 Changes from 3.8.0 to 3.9.0
 ===========================
