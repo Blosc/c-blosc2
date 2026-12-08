@@ -1264,7 +1264,7 @@ emit_match:
     {
       size_t lit_len = (size_t)(anchor - lit_start);
       if (lit_len > 0) {
-        if (use_htab16 && lit_len < 32 && ip_bound - lit_start >= 31 && op_limit - op >= 33) {
+        if (lit_len < 32 && ip_bound - lit_start >= 31 && op_limit - op >= 33) {
           /* Use the spare capacity for a fixed-width copy of short literal runs. */
           *op++ = (uint8_t)(lit_len - 1);
           memcpy(op, lit_start, 32);
