@@ -1,24 +1,24 @@
-# Announcing C-Blosc2 3.9.0
+# Announcing C-Blosc2 3.9.1
 A fast, compressed, and persistent binary data store library for C.
 
 ## What is new?
 
-C-Blosc2 3.9.0 delivers a critical Zstandard 1.6.0 security update, new
-explicit flush APIs with frame close error propagation, BloscLZ branchless
-optimizations, and several important bug fixes.
+C-Blosc2 3.9.1 is a performance, robustness, and portability release, with
+faster BloscLZ compression and decompression, stricter frame-size validation,
+and improved Cygwin and CMake integration.
 
-- Updated bundled/fetched Zstandard to 1.6.0, fixing CVE-2026-124851 and other
-  memory-safety issues (legacy format support is now disabled by default).
-- Added `blosc2_schunk_flush()` and `b2nd_flush()` and propagated frame close
-  errors from `blosc2_schunk_free()` / `b2nd_free()` so delayed I/O errors on
-  `fsync()`/`close()` (such as NFS `EDQUOT` or `ENOSPC`) are caught reliably
-  (#848).
-- Made BloscLZ tagged hash-table lookups and short-match row selection
-  branchless for faster GCC compression and decompression, and fixed a
-  declaration-after-label portability issue for pre-C23 compilers.
-- Fixed super-chunk copy truncation for `typesize > 255` (#890), double-free of
-  `vlmetalayers` in `b2nd` views (#876), and ZFP compressed blocks smaller than
-  8 bytes when `ZFP_BIT_STREAM_WORD_SIZE < 64` (#893).
+- Updated BloscLZ to 2.7.1, with smaller hash tables at high compression
+  levels, faster short matches and literal copies, improved entropy probing,
+  and a fused literal-match decompression loop.
+- Reject malformed frame compressed sizes that are negative or would
+  overflow header-size arithmetic, including in empty and variable-length
+  frames.
+- Fixed Cygwin builds where `mincore()` is unavailable, ensured fetched
+  zlib-ng remains static in shared-library parent projects, and preserved
+  the parent's `BUILD_TESTING` cache setting (#895).
+- Added a dedicated Cygwin GCC build-and-test CI job.
+
+There are no public API, ABI, or on-disk format changes in this release.
 
 For more info, see the release notes in:
 
