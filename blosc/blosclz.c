@@ -1253,7 +1253,14 @@ emit_match:
     {
       size_t lit_len = (size_t)(anchor - lit_start);
       if (lit_len > 0) {
-        op = emit_literals(op, op_limit, lit_start, lit_len);
+        if (use_htab16 && lit_len < 32 && ip_bound - lit_start >= 31 && op_limit - op >= 33) {
+          /* Use the spare capacity for a fixed-width copy of short literal runs. */
+          *op++ = (uint8_t)(lit_len - 1);
+          memcpy(op, lit_start, 32);
+          op += lit_len;
+        } else {
+          op = emit_literals(op, op_limit, lit_start, lit_len);
+        }
         if (BLOSCLZ_UNLIKELY(op == NULL)) {
           goto out;
         }
