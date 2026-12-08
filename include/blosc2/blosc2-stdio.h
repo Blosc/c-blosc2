@@ -81,10 +81,10 @@ typedef struct {
   //!< The opening mode of the memory-mapped file (r, r+, w+ or c) similar to Numpy's np.memmap
   //!< (https://numpy.org/doc/stable/reference/generated/numpy.memmap.html). Set to r if the file should only be read,
   //!< r+ if you want to extend data to an existing file, w+ to create a new file and c to use an existing file as basis
-  //!<  but keep all modifications in-memory. On Windows, the size of the mapping cannot change in the c mode.
+  //!< but keep all modifications in-memory. On Windows (including Cygwin), c mode uses a fixed-size mapping.
   size_t initial_mapping_size;
-  //!< The initial size of the memory mapping used as a large enough write buffer for the r+, w+ and c modes (for
-  //!< Windows, only the r+ and w+ modes). On Windows, this will also be the size of the file while the file is opened.
+  //!< Initial write-buffer size for r+, w+ and c modes. On Windows (including Cygwin), only r+ and w+ use this
+  //!< setting, and the file grows to accommodate the mapping while open.
   //!< It will be truncated to the target size when the file is closed (e.g., when the schunk is destroyed),
   //!< unless the physical file size has changed externally, in which case the file is preserved.
   bool needs_free;

@@ -835,7 +835,7 @@ static char *check_mmap_destroy_external_growth(size_t mapping_size, int append_
   /* POSIX keeps the physical file at 4 bytes; Windows pads it to mapping_size.
      Check the appended bytes at their original offsets, including on Windows. */
   const char *appended = "abcdefghijklmnop";
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__CYGWIN__)
   long append_offset = (long)mapping_size;
 #else
   long append_offset = 4;
@@ -853,7 +853,7 @@ static char *check_mmap_destroy_external_growth(size_t mapping_size, int append_
   fseek(fcheck, 0, SEEK_END);
   long sz = ftell(fcheck);
   long expected_size = append_offset + append_size;
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__CYGWIN__)
   /* With no external append, Windows should still remove its mapping padding. */
   if (append_size == 0) expected_size = 4;
 #endif
