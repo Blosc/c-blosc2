@@ -157,3 +157,41 @@ jobs:
     - name: Run test cases
       run: ctest -C Release -j 4 --output-on-failure --max-width 120
       working-directory: ${{ matrix.build-dir || '.' }}
+
+  ci-cygwin:
+    name: Cygwin GCC
+    runs-on: windows-latest
+    env:
+      # Keep the checkout as the working directory and exclude native Windows tools.
+      CHERE_INVOKING: '1'
+      CYGWIN_NOWINPATH: '1'
+    defaults:
+      run:
+        shell: D:\cygwin\bin\bash.exe --login -o igncr -eo pipefail '{0}'
+    steps:
+    - name: Configure line endings
+      shell: pwsh
+      run: git config --global core.autocrlf input
+
+    - uses: actions/checkout@v7
+
+    - name: Install Cygwin
+      uses: cygwin/cygwin-install-action@v7
+      with:
+        install-dir: 'D:\cygwin'
+        packages: >-
+          ca-certificates cmake gcc-core gcc-g++ ninja
+
+    - name: Generate project files
+      run: >-
+        cmake -S . -B build-cygwin -G Ninja
+        -D CMAKE_BUILD_TYPE=Release -D BUILD_SHARED_LIBS=OFF
+        -D CMAKE_C_COMPILER=/usr/bin/gcc
+        -D CMAKE_CXX_COMPILER=/usr/bin/g++
+
+    - name: Compile source code
+      run: cmake --build build-cygwin --parallel 4
+
+    - name: Run test cases
+      run: ctest -C Release -j 4 --output-on-failure --max-width 120
+      working-directory: build-cygwin
