@@ -31,6 +31,28 @@ typedef struct {
   size_t calls, gathered;
 } matrix_job;
 
+typedef struct {
+  const uint8_t *left, *right;
+  int64_t length;
+  union { float f; double d; } sum;
+  size_t calls;
+  int width, backend, status;
+} dot_job;
+
+static void resident_dot_job(void *opaque) {
+  dot_job *job = opaque;
+  int previous = b2nd_blas_thread_enter(job->backend);
+  if (previous < 0) { job->status = BLOSC2_ERROR_FAILURE; return; }
+  job->sum.d = 0.0;
+  for (int64_t start = 0; start < job->length;) {
+    int count = job->length-start > INT_MAX ? INT_MAX : (int)(job->length-start);
+    b2nd_blas_multiply(job->backend,job->width,1,count,1,
+        job->left+(size_t)start*job->width,job->right+(size_t)start*job->width,&job->sum);
+    job->calls++; start += count;
+  }
+  b2nd_blas_thread_leave(job->backend,previous);
+}
+
 static int float_width(const b2nd_array_t *a) {
   if (!a || !a->sc || !a->dtype || a->ndim < 0 || a->ndim > B2ND_MAX_DIM ||
       a->dtype_format != DTYPE_NUMPY_FORMAT) return 0;
@@ -401,6 +423,14 @@ int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view
     if (!blosc2_checked_add_size(minimum,cache_min[s],&minimum)) return BLOSC2_ERROR_INVALID_PARAM;
   }
   if (minimum > budget) return 1;
+  bool direct_dot = !out.array && items == 1 && !src[0].array && !src[1].array &&
+      src[0].strides[src[0].ndim-1] == width && src[1].strides[src[1].ndim-2] == width &&
+      ((uintptr_t)src[0].data+src[0].offset)%width == 0 &&
+      ((uintptr_t)src[1].data+src[1].offset)%width == 0;
+  if (direct_dot) {
+    tasks = (size_t)(src[0].shape[src[0].ndim-1]/65536);
+    if (!tasks) tasks = 1;
+  }
   size_t workers = (size_t)threads < MATMUL_WORKERS ? (size_t)threads : MATMUL_WORKERS;
   if (workers > tasks) workers = tasks;
   if (workers > budget/minimum) workers = budget/minimum;
@@ -408,24 +438,30 @@ int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view
   result.execution.workers = workers;
   result.blas_threads = b2nd_blas_threads(result.execution.backend);
   result.isolated_blas = result.execution.backend == B2_MATMUL_BACKEND_CBLAS && b2nd_blas_isolated();
-  if (!out.array && items == 1 && !src[0].array && !src[1].array &&
-      src[0].strides[src[0].ndim-1] == width && src[1].strides[src[1].ndim-2] == width &&
-      ((uintptr_t)src[0].data+src[0].offset)%width == 0 &&
-      ((uintptr_t)src[1].data+src[1].offset)%width == 0) {
-    union { float f; double d; } sum = {.d = 0.0};
-    int previous = b2nd_blas_thread_enter(result.execution.backend);
-    if (previous < 0) return BLOSC2_ERROR_FAILURE;
-    int64_t length = src[0].shape[src[0].ndim-1];
-    for (int64_t start = 0; start < length;) {
-      int count = length-start > INT_MAX ? INT_MAX : (int)(length-start);
-      b2nd_blas_multiply(result.execution.backend,width,1,count,1,
-          (const uint8_t *)src[0].data+src[0].offset+(size_t)start*width,
-          (const uint8_t *)src[1].data+src[1].offset+(size_t)start*width,&sum);
-      result.execution.kernel_calls++; start += count;
+  if (direct_dot) {
+    dot_job jobs[MATMUL_WORKERS] = {0};
+    int64_t length = src[0].shape[src[0].ndim-1], base = 0;
+    for (size_t i = 0; i < workers; ++i) {
+      jobs[i].left = src[0].data; jobs[i].right = src[1].data;
+      if (length) {
+        jobs[i].left += src[0].offset+(size_t)base*width;
+        jobs[i].right += src[1].offset+(size_t)base*width;
+      }
+      jobs[i].length = length/(int64_t)workers+(i < (size_t)(length%(int64_t)workers));
+      jobs[i].width = width; jobs[i].backend = result.execution.backend;
+      base += jobs[i].length;
     }
-    b2nd_blas_thread_leave(result.execution.backend,previous);
+    int rc = blosc2_run_parallel((int16_t)workers,resident_dot_job,sizeof(*jobs),jobs);
+    if (rc < 0) return rc;
+    union { float f; double d; } sum = {.d = 0.0};
+    for (size_t i = 0; i < workers; ++i) {
+      if (jobs[i].status < 0) return jobs[i].status;
+      if (width == 4) sum.f += jobs[i].sum.f; else sum.d += jobs[i].sum.d;
+      result.execution.kernel_calls += jobs[i].calls;
+    }
     memcpy((uint8_t *)out.data+out.offset,&sum,(size_t)width);
-    result.execution.tasks = 1; result.execution.scratch_bytes = sizeof(sum);
+    result.execution.tasks = workers;
+    result.execution.scratch_bytes = workers*sizeof(*jobs)+sizeof(sum);
     if (report) *report = result;
     return 0;
   }

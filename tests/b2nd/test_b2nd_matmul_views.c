@@ -132,7 +132,7 @@ static int dot(int width) {
 }
 
 static int resident_dot(int width) {
-  const int count = 100003;
+  const int count = 1048579;
   void *a = malloc((size_t)count*width+1); CHECK(a);
   for (int i = 0; i < count; ++i) assign(a,width,i,i%7-3);
   uint8_t bytes[9] = {0};
@@ -141,18 +141,26 @@ static int resident_dot(int width) {
   b2nd_matmul_view y = view(a,(size_t)count*width,2,bshape,width);
   b2nd_matmul_view z = view(bytes,sizeof(bytes),2,cshape,width); z.offset = 1;
   b2nd_matmul_view_report report;
-  CHECK(b2nd_matmul_float_views(&x,&y,&z,NULL,&report) == 0);
+  b2nd_matmul_options options = {0}; options.nthreads = 1;
+  CHECK(b2nd_matmul_float_views(&x,&y,&z,&options,&report) == 0);
   double expected = 0;
   for (int i = 0; i < count; ++i) expected += (i%7-3)*(i%7-3);
   union { float f; double d; } got = {0}; memcpy(&got,bytes+1,(size_t)width);
   CHECK((width == 4 ? got.f : got.d) == expected);
   CHECK(report.execution.gathered_bytes == 0 && report.execution.kernel_calls == 1);
   CHECK(report.execution.scratch_bytes < 1024);
+  options.nthreads = 4;
   for (int repeat = 0; repeat < 3; ++repeat) {
-    CHECK(b2nd_matmul_float_views(&x,&y,&z,NULL,&report) == 0);
+    CHECK(b2nd_matmul_float_views(&x,&y,&z,&options,&report) == 0);
+    CHECK(report.execution.workers <= 4 && report.execution.gathered_bytes == 0);
     memcpy(&got,bytes+1,(size_t)width);
     CHECK((width == 4 ? got.f : got.d) == expected);
   }
+  x.data = y.data = NULL; x.nbytes = y.nbytes = 0;
+  x.shape[1] = y.shape[0] = 0;
+  CHECK(b2nd_matmul_float_views(&x,&y,&z,&options,&report) == 0);
+  memcpy(&got,bytes+1,(size_t)width);
+  CHECK((width == 4 ? got.f : got.d) == 0);
   free(a); return 0;
 }
 

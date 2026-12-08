@@ -316,7 +316,9 @@ threads and whether an isolated provider was admitted. Matrix readers bound
 transposed/batch reuse by the same combined scratch budget. Aligned contiguous
 resident vector dots and supported dense resident GEMM layouts read inputs
 directly; other views use bounded packing. Provider thread controls are resolved
-once, avoiding symbol searches inside each request and job.
+once, avoiding symbol searches inside each request and job. Long contiguous
+resident scalar dots partition K across the allowed C workers, then combine
+partials in a fixed order in the input precision before publishing the result.
 
 Accumulation stays in the input precision. BLAS implementations and changed
 panel boundaries can change low-order bits; neither bitwise NumPy agreement
