@@ -454,6 +454,27 @@ void b2nd_blas_thread_leave(int backend, int previous) {
     }
 }
 
+void b2nd_blas_gemv_views(int backend, int width, int rows, int cols,
+                          const void *matrix, int leading, bool transpose,
+                          const void *vector, void *out) {
+    int trans = transpose ? B2_CBLAS_TRANS : B2_CBLAS_NO_TRANS;
+#if defined(__APPLE__)
+    if (backend == B2_MATMUL_BACKEND_ACCELERATE) {
+        if (width == 4) cblas_sgemv(CblasRowMajor, (enum CBLAS_TRANSPOSE)trans, rows, cols,
+                                  1.0f, matrix, leading, vector, 1, 1.0f, out, 1);
+        else cblas_dgemv(CblasRowMajor, (enum CBLAS_TRANSPOSE)trans, rows, cols,
+                        1.0, matrix, leading, vector, 1, 1.0, out, 1);
+        return;
+    }
+#else
+    (void)backend;
+#endif
+    if (width == 4) g_sgemv(B2_CBLAS_ROW_MAJOR, trans, rows, cols,
+                           1.0f, matrix, leading, vector, 1, 1.0f, out, 1);
+    else g_dgemv(B2_CBLAS_ROW_MAJOR, trans, rows, cols,
+                 1.0, matrix, leading, vector, 1, 1.0, out, 1);
+}
+
 void b2nd_blas_gemm_views(int backend, int width, int m, int k, int n,
                           const void *a, int lda, bool transa,
                           const void *b, int ldb, bool transb, void *c) {
@@ -492,22 +513,9 @@ void b2nd_blas_multiply(int backend, int width, int m, int k, int n,
     }
     if (backend != B2_MATMUL_BACKEND_NAIVE) {
         if (n == 1 || m == 1) {
-            int trans = n == 1 ? B2_CBLAS_NO_TRANS : B2_CBLAS_TRANS;
             int rows = n == 1 ? m : k, cols = n == 1 ? k : n;
             const void *matrix = n == 1 ? a : b, *vector = n == 1 ? b : a;
-#if defined(__APPLE__)
-            if (backend == B2_MATMUL_BACKEND_ACCELERATE) {
-                if (width == 4) cblas_sgemv(CblasRowMajor, (enum CBLAS_TRANSPOSE)trans, rows, cols,
-                    1.0f, matrix, cols, vector, 1, 1.0f, c, 1);
-                else cblas_dgemv(CblasRowMajor, (enum CBLAS_TRANSPOSE)trans, rows, cols,
-                    1.0, matrix, cols, vector, 1, 1.0, c, 1);
-                return;
-            }
-#endif
-            if (width == 4) g_sgemv(B2_CBLAS_ROW_MAJOR, trans, rows, cols, 1.0f,
-                                      matrix, cols, vector, 1, 1.0f, c, 1);
-            else g_dgemv(B2_CBLAS_ROW_MAJOR, trans, rows, cols, 1.0,
-                          matrix, cols, vector, 1, 1.0, c, 1);
+            b2nd_blas_gemv_views(backend,width,rows,cols,matrix,cols,n != 1,vector,c);
         } else if (width == 4) {
             if (backend == B2_MATMUL_BACKEND_ACCELERATE) b2nd_gemm_accelerate_f32(a,b,c,m,k,n);
             else b2nd_gemm_cblas_f32(a,b,c,m,k,n);

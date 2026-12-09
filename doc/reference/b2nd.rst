@@ -315,7 +315,11 @@ volume and accounted scratch. The view report also records effective BLAS
 threads and whether an isolated provider was admitted. Matrix readers bound
 transposed/batch reuse by the same combined scratch budget. Aligned contiguous
 resident vector dots and supported dense resident GEMM layouts read inputs
-directly; other views use bounded packing. Provider thread controls are resolved
+directly. Dense resident GEMV matrices and contiguous vectors also use their
+original buffers, including transposed/padded leading dimensions and aligned
+broadcast batches. These requests omit operand panel allocations and process
+the contraction in BLAS-sized spans. Reversed/gapped vectors, incompatible
+alignment, compressed inputs and portable execution retain bounded packing. Provider thread controls are resolved
 once, avoiding symbol searches inside each request and job. Long contiguous
 resident scalar dots partition K across the allowed C workers, then combine
 partials in a fixed order in the input precision before publishing the result.

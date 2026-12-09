@@ -26,7 +26,8 @@ typedef struct {
   uint8_t *scratch, *a, *b, *c, *logical, *physical, *encoded;
   blosc2_context *compressor;
   int64_t start[ND], extent[ND], inner;
-  int width, backend, status, cbytes, tile_m, tile_n, tile_k;
+  int width, backend, status, cbytes, tile_m, tile_n, tile_k, vector_leading;
+  bool direct_gemv, vector_transpose;
   int output_axes[B2ND_MAX_DIM];
   size_t calls, gathered;
 } matrix_job;
@@ -215,6 +216,23 @@ static bool blas_layout(const b2nd_matmul_view *v, size_t byte, int *leading, bo
   return true;
 }
 
+static bool resident_gemv_layout(const b2nd_matmul_view *src, const b2nd_matmul_view *out,
+                                  int *leading, bool *transpose) {
+  int64_t rows = out->shape[out->ndim-2], cols = out->shape[out->ndim-1];
+  if (rows == 1 && cols == 1) return false;
+  if (rows != 1 && cols != 1) return false;
+  bool column = cols == 1;
+  for (int s = 0; s < 2; ++s) {
+    if (src[s].array || ((uintptr_t)src[s].data+src[s].offset)%src[s].typesize) return false;
+    for (int d = 0; d < src[s].ndim-2; ++d)
+      if (src[s].shape[d] > 1 && src[s].strides[d]%src[s].typesize) return false;
+  }
+  const b2nd_matmul_view *matrix = &src[column ? 0 : 1], *vector = &src[column ? 1 : 0];
+  int axis = vector->ndim-(column ? 2 : 1);
+  return vector->strides[axis] == vector->typesize &&
+      blas_layout(matrix,matrix->offset,leading,transpose);
+}
+
 static void matrix_chunk(void *opaque) {
   matrix_job *job = opaque;
   const b2nd_matmul_view *out = &job->out;
@@ -251,14 +269,14 @@ static void matrix_chunk(void *opaque) {
         int lda = 0, ldb = 0; bool transa = false, transb = false;
         bool direct_gemm = m > 1 && n > 1 && job->backend != B2_MATMUL_BACKEND_NAIVE &&
             blas_layout(&job->left.view,abyte,&lda,&transa) && blas_layout(&job->right.view,bbyte,&ldb,&transb);
-        int step = direct_dot ? INT_MAX : job->tile_k;
+        int step = direct_dot || job->direct_gemv ? INT_MAX : job->tile_k;
         for (int64_t inner = 0; inner < job->inner;) {
           int k = (int)(job->inner-inner < step ? job->inner-inner : step);
           const void *a = job->a, *b = job->b;
           if (direct_dot) {
             a = (const uint8_t *)job->left.view.data+abyte+(size_t)inner*width;
             b = (const uint8_t *)job->right.view.data+bbyte+(size_t)inner*width;
-          } else if (direct_gemm) {
+          } else if (direct_gemm || job->direct_gemv) {
             a = (const uint8_t *)job->left.view.data+advance(abyte,inner,job->left.view.strides[job->left.view.ndim-1]);
             b = (const uint8_t *)job->right.view.data+advance(bbyte,inner,job->right.view.strides[job->right.view.ndim-2]);
           } else {
@@ -268,7 +286,12 @@ static void matrix_chunk(void *opaque) {
             if (job->status < 0) goto done;
             job->gathered += ((size_t)m*k+(size_t)k*n)*width;
           }
-          if (direct_gemm) b2nd_blas_gemm_views(job->backend,width,m,k,n,a,lda,transa,b,ldb,transb,job->c);
+          if (job->direct_gemv && !direct_dot) {
+            bool column = out->shape[n_axis] == 1, trans = job->vector_transpose;
+            int mr = column ? m : k, mc = column ? k : n;
+            b2nd_blas_gemv_views(job->backend,width,trans ? mc : mr,trans ? mr : mc,
+                column ? a : b,job->vector_leading,column ? trans : !trans,column ? b : a,job->c);
+          } else if (direct_gemm) b2nd_blas_gemm_views(job->backend,width,m,k,n,a,lda,transa,b,ldb,transb,job->c);
           else b2nd_blas_multiply(job->backend,width,m,k,n,a,b,job->c);
           job->calls++;
           inner += k;
@@ -407,7 +430,14 @@ int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view
       src[0].strides[src[0].ndim-1] == width && src[1].strides[src[1].ndim-2] == width)
     k = 32768;
   if (src[0].shape[src[0].ndim-1] < k) k = (int)src[0].shape[src[0].ndim-1];
-  size_t panels = ((size_t)m*k+(size_t)k*n+(size_t)m*n)*width, buffers;
+  size_t backend_workers = (size_t)threads;
+  result.execution.backend = b2nd_blas_admit(b2nd_get_selected_matmul_backend(),threads,&backend_workers);
+  int vector_leading = 0; bool vector_transpose = false;
+  bool direct_gemv = result.execution.backend != B2_MATMUL_BACKEND_NAIVE &&
+      resident_gemv_layout(src,&out,&vector_leading,&vector_transpose);
+  size_t left_panel = direct_gemv ? 0 : (size_t)m*k*width;
+  size_t right_panel = direct_gemv ? 0 : (size_t)k*n*width;
+  size_t panels = left_panel+right_panel+(size_t)m*n*width, buffers;
   size_t output_bytes = out.array ? (size_t)out.array->sc->chunksize : 0;
   if (out.array) {
     if (!blosc2_checked_mul_size(3,output_bytes,&buffers) ||
@@ -434,7 +464,7 @@ int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view
   size_t workers = (size_t)threads < MATMUL_WORKERS ? (size_t)threads : MATMUL_WORKERS;
   if (workers > tasks) workers = tasks;
   if (workers > budget/minimum) workers = budget/minimum;
-  result.execution.backend = b2nd_blas_admit(b2nd_get_selected_matmul_backend(),threads,&workers);
+  if (workers > backend_workers) workers = backend_workers;
   result.execution.workers = workers;
   result.blas_threads = b2nd_blas_threads(result.execution.backend);
   result.isolated_blas = result.execution.backend == B2_MATMUL_BACKEND_CBLAS && b2nd_blas_isolated();
@@ -482,13 +512,14 @@ int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view
     memcpy(j->output_axes,output_axes,sizeof(output_axes));
     j->inner = src[0].shape[src[0].ndim-1];
     j->tile_m = m; j->tile_n = n; j->tile_k = k;
+    j->direct_gemv = direct_gemv; j->vector_leading = vector_leading; j->vector_transpose = vector_transpose;
     j->scratch = malloc(buffers);
     if (out.array) j->compressor = blosc2_create_cctx(cp);
     if (!j->scratch || (out.array && !j->compressor)) { rc = BLOSC2_ERROR_MEMORY_ALLOC; goto done; }
     if (j->compressor && (j->compressor->nthreads != 1 || j->compressor->blocksize != cp.blocksize)) { rc = 1; goto done; }
     j->a = j->scratch;
-    j->b = j->a+(size_t)m*k*width;
-    j->c = j->b+(size_t)k*n*width;
+    j->b = j->a+left_panel;
+    j->c = j->b+right_panel;
     j->logical = j->scratch+panels;
     j->physical = j->logical+output_bytes;
     j->encoded = j->physical+output_bytes;

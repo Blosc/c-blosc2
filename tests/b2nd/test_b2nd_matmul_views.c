@@ -164,10 +164,106 @@ static int resident_dot(int width) {
   free(a); return 0;
 }
 
+static int resident_gemv(int width, int vector_left, int transposed, int stored, int threads) {
+  const int count = 513, inner = 517;
+  int rows = vector_left ? inner : count, cols = vector_left ? count : inner;
+  int leading = (transposed ? rows : cols)+3;
+  size_t elements = (size_t)(transposed ? cols : rows)*leading+2;
+  void *a = malloc(elements*width), *b = malloc((size_t)(2*inner+2)*width);
+  void *c = malloc((size_t)(count+2)*width); CHECK(a && b && c);
+  for (size_t i = 0; i < elements; ++i) assign(a,width,(int64_t)i,(int)(i%7)-3);
+  for (int i = 0; i < 2*inner+2; ++i) assign(b,width,i,i%5-2);
+  assign(c,width,0,123); assign(c,width,count+1,123);
+  int64_t mshape[2] = {rows,cols}, vshape[2] = {vector_left ? 1 : inner,vector_left ? inner : 1};
+  int64_t oshape[2] = {vector_left ? 1 : count,vector_left ? count : 1}, natural[1] = {count};
+  b2nd_matmul_view matrix = view(a,elements*width,2,mshape,width);
+  matrix.offset = (size_t)width;
+  matrix.strides[0] = transposed ? width : leading*width;
+  matrix.strides[1] = transposed ? leading*width : width;
+  b2nd_matmul_view vector = view(b,(size_t)(2*inner+2)*width,2,vshape,width);
+  b2nd_matmul_view out = view(c,(size_t)(count+2)*width,2,oshape,width); out.offset = (size_t)width;
+  if (stored) { out.array = array(1,natural,width,NULL,1); out.offset = 0; CHECK(out.array); }
+  b2nd_matmul_options options = {0}; options.nthreads = (int16_t)threads;
+  for (int mode = 0; mode < 3; ++mode) {
+    vector.offset = (size_t)(mode == 1 ? inner : 1)*width;
+    vector.strides[vector_left ? 1 : 0] = (mode == 1 ? -1 : mode == 2 ? 2 : 1)*width;
+    b2nd_matmul_view_report report;
+    CHECK(b2nd_matmul_float_views(vector_left ? &vector : &matrix,vector_left ? &matrix : &vector,
+                                  &out,&options,&report) == 0);
+    CHECK(report.execution.workers <= (size_t)threads && report.execution.decodes == 0);
+    if (!mode && report.execution.backend != B2_MATMUL_BACKEND_NAIVE) {
+      CHECK(report.execution.gathered_bytes == 0);
+      CHECK(report.execution.kernel_calls == report.execution.tasks);
+      b2nd_matmul_options limited = options; limited.max_scratch_bytes = 100000;
+      CHECK(b2nd_matmul_float_views(vector_left ? &vector : &matrix,vector_left ? &matrix : &vector,
+                                    &out,&limited,&report) == 0);
+      CHECK(report.execution.scratch_bytes <= 100000 && report.execution.gathered_bytes == 0);
+    } else CHECK(report.execution.gathered_bytes > 0);
+    if (stored) CHECK(b2nd_to_cbuffer(out.array,(uint8_t *)c+width,(int64_t)count*width) == 0);
+    for (int i = 0; i < count; ++i) {
+      double expected = 0;
+      for (int k = 0; k < inner; ++k) {
+        int row = vector_left ? k : i, col = vector_left ? i : k;
+        int64_t ai = 1+row*(matrix.strides[0]/width)+col*(matrix.strides[1]/width);
+        int bi = mode == 1 ? inner-k : 1+(mode == 2 ? 2 : 1)*k;
+        expected += value(a,width,ai)*value(b,width,bi);
+      }
+      CHECK(value(c,width,1+i) == expected);
+    }
+    CHECK(value(c,width,0) == 123 && value(c,width,count+1) == 123);
+    if (!mode && !stored) {
+      double before = value(c,width,1);
+      b2nd_matmul_view bad = matrix; bad.nbytes = bad.offset;
+      CHECK(b2nd_matmul_float_views(vector_left ? &vector : &bad,vector_left ? &bad : &vector,
+                                    &out,&options,NULL) == BLOSC2_ERROR_INVALID_PARAM);
+      CHECK(value(c,width,1) == before);
+    }
+  }
+  if (out.array) b2nd_free(out.array);
+  free(a); free(b); free(c); return 0;
+}
+
+static int resident_gemv_batches(int width) {
+  int64_t ashape[4] = {2,1,9,11}, bshape[4] = {1,3,11,1}, cshape[4] = {2,3,9,1};
+  void *a = malloc(198*(size_t)width), *b = malloc(33*(size_t)width+3), *c = malloc(54*(size_t)width);
+  CHECK(a && b && c);
+  for (int i = 0; i < 198; ++i) assign(a,width,i,i%7-3);
+  b2nd_matmul_view x = view(a,198*(size_t)width,4,ashape,width);
+  x.offset = 99*(size_t)width; x.strides[0] = -99*width;
+  b2nd_matmul_view y = view(b,33*(size_t)width+3,4,bshape,width);
+  b2nd_matmul_view z = view(c,54*(size_t)width,4,cshape,width);
+  b2nd_matmul_options options = {0}; options.nthreads = 4;
+  for (int unaligned = 0; unaligned < 2; ++unaligned) {
+    y.strides[1] = 11*width+unaligned;
+    for (int j = 0; j < 3; ++j) for (int k = 0; k < 11; ++k) {
+      union { float f; double d; } v = {.d = 0}; assign(&v,width,0,(j+k)%5-2);
+      memcpy((uint8_t *)b+j*y.strides[1]+k*width,&v,(size_t)width);
+    }
+    b2nd_matmul_view_report report;
+    CHECK(b2nd_matmul_float_views(&x,&y,&z,&options,&report) == 0);
+    if (!unaligned && report.execution.backend != B2_MATMUL_BACKEND_NAIVE)
+      CHECK(report.execution.gathered_bytes == 0);
+    else CHECK(report.execution.gathered_bytes > 0);
+    for (int i = 0; i < 2; ++i) for (int j = 0; j < 3; ++j) for (int row = 0; row < 9; ++row) {
+      double expected = 0;
+      for (int k = 0; k < 11; ++k) expected += value(a,width,((1-i)*9+row)*11+k)*((j+k)%5-2);
+      CHECK(value(c,width,(i*3+j)*9+row) == expected);
+    }
+  }
+  free(a); free(b); free(c); return 0;
+}
+
 int main(void) {
   blosc2_init();
   CHECK(resident_dot(4) == 0); CHECK(resident_dot(8) == 0);
   for (int width = 4; width <= 8; width += 4) {
+    for (int left = 0; left < 2; ++left) for (int trans = 0; trans < 2; ++trans)
+      for (int stored = 0; stored < 2; ++stored) for (int threads = 1; threads <= 4; threads += 3)
+        CHECK(resident_gemv(width,left,trans,stored,threads) == 0);
+    CHECK(resident_gemv_batches(width) == 0);
+    b2nd_set_matmul_backend(B2_MATMUL_BACKEND_NAIVE);
+    CHECK(resident_gemv(width,0,1,0,4) == 0); CHECK(resident_gemv(width,1,0,1,4) == 0);
+    b2nd_set_matmul_backend(B2_MATMUL_BACKEND_AUTO);
     for (int storage = 0; storage < 8; ++storage) CHECK(batches(width,storage) == 0);
     CHECK(strided(width,0) == 0); CHECK(strided(width,1) == 0); CHECK(dot(width) == 0);
   }
