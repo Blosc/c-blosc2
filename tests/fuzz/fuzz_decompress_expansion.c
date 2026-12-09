@@ -13,9 +13,6 @@ extern "C" {
 #define FUZZ_EXPANSION_TAG 0xAB
 #define FUZZ_MAX_DEST (64 * 1024 * 1024)
 
-/* An expanding codec (like an AEAD one would be): appends a tag to its
-   input.  The decoder must stay strict so that arbitrary fuzzed bytes are
-   rejected with an error, never read or written out of bounds. */
 static int fuzz_exp_encoder(const uint8_t* input, int32_t input_len,
                             uint8_t* output, int32_t output_len,
                             uint8_t meta,
@@ -31,13 +28,11 @@ static int fuzz_exp_encoder(const uint8_t* input, int32_t input_len,
   return input_len + FUZZ_EXPANSION_NBYTES;
 }
 
-static int fuzz_exp_decoder(const uint8_t* input, int32_t input_len,
-                            uint8_t* output, int32_t output_len,
-                            uint8_t meta,
-                            blosc2_dparams* dparams, const void* chunk) {
-  (void)meta;
-  (void)dparams;
-  (void)chunk;
+/* An expanding codec (like an AEAD one would be): appends a tag to its
+   input.  The decoder must stay strict so that arbitrary fuzzed bytes are
+   rejected with an error, never read or written out of bounds. */
+static int fuzz_exp_run(const uint8_t* input, int32_t input_len,
+                        uint8_t* output, int32_t output_len) {
   if (input_len != output_len + FUZZ_EXPANSION_NBYTES) {
     return BLOSC2_ERROR_DATA;
   }
@@ -48,6 +43,34 @@ static int fuzz_exp_decoder(const uint8_t* input, int32_t input_len,
   }
   memcpy(output, input, (size_t)output_len);
   return output_len;
+}
+
+/* Extended callbacks too, so the codec qualifies for the wrapped (outer)
+   slot; coordinates and AAD are ignored here (the tag check above is the
+   strictness under test). */
+static int fuzz_exp_encoder2(blosc2_codec_params* params) {
+  if (params->output_len < params->input_len + FUZZ_EXPANSION_NBYTES) {
+    return 0;
+  }
+  memcpy(params->output, params->input, (size_t)params->input_len);
+  memset(params->output + params->input_len, FUZZ_EXPANSION_TAG, FUZZ_EXPANSION_NBYTES);
+  return params->input_len + FUZZ_EXPANSION_NBYTES;
+}
+
+static int fuzz_exp_decoder2(blosc2_codec_params* params) {
+  (void)params->aad;
+  (void)params->aad_len;
+  return fuzz_exp_run(params->input, params->input_len, params->output, params->output_len);
+}
+
+static int fuzz_exp_decoder(const uint8_t* input, int32_t input_len,
+                            uint8_t* output, int32_t output_len,
+                            uint8_t meta,
+                            blosc2_dparams* dparams, const void* chunk) {
+  (void)meta;
+  (void)dparams;
+  (void)chunk;
+  return fuzz_exp_run(input, input_len, output, output_len);
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
@@ -72,6 +95,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     expcodec.complib = FUZZ_EXPANSION_CODEC;
     expcodec.encoder = fuzz_exp_encoder;
     expcodec.decoder = fuzz_exp_decoder;
+    expcodec.encoder2 = fuzz_exp_encoder2;
+    expcodec.decoder2 = fuzz_exp_decoder2;
     expcodec.max_expansion = FUZZ_EXPANSION_NBYTES;
     blosc2_register_codec(&expcodec);
     codec_registered = 1;
@@ -111,6 +136,31 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (slice != NULL) {
       blosc2_getitem(chunk, (int32_t)size, 0, 4, slice, 4 * 1024);
       free(slice);
+    }
+  }
+
+  /* Wrapped VL-block variant: coerce the header so the chunk enters the
+     wrapped (outer-codec) decode paths with both flags2 bits set - version 7,
+     VL-block bstarts table, per-block cleartext size fields fed as AAD, and
+     arbitrary (likely malformed) region tables.  Whatever the bytes contain,
+     this must return cleanly: data or a negative error, never a crash. */
+  {
+    blosc2_dparams wdparams = BLOSC2_DPARAMS_DEFAULTS;
+    wdparams.compcode2 = FUZZ_EXPANSION_CODEC;
+    blosc2_context* wdctx = blosc2_create_dctx(wdparams);
+    if (wdctx != NULL) {
+      chunk[BLOSC2_CHUNK_VERSION] = BLOSC2_VERSION_FORMAT_FLAGS;
+      chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] |= BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED;
+      /* keep the VL-block count small so the bstarts table stays in-bounds
+         for any input size; the rest of the header stays fuzzed */
+      chunk[BLOSC2_CHUNK_BLOCKSIZE] = (uint8_t)((data[0] % 4) + 1);  // nblocks for VL chunks
+      chunk[BLOSC2_CHUNK_BLOCKSIZE + 1] = 0;
+      chunk[BLOSC2_CHUNK_BLOCKSIZE + 2] = 0;
+      chunk[BLOSC2_CHUNK_BLOCKSIZE + 3] = 0;
+      if (output != NULL) {
+        blosc2_decompress_ctx(wdctx, chunk, (int32_t)size, output, nbytes);
+      }
+      blosc2_free_ctx(wdctx);
     }
   }
 

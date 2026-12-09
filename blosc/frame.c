@@ -2551,16 +2551,20 @@ int64_t frame_from_schunk(blosc2_schunk *schunk, blosc2_frame_s *frame) {
     h2[FRAME_FLAGS] &= (uint8_t)~FRAME_VARIABLE_CHUNKS;
   }
   if (schunk->compcode2 != 0) {
-    // Wrapped frames take the version-4 nibble; the VL_BLOCKS / VARIABLE_CHUNKS bits
-    // around it were already set correctly by new_header_frame().
+    // Wrapped frames take the version-4 nibble
     h2[FRAME_FLAGS] = (uint8_t)((h2[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
   }
   else if (schunk->chunksize == 0 || (schunk->flags2 & BLOSC2_VL_BLOCKS)) {
     h2[FRAME_FLAGS] = (uint8_t)((h2[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_VL_BLOCKS);
-    h2[FRAME_FLAGS] |= FRAME_VL_BLOCKS;
   }
   else {
     h2[FRAME_FLAGS] = (uint8_t)((h2[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_RC1);
+  }
+  // FRAME_VL_BLOCKS tracks the block layout independently of the version nibble
+  if (schunk->flags2 & BLOSC2_VL_BLOCKS) {
+    h2[FRAME_FLAGS] |= FRAME_VL_BLOCKS;
+  }
+  else {
     h2[FRAME_FLAGS] &= (uint8_t)~FRAME_VL_BLOCKS;
   }
   frame->len = h2len + cbytes + off_cbytes + FRAME_TRAILER_MINLEN;
@@ -5423,8 +5427,9 @@ static int32_t tally_chunk(chunk_tally* tally, const uint8_t* chunk) {
   if (nchunk == 0) {
     tally->flags2 = flags2;
   }
-  else if ((flags2 & BLOSC2_VL_BLOCKS) != (tally->flags2 & BLOSC2_VL_BLOCKS)) {
-    BLOSC_TRACE_ERROR("schunks cannot mix regular chunks and VL-block chunks.");
+  else if ((flags2 & BLOSC2_FLAGS2_KNOWN) != (tally->flags2 & BLOSC2_FLAGS2_KNOWN)) {
+    BLOSC_TRACE_ERROR("schunks cannot mix chunks with different block layouts "
+                      "(variable-length blocks and/or wrapped).");
     return BLOSC2_ERROR_CHUNK_APPEND;
   }
   if (!chunksize_after_adding(&tally->chunksize, nchunk, tally->last_nbytes, chunk_nbytes, true)) {

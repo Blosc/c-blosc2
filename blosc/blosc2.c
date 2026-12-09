@@ -1667,10 +1667,20 @@ static int32_t scratch_ebsize(blosc2_context* context, int32_t blocksize) {
 }
 
 
+/* The effective outer-codec identity: an attached super-chunk's claim wins
+   over the context (dparams) value. */
+static int32_t wrap_codec_effective(const blosc2_context* context) {
+  return (context->schunk != NULL && context->schunk->compcode2 != 0) ?
+         context->schunk->compcode2 : context->compcode2;
+}
+
+
 /* Feed the complete inner bytes of one block through the outer codec of a wrapped chunk.
-   Returns the outer cbytes or a negative error; never falls back to the legacy callback. */
+   Returns the outer cbytes or a negative error; never falls back to the legacy callback.
+   `aad` (may be NULL) carries cleartext bytes the codec must authenticate with `input`. */
 static int32_t blosc2_wrap_encode(blosc2_context* context, const uint8_t* input, int32_t input_len,
-                                   uint8_t* output, int32_t output_len, int32_t nblock) {
+                                   uint8_t* output, int32_t output_len,
+                                   const uint8_t* aad, int32_t aad_len, int32_t nblock) {
   for (int i = 0; i < g_ncodecs; ++i) {
     if (g_codecs[i].compcode == context->compcode2) {
       if (g_codecs[i].encoder == NULL && g_codecs[i].encoder2 == NULL) {
@@ -1701,6 +1711,8 @@ static int32_t blosc2_wrap_encode(blosc2_context* context, const uint8_t* input,
       params.nchunk = context->schunk != NULL ? context->schunk->current_nchunk : -1;
       params.nblock = nblock;
       params.nstream = 0;  // the outer codec wraps the whole block, not a stream inside it
+      params.aad = aad;
+      params.aad_len = aad_len;
       return g_codecs[i].encoder2(&params);
     }
   }
@@ -1710,11 +1722,14 @@ static int32_t blosc2_wrap_encode(blosc2_context* context, const uint8_t* input,
 
 
 /* Decode one block's span (the outer codec's output) back into the block's inner
-   bytes, mirroring blosc2_wrap_encode. */
+   bytes, mirroring blosc2_wrap_encode; `aad` must be the same bytes handed to the
+   encoder or authentication fails. */
 static int32_t blosc2_wrap_decode(blosc2_context* context, const uint8_t* input, int32_t input_len,
-                                   uint8_t* output, int32_t output_len, int32_t nblock) {
+                                   uint8_t* output, int32_t output_len,
+                                   const uint8_t* aad, int32_t aad_len, int32_t nblock) {
+  int32_t compcode2_eff = wrap_codec_effective(context);
   for (int i = 0; i < g_ncodecs; ++i) {
-    if (g_codecs[i].compcode == context->compcode2) {
+    if (g_codecs[i].compcode == compcode2_eff) {
       if (g_codecs[i].decoder == NULL && g_codecs[i].decoder2 == NULL) {
         // Dynamically load codec plugin
         if (fill_codec(&g_codecs[i]) < 0) {
@@ -1742,11 +1757,13 @@ static int32_t blosc2_wrap_decode(blosc2_context* context, const uint8_t* input,
       params.chunk = context->src;
       params.nchunk = context->schunk != NULL ? context->schunk->current_nchunk : -1;
       params.nblock = nblock;
-      params.nstream = 0;  // the outer codec wraps the whole block, not a stream inside it
+      params.nstream = 0;  // see blosc2_wrap_encode
+      params.aad = aad;
+      params.aad_len = aad_len;
       return g_codecs[i].decoder2(&params);
     }
   }
-  BLOSC_TRACE_ERROR("Outer codec %d not found during wrapped decompression", context->compcode2);
+  BLOSC_TRACE_ERROR("Outer codec %d not found during wrapped decompression", compcode2_eff);
   return BLOSC2_ERROR_CODEC_SUPPORT;
 }
 
@@ -1777,8 +1794,8 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
   float filter_time = 0.f;
 
   bool wrap_active = context->compcode2 != 0;
-  if (wrap_active && (vlblocks || instr_codec || context->use_dict)) {
-    /* Wrapped dispatch does not combine (yet) with variable-length blocks, instrumented codecs or dictionaries. */
+  if (wrap_active && (instr_codec || context->use_dict)) {
+    /* Wrapped dispatch does not combine with instrumented codecs or dictionaries. */
     return BLOSC2_ERROR_CODEC_PARAM;
   }
   uint8_t* block_dest = dest;          /* block's final location (used by the wrapper's phase 2) */
@@ -1965,6 +1982,8 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
             params.nchunk = context->schunk != NULL ? context->schunk->current_nchunk : -1;
             params.nblock = nblock;
             params.nstream = j;
+            params.aad = NULL;
+            params.aad_len = 0;
             cbytes = g_codecs[i].encoder2(&params);
           }
           else {
@@ -2042,15 +2061,19 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
   }  /* Closes j < nstreams */
 
   if (wrap_active) {
-    /* Feed the complete inner block through the outer codec.  The inner bytes are at block_dest;
-       the outer output lands in scratch first (it may exceed the inner size) and is moved into place. */
+    /* Feed the block's inner bytes through the outer codec.  For VL blocks the stream size
+       header stays cleartext (hdr) and only the cdata is enveloped, handed to the codec as
+       AAD.  The outer output may exceed the inner size, so it lands in scratch first. */
+    int32_t hdr = vlblocks ? (int32_t)sizeof(int32_t) : 0;
     int32_t scratch_cap = scratch_ebsize(context, bsize);
     int32_t outer_len = block_space < scratch_cap ? block_space : scratch_cap;
+    outer_len -= hdr;
     if (outer_len <= 0) {
       /* No room for the wrapped block; never fall back to storing the inner bytes. */
       return BLOSC2_ERROR_CODEC_EXPANSION;
     }
-    int32_t outer_cbytes = blosc2_wrap_encode(context, block_dest, ctbytes, tmp, outer_len, nblock);
+    int32_t outer_cbytes = blosc2_wrap_encode(context, block_dest + hdr, ctbytes - hdr, tmp,
+                                               outer_len, hdr ? block_dest : NULL, hdr, nblock);
     if (outer_cbytes == 0) {
       /* The outer codec could not produce its output in the room given; a raw fallback would leak the inner block. */
       return BLOSC2_ERROR_CODEC_EXPANSION;
@@ -2058,8 +2081,8 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
     if (outer_cbytes < 0) {
       return outer_cbytes;
     }
-    memcpy(block_dest, tmp, (unsigned int)outer_cbytes);
-    return outer_cbytes;
+    memcpy(block_dest + hdr, tmp, (unsigned int)outer_cbytes);
+    return hdr + outer_cbytes;
   }
 
   return ctbytes;
@@ -2371,9 +2394,8 @@ static int blosc_d(
   }
 
   /* The chunk's wrapped bit and the effective outer-codec identity must agree
-     (fail closed both ways); an attached super-chunk's claim wins over dparams. */
-  int32_t compcode2_eff = (context->schunk != NULL && context->schunk->compcode2 != 0) ?
-                          context->schunk->compcode2 : context->compcode2;
+     (fail closed both ways). */
+  int32_t compcode2_eff = wrap_codec_effective(context);
   bool wrapped_chunk = (context->blosc2_flags2 & BLOSC2_WRAPPED) != 0;
   if (wrapped_chunk != (compcode2_eff != 0)) {
     BLOSC_TRACE_ERROR("Wrapped-bit/codec disagreement (wrapped bit %d, outer codec %d).",
@@ -2608,11 +2630,15 @@ static int blosc_d(
       }
       bspan = context->bspans[nblock];
     }
-    if (bspan <= 0) {
+    /* In VL-block chunks the cleartext size field precedes the ciphertext and
+       is fed to the outer codec as associated data (see blosc_c). */
+    int32_t hdr = vlblocks ? (int32_t)sizeof(int32_t) : 0;
+    if (bspan <= hdr) {
       return BLOSC2_ERROR_DATA;
     }
     int32_t inner_cap = scratch_ebsize(context, bsize);
-    int32_t inner_nbytes = blosc2_wrap_decode(context, src, bspan, tmp2, inner_cap, nblock);
+    int32_t inner_nbytes = blosc2_wrap_decode(context, src + hdr, bspan - hdr, tmp2, inner_cap,
+                                               hdr ? src : NULL, hdr, nblock);
     if (inner_nbytes < 0) {
       return inner_nbytes;
     }
@@ -2663,17 +2689,26 @@ static int blosc_d(
   }
   for (int j = 0; j < nstreams; j++) {
     if (vlblocks) {
-      if (srcsize < (signed)sizeof(int32_t)) {
-        /* Not enough input to read compressed bytes */
-        return BLOSC2_ERROR_READ_BUFFER;
+      if (wrapped_chunk) {
+        /* The decrypted stream is bare cdata: the cleartext size field was
+           consumed as AAD before decryption, so no header is parsed here. */
+        neblock = bsize;
+        cbytes = srcsize;
+        srcsize = 0;
       }
-      neblock = sw32_(src);
-      if (neblock != bsize) {
-        return BLOSC2_ERROR_DATA;
+      else {
+        if (srcsize < (signed)sizeof(int32_t)) {
+          /* Not enough input to read compressed bytes */
+          return BLOSC2_ERROR_READ_BUFFER;
+        }
+        neblock = sw32_(src);
+        if (neblock != bsize) {
+          return BLOSC2_ERROR_DATA;
+        }
+        src += sizeof(int32_t);
+        cbytes = srcsize - (int32_t)sizeof(int32_t);
+        srcsize = 0;
       }
-      src += sizeof(int32_t);
-      cbytes = srcsize - (int32_t)sizeof(int32_t);
-      srcsize = 0;
     }
     else {
       if (srcsize < (signed)sizeof(int32_t)) {
@@ -2798,6 +2833,8 @@ static int blosc_d(
                 params.nchunk = context->schunk != NULL ? context->schunk->current_nchunk : -1;
                 params.nblock = nblock;
                 params.nstream = j;
+                params.aad = NULL;
+                params.aad_len = 0;
                 nbytes = g_codecs[i].decoder2(&params);
               }
               else {
@@ -4378,11 +4415,7 @@ int blosc2_vlcompress_ctx(blosc2_context* context, const void* const* srcs, cons
     return error;
   }
 
-  if (context->compcode2 != 0) {
-    /* Wrapped dispatch does not combine with variable-length blocks yet. */
-    return BLOSC2_ERROR_CODEC_PARAM;
-  }
-  context->blosc2_flags2 = BLOSC2_VL_BLOCKS;
+  context->blosc2_flags2 |= BLOSC2_VL_BLOCKS;
   context->header_blocksize = nblocks;
   context->nblocks = nblocks;
   context->leftover = 0;

@@ -1219,15 +1219,16 @@ static int64_t schunk_append_chunk_unlocked(blosc2_schunk *schunk, uint8_t *chun
   int64_t old_cbytes = schunk->cbytes;
 
   uint8_t flags2 = get_chunk_flags2(chunk, chunk_cbytes);
-  bool chunk_vlblocks = (flags2 & BLOSC2_VL_BLOCKS) != 0;
+  uint8_t chunk_kind = flags2 & BLOSC2_FLAGS2_KNOWN;
   if (nchunks > 0) {
     uint8_t first_flags2;
     rc = schunk_get_chunk_flags2(schunk, 0, &first_flags2);
     if (rc < 0) {
       return rc;
     }
-    if (((first_flags2 & BLOSC2_VL_BLOCKS) != 0) != chunk_vlblocks) {
-      BLOSC_TRACE_ERROR("schunks cannot mix regular chunks and VL-block chunks.");
+    if ((first_flags2 & BLOSC2_FLAGS2_KNOWN) != chunk_kind) {
+      BLOSC_TRACE_ERROR("schunks cannot mix chunks with different block layouts "
+                        "(variable-length blocks and/or wrapped).");
       return BLOSC2_ERROR_CHUNK_APPEND;
     }
   }
@@ -1349,15 +1350,16 @@ static int64_t schunk_insert_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
   int64_t old_nbytes = schunk->nbytes;
   int64_t old_cbytes = schunk->cbytes;
   uint8_t flags2 = get_chunk_flags2(chunk, chunk_cbytes);
-  bool chunk_vlblocks = (flags2 & BLOSC2_VL_BLOCKS) != 0;
+  uint8_t chunk_kind = flags2 & BLOSC2_FLAGS2_KNOWN;
   if (nchunks > 0) {
     uint8_t first_flags2;
     rc = schunk_get_chunk_flags2(schunk, 0, &first_flags2);
     if (rc < 0) {
       return rc;
     }
-    if (((first_flags2 & BLOSC2_VL_BLOCKS) != 0) != chunk_vlblocks) {
-      BLOSC_TRACE_ERROR("schunks cannot mix regular chunks and VL-block chunks.");
+    if ((first_flags2 & BLOSC2_FLAGS2_KNOWN) != chunk_kind) {
+      BLOSC_TRACE_ERROR("schunks cannot mix chunks with different block layouts "
+                        "(variable-length blocks and/or wrapped).");
       return BLOSC2_ERROR_CHUNK_INSERT;
     }
   }
@@ -1484,7 +1486,7 @@ static int64_t schunk_update_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
     return rc;
   }
   uint8_t flags2 = get_chunk_flags2(chunk, chunk_cbytes);
-  bool chunk_vlblocks = (flags2 & BLOSC2_VL_BLOCKS) != 0;
+  uint8_t chunk_kind = flags2 & BLOSC2_FLAGS2_KNOWN;
   if (schunk->nchunks > 1 || (schunk->nchunks == 1 && nchunk != 0)) {
     int64_t ref_nchunk = (nchunk == 0) ? 1 : 0;
     uint8_t ref_flags2;
@@ -1492,8 +1494,9 @@ static int64_t schunk_update_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
     if (rc < 0) {
       return rc;
     }
-    if (((ref_flags2 & BLOSC2_VL_BLOCKS) != 0) != chunk_vlblocks) {
-      BLOSC_TRACE_ERROR("schunks cannot mix regular chunks and VL-block chunks.");
+    if ((ref_flags2 & BLOSC2_FLAGS2_KNOWN) != chunk_kind) {
+      BLOSC_TRACE_ERROR("schunks cannot mix chunks with different block layouts "
+                        "(variable-length blocks and/or wrapped).");
       return BLOSC2_ERROR_CHUNK_UPDATE;
     }
   }

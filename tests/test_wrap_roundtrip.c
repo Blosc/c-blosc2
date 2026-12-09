@@ -21,6 +21,7 @@
 
 #include "blosc-private.h"
 #include "../blosc/context.h"
+#include "frame.h"
 #include "blosc2.h"
 #include "test_common.h"
 
@@ -45,10 +46,18 @@ static int32_t outer_nstream[LOGMAX];
 static int32_t outer_inlen[LOGMAX];
 static int32_t outer_first[LOGMAX];
 
-static uint32_t fnv1a(const uint8_t* p, int32_t len) {
+/* One checksum over the associated data followed by the payload, so that
+   both are authenticated (models AEAD AAD; see the aad fields of
+   blosc2_codec_params). */
+static uint32_t fnv1a_aad_payload(const uint8_t* aad, int32_t aad_len,
+                                  const uint8_t* payload, int32_t payload_len) {
   uint32_t h = 2166136261u;
-  for (int32_t i = 0; i < len; i++) {
-    h ^= p[i];
+  for (int32_t i = 0; i < aad_len; i++) {
+    h ^= aad[i];
+    h *= 16777619u;
+  }
+  for (int32_t i = 0; i < payload_len; i++) {
+    h ^= payload[i];
     h *= 16777619u;
   }
   return h;
@@ -72,7 +81,8 @@ static int wrap_encoder2(blosc2_codec_params* params) {
     return 0;
   }
   uint32_t nonce = wrap_nonce(params->nchunk, params->nblock);
-  uint32_t sum = fnv1a(params->input, params->input_len);
+  uint32_t sum = fnv1a_aad_payload(params->aad, params->aad_len,
+                                   params->input, params->input_len);
   memcpy(params->output, &nonce, sizeof(nonce));
   memcpy(params->output + 4, &sum, sizeof(sum));
   memcpy(params->output + EXPANSION, params->input, (size_t)params->input_len);
@@ -96,7 +106,8 @@ static int wrap_decoder2(blosc2_codec_params* params) {
   if (nonce != wrap_nonce(params->nchunk, params->nblock)) {
     return BLOSC2_ERROR_DATA;
   }
-  if (sum != fnv1a(params->input + EXPANSION, params->input_len - EXPANSION)) {
+  if (sum != fnv1a_aad_payload(params->aad, params->aad_len,
+                               params->input + EXPANSION, params->input_len - EXPANSION)) {
     return BLOSC2_ERROR_DATA;
   }
   int32_t inner_len = params->input_len - EXPANSION;
@@ -491,7 +502,8 @@ static char* test_write_refusals(void) {
   mu_assert("clevel 0 must refuse wrapping", rc == BLOSC2_ERROR_CODEC_EXPANSION);
   blosc2_free_ctx(cctx);
 
-  /* vl-blocks do not combine with wrapping (yet). */
+  /* vl-blocks combine with wrapping: every block region holds the cleartext
+     stream size followed by the outer codec's output for the cdata alone. */
   cparams = BLOSC2_CPARAMS_DEFAULTS;
   cparams.typesize = sizeof(int32_t);
   cparams.compcode2 = WRAP_CODEC;
@@ -500,7 +512,12 @@ static char* test_write_refusals(void) {
   const void* srcs[2] = {src, (const uint8_t*)src + BLOCKSIZE};
   int32_t srcsizes[2] = {BLOCKSIZE, BLOCKSIZE};
   rc = blosc2_vlcompress_ctx(cctx, srcs, srcsizes, 2, chunk, BLOCKSIZE * 2 + 4096);
-  mu_assert("vl-blocks must refuse wrapping", rc == BLOSC2_ERROR_CODEC_PARAM);
+  mu_assert("vl-blocks must combine with wrapping", rc > 0);
+  mu_assert("the wrapped VL chunk must carry both flags2 bits",
+            (chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] & (BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED)) ==
+            (BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED));
+  mu_assert("the wrapped VL chunk must be version 7",
+            chunk[BLOSC2_CHUNK_VERSION] == BLOSC2_VERSION_FORMAT_FLAGS);
   blosc2_free_ctx(cctx);
 
   /* Neither does the instrumented codec. */
@@ -645,6 +662,315 @@ static char* test_version_flags_validation(void) {
 }
 
 
+/* --- schunk-level wrapped VL-block scenarios ------------------------------- */
+
+#define VLWRAP_NB 3
+static int32_t vlwrap_src0[500];
+static int32_t vlwrap_src1[37];
+static int32_t vlwrap_src2[2000];
+
+static int32_t vlwrap_total_nbytes(void) {
+  return (500 + 37 + 2000) * (int32_t)sizeof(int32_t);
+}
+
+static void vlwrap_fill_sources(void) {
+  fill_xorshift(vlwrap_src0, 500, 0xC0FFEE11u);
+  fill_xorshift(vlwrap_src1, 37, 0xC0FFEE22u);
+  fill_xorshift(vlwrap_src2, 2000, 0xC0FFEE33u);
+}
+
+/* Compare a contiguous buffer with the concatenation of the VL sources. */
+static int vlwrap_check(const int32_t* dest, int32_t nbytes) {
+  if (nbytes != vlwrap_total_nbytes()) {
+    return -1;
+  }
+  if (memcmp(dest, vlwrap_src0, sizeof(vlwrap_src0)) != 0) {
+    return -2;
+  }
+  if (memcmp((const uint8_t*)dest + sizeof(vlwrap_src0), vlwrap_src1, sizeof(vlwrap_src1)) != 0) {
+    return -3;
+  }
+  if (memcmp((const uint8_t*)dest + sizeof(vlwrap_src0) + sizeof(vlwrap_src1),
+             vlwrap_src2, sizeof(vlwrap_src2)) != 0) {
+    return -4;
+  }
+  return 0;
+}
+
+/* Compress the canonical VL sources into a wrapped VL-block chunk destined
+   for position nchunk of schunk (the stand-in nonce binds (nchunk, nblock),
+   and schunk-level decompression decodes under that same coordinate). */
+static int32_t vlwrap_compress(blosc2_schunk* schunk, blosc2_context* rctx, int64_t nchunk,
+                               uint8_t* dest, int32_t destcap) {
+  const void* vsrcs[VLWRAP_NB] = {vlwrap_src0, vlwrap_src1, vlwrap_src2};
+  int32_t vsizes[VLWRAP_NB] = {
+      500 * (int32_t)sizeof(int32_t), 37 * (int32_t)sizeof(int32_t), 2000 * (int32_t)sizeof(int32_t)};
+  rctx->schunk = schunk;
+  schunk->current_nchunk = nchunk;
+  return blosc2_vlcompress_ctx(rctx, vsrcs, vsizes, VLWRAP_NB, dest, destcap);
+}
+
+static blosc2_context* vlwrap_raw_cctx(void) {
+  blosc2_cparams rc = BLOSC2_CPARAMS_DEFAULTS;
+  rc.typesize = sizeof(int32_t);
+  rc.compcode = BLOSC_BLOSCLZ;
+  rc.compcode2 = WRAP_CODEC;
+  rc.nthreads = 1;
+  return blosc2_create_cctx(rc);
+}
+
+/* Append wrapped VL chunks to a compcode2 schunk, decode through it, and
+   check the cframe carries version 4 + FRAME_VL_BLOCKS + FRAME_USE_CRYPTO. */
+static char* test_schunk_wrapped_vl_roundtrip(void) {
+  vlwrap_fill_sources();
+  int32_t tnb = vlwrap_total_nbytes();
+  int32_t chunk_cap = tnb + BLOSC2_MAX_OVERHEAD + 4096;
+  uint8_t* chunk0 = malloc((size_t)chunk_cap);
+  uint8_t* chunk1 = malloc((size_t)chunk_cap);
+  int32_t* dest = malloc((size_t)tnb);
+  mu_assert("allocation failed", chunk0 != NULL && chunk1 != NULL && dest != NULL);
+
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.typesize = sizeof(int32_t);
+  /* the reserved id passes creation validation; no such codec is registered,
+     so the chunks must be produced by the stand-in through a raw context */
+  cparams.compcode2 = BLOSC2_CODEC_CHACHA20_POLY1305;
+  blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
+  dparams.typesize = sizeof(int32_t);
+  dparams.compcode2 = WRAP_CODEC;
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+  storage.cparams = &cparams;
+  storage.dparams = &dparams;
+  storage.contiguous = true;
+  blosc2_schunk* schunk = blosc2_schunk_new(&storage);
+  mu_assert("wrapped schunk creation failed", schunk != NULL);
+  /* schunk decode dispatches on schunk->compcode2 (reserved ids accept no
+     registered stand-in at creation), so name the stand-in for decoding */
+  schunk->compcode2 = WRAP_CODEC;
+
+  blosc2_context* rctx = vlwrap_raw_cctx();
+  mu_assert("raw cctx creation failed", rctx != NULL);
+  int32_t c0 = vlwrap_compress(schunk, rctx, 0, chunk0, chunk_cap);
+  mu_assert("wrapped VL compression failed", c0 > 0);
+  mu_assert("the chunk must carry both flags2 bits",
+            (chunk0[BLOSC2_CHUNK_BLOSC2_FLAGS2] & (BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED)) ==
+            (BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED));
+  mu_assert("cannot append wrapped VL chunk", blosc2_schunk_append_chunk(schunk, chunk0, true) == 1);
+  int32_t c1 = vlwrap_compress(schunk, rctx, 1, chunk1, chunk_cap);
+  mu_assert("wrapped VL compression failed", c1 > 0);
+  mu_assert("cannot append wrapped VL chunk", blosc2_schunk_append_chunk(schunk, chunk1, true) == 2);
+  mu_assert("the schunk must know both flags2 bits",
+            (schunk->flags2 & (BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED)) == (BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED));
+
+  memset(dest, 0, (size_t)tnb);
+  int rc = blosc2_schunk_decompress_chunk(schunk, 0, dest, tnb);
+  mu_assert("cannot decode wrapped VL chunk via schunk", rc == tnb);
+  mu_assert("decoded chunk 0 mismatch", vlwrap_check(dest, rc) == 0);
+  memset(dest, 0, (size_t)tnb);
+  rc = blosc2_schunk_decompress_chunk(schunk, 1, dest, tnb);
+  mu_assert("cannot decode wrapped VL chunk via schunk", rc == tnb);
+  mu_assert("decoded chunk 1 mismatch", vlwrap_check(dest, rc) == 0);
+
+  uint8_t* cframe = NULL;
+  bool needs_free = false;
+  int64_t len = blosc2_schunk_to_buffer(schunk, &cframe, &needs_free);
+  mu_assert("cannot materialize the cframe", len > 0);
+  mu_assert("wrapped VL frames must take the version-4 nibble",
+            (cframe[FRAME_FLAGS] & 0x0f) == BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
+  mu_assert("wrapped VL frames must carry FRAME_VL_BLOCKS",
+            (cframe[FRAME_FLAGS] & FRAME_VL_BLOCKS) != 0);
+  mu_assert("wrapped VL frames must carry FRAME_USE_CRYPTO",
+            (cframe[FRAME_OTHER_FLAGS2] & FRAME_USE_CRYPTO) != 0);
+  if (needs_free) {
+    free(cframe);
+  }
+
+  blosc2_free_ctx(rctx);
+  blosc2_schunk_free(schunk);
+  free(chunk0);
+  free(chunk1);
+  free(dest);
+  return EXIT_SUCCESS;
+}
+
+/* Mixing rejection both ways around wrapped VL schunks. */
+static char* test_schunk_wrapped_vl_mixing(void) {
+  vlwrap_fill_sources();
+  int32_t tnb = vlwrap_total_nbytes();
+  int32_t chunk_cap = tnb + BLOSC2_MAX_OVERHEAD + 4096;
+  uint8_t* wchunk = malloc((size_t)chunk_cap);
+  uint8_t* pchunk = malloc((size_t)chunk_cap);
+  mu_assert("allocation failed", wchunk != NULL && pchunk != NULL);
+
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.typesize = sizeof(int32_t);
+  cparams.compcode2 = BLOSC2_CODEC_CHACHA20_POLY1305;
+  blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
+  dparams.compcode2 = WRAP_CODEC;
+
+  /* a wrapped VL schunk takes neither plain nor wrapped fixed-length chunks */
+  blosc2_schunk* schunk = blosc2_schunk_new(&(blosc2_storage){.cparams = &cparams, .dparams = &dparams});
+  mu_assert("wrapped schunk creation failed", schunk != NULL);
+  blosc2_context* rctx = vlwrap_raw_cctx();
+  mu_assert("raw cctx creation failed", rctx != NULL);
+  mu_assert("wrapped VL compression failed", vlwrap_compress(schunk, rctx, 0, wchunk, chunk_cap) > 0);
+  mu_assert("cannot append wrapped VL chunk", blosc2_schunk_append_chunk(schunk, wchunk, true) == 1);
+
+  const void* vsrcs[VLWRAP_NB] = {vlwrap_src0, vlwrap_src1, vlwrap_src2};
+  int32_t vsizes[VLWRAP_NB] = {
+      500 * (int32_t)sizeof(int32_t), 37 * (int32_t)sizeof(int32_t), 2000 * (int32_t)sizeof(int32_t)};
+  blosc2_cparams pc = BLOSC2_CPARAMS_DEFAULTS;
+  pc.typesize = sizeof(int32_t);
+  pc.compcode = BLOSC_BLOSCLZ;
+  blosc2_context* pctx = blosc2_create_cctx(pc);
+  mu_assert("plain cctx creation failed", pctx != NULL);
+  mu_assert("plain VL compression failed",
+            blosc2_vlcompress_ctx(pctx, vsrcs, vsizes, VLWRAP_NB, pchunk, chunk_cap) > 0);
+  mu_assert("a plain VL chunk must not enter a wrapped VL schunk",
+            blosc2_schunk_append_chunk(schunk, pchunk, true) < 0);
+  uint8_t fixed[4096];
+  int32_t fc = blosc2_compress_ctx(rctx, vlwrap_src0, (int32_t)sizeof(vlwrap_src0), fixed, (int32_t)sizeof(fixed));
+  mu_assert("wrapped fixed-length compression failed", fc > 0);
+  mu_assert("a wrapped fixed-length chunk must not enter a wrapped VL schunk",
+            blosc2_schunk_append_chunk(schunk, fixed, true) < 0);
+  mu_assert("the rejected chunks must leave the schunk alone", schunk->nchunks == 1);
+  blosc2_schunk_free(schunk);
+
+  /* a plain VL schunk takes no wrapped chunk of any kind */
+  blosc2_schunk* plain = blosc2_schunk_new(&(blosc2_storage){.cparams = &pc});
+  mu_assert("plain schunk creation failed", plain != NULL);
+  mu_assert("cannot append plain VL chunk", blosc2_schunk_append_chunk(plain, pchunk, true) == 1);
+  mu_assert("a wrapped VL chunk must not enter a plain VL schunk",
+            blosc2_schunk_append_chunk(plain, wchunk, true) < 0);
+  mu_assert("a wrapped fixed-length chunk must not enter a plain VL schunk",
+            blosc2_schunk_append_chunk(plain, fixed, true) < 0);
+  mu_assert("the rejected chunks must leave the schunk alone", plain->nchunks == 1);
+  blosc2_schunk_free(plain);
+
+  blosc2_free_ctx(rctx);
+  blosc2_free_ctx(pctx);
+  free(wchunk);
+  free(pchunk);
+  return EXIT_SUCCESS;
+}
+
+/* The on-disk frame header keeps FRAME_VL_BLOCKS | FRAME_USE_CRYPTO across
+   appends and updates with wrapped VL chunks. */
+static char* test_schunk_wrapped_vl_frame_bits(void) {
+  const char* urlpath = "test_wrap_vl_frame.b2frame";
+  blosc2_remove_urlpath(urlpath);
+  vlwrap_fill_sources();
+  int32_t tnb = vlwrap_total_nbytes();
+  int32_t chunk_cap = tnb + BLOSC2_MAX_OVERHEAD + 4096;
+  uint8_t* chunk = malloc((size_t)chunk_cap);
+  mu_assert("allocation failed", chunk != NULL);
+
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.typesize = sizeof(int32_t);
+  cparams.compcode2 = BLOSC2_CODEC_CHACHA20_POLY1305;
+  blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
+  dparams.compcode2 = WRAP_CODEC;
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+  storage.cparams = &cparams;
+  storage.dparams = &dparams;
+  storage.urlpath = (char*)urlpath;
+  storage.contiguous = true;
+  blosc2_schunk* schunk = blosc2_schunk_new(&storage);
+  mu_assert("frame schunk creation failed", schunk != NULL);
+
+  blosc2_context* rctx = vlwrap_raw_cctx();
+  mu_assert("raw cctx creation failed", rctx != NULL);
+  mu_assert("wrapped VL compression failed", vlwrap_compress(schunk, rctx, 0, chunk, chunk_cap) > 0);
+  mu_assert("cannot append wrapped VL chunk", blosc2_schunk_append_chunk(schunk, chunk, true) == 1);
+
+  uint8_t hdr[FRAME_HEADER_MINLEN];
+  FILE* f = fopen(urlpath, "rb");
+  mu_assert("frame file missing", f != NULL);
+  mu_assert("short frame header", fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr));
+  fclose(f);
+  mu_assert("wrapped VL frames must take the version-4 nibble",
+            (hdr[FRAME_FLAGS] & 0x0f) == BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
+  mu_assert("appended wrapped VL chunks must keep FRAME_VL_BLOCKS",
+            (hdr[FRAME_FLAGS] & FRAME_VL_BLOCKS) != 0);
+  mu_assert("appended wrapped VL chunks must keep FRAME_USE_CRYPTO",
+            (hdr[FRAME_OTHER_FLAGS2] & FRAME_USE_CRYPTO) != 0);
+
+  /* an update with a fresh wrapped VL chunk must not disturb the bits */
+  mu_assert("wrapped VL compression failed", vlwrap_compress(schunk, rctx, 0, chunk, chunk_cap) > 0);
+  mu_assert("cannot update with a wrapped VL chunk", blosc2_schunk_update_chunk(schunk, 0, chunk, true) == 1);
+  f = fopen(urlpath, "rb");
+  mu_assert("frame file missing", f != NULL);
+  mu_assert("short frame header", fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr));
+  fclose(f);
+  mu_assert("updated wrapped VL frames must keep FRAME_VL_BLOCKS",
+            (hdr[FRAME_FLAGS] & FRAME_VL_BLOCKS) != 0);
+  mu_assert("updated wrapped VL frames must keep FRAME_USE_CRYPTO",
+            (hdr[FRAME_OTHER_FLAGS2] & FRAME_USE_CRYPTO) != 0);
+
+  blosc2_free_ctx(rctx);
+  blosc2_schunk_free(schunk);
+  blosc2_remove_urlpath(urlpath);
+  free(chunk);
+  return EXIT_SUCCESS;
+}
+
+/* Reopening a wrapped VL frame yields the flags and the data back.  The chain
+   is not persisted yet, so the outer codec identity is supplied on the dctx
+   after opening (as dparams did at creation time). */
+static char* test_schunk_wrapped_vl_reopen(void) {
+  const char* urlpath = "test_wrap_vl_reopen.b2frame";
+  blosc2_remove_urlpath(urlpath);
+  vlwrap_fill_sources();
+  int32_t tnb = vlwrap_total_nbytes();
+  int32_t chunk_cap = tnb + BLOSC2_MAX_OVERHEAD + 4096;
+  uint8_t* chunk = malloc((size_t)chunk_cap);
+  int32_t* dest = malloc((size_t)tnb);
+  mu_assert("allocation failed", chunk != NULL && dest != NULL);
+
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.typesize = sizeof(int32_t);
+  cparams.compcode2 = BLOSC2_CODEC_CHACHA20_POLY1305;
+  blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
+  dparams.compcode2 = WRAP_CODEC;
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+  storage.cparams = &cparams;
+  storage.dparams = &dparams;
+  storage.urlpath = (char*)urlpath;
+  storage.contiguous = true;
+  blosc2_schunk* schunk = blosc2_schunk_new(&storage);
+  mu_assert("frame schunk creation failed", schunk != NULL);
+
+  blosc2_context* rctx = vlwrap_raw_cctx();
+  mu_assert("raw cctx creation failed", rctx != NULL);
+  for (int64_t i = 0; i < 2; i++) {
+    mu_assert("wrapped VL compression failed", vlwrap_compress(schunk, rctx, i, chunk, chunk_cap) > 0);
+    mu_assert("cannot append wrapped VL chunk", blosc2_schunk_append_chunk(schunk, chunk, true) == i + 1);
+  }
+  blosc2_free_ctx(rctx);
+  blosc2_schunk_free(schunk);
+
+  blosc2_schunk* reopened = blosc2_schunk_open(urlpath);
+  mu_assert("cannot reopen wrapped VL frame", reopened != NULL);
+  mu_assert("reopened schunk must know both flags2 bits",
+            (reopened->flags2 & (BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED)) == (BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED));
+  /* the chain is not persisted yet, so name the outer codec for decoding
+     (as schunk decode dispatches on schunk->compcode2) */
+  reopened->compcode2 = WRAP_CODEC;
+  for (int64_t i = 0; i < 2; i++) {
+    memset(dest, 0, (size_t)tnb);
+    int rc = blosc2_schunk_decompress_chunk(reopened, i, dest, tnb);
+    mu_assert("cannot decode reopened wrapped VL chunk", rc == tnb);
+    mu_assert("reopened chunk mismatch", vlwrap_check(dest, rc) == 0);
+  }
+
+  blosc2_schunk_free(reopened);
+  blosc2_remove_urlpath(urlpath);
+  free(chunk);
+  free(dest);
+  return EXIT_SUCCESS;
+}
+
+
 static char* all_tests(void) {
   mu_run_test(test_roundtrip_split_modes);
   mu_run_test(test_coordinates);
@@ -654,6 +980,10 @@ static char* all_tests(void) {
   mu_run_test(test_outer_codec_requires_extended_callbacks);
   mu_run_test(test_getitem);
   mu_run_test(test_version_flags_validation);
+  mu_run_test(test_schunk_wrapped_vl_roundtrip);
+  mu_run_test(test_schunk_wrapped_vl_mixing);
+  mu_run_test(test_schunk_wrapped_vl_frame_bits);
+  mu_run_test(test_schunk_wrapped_vl_reopen);
   return EXIT_SUCCESS;
 }
 

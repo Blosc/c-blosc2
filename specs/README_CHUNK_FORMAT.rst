@@ -322,9 +322,25 @@ Usually the inner codec is a compressor and the outer codec is an encryptor.
 Each block region then holds the outer codec's output for that block's complete inner bytes, with the
 full stream layout preserved inside the envelope.
 
-- Wrapping must not be combined with variable-length blocks; writers refuse the combination.
+For variable-length-block chunks (`blosc2_flags2` bit 0 also set) the layout differs: the stream
+header (`csize`) stays in cleartext at the start of the block region, and only the stream data
+(`cdata`) is processed by the outer codec::
+
+    +============+==================+
+    | int32 size | outer cdata      |
+    +============+==================+
+
+`size` is the block's uncompressed size, exactly the `csize` of unwrapped variable-length-block
+chunks.  It is handed to the outer codec as *associated data*: the codec must authenticate it
+together with the enveloped bytes, so a forged `size` fails authentication.  The compressed span
+of the block is still derived from adjacent entries in `bstarts` and the end of the chunk
+(including the cleartext header).  The decoded output of the outer codec is the stream data
+alone, not a complete stream.
+
 - A wrapped chunk must not use the special values of `blosc2_flags` (bits 4-6) or the pure-memcpy flag
   (`flags` bit 1); readers reject such chunks with ``BLOSC2_ERROR_CODEC_EXPANSION``.
+- The outer codec must implement the extended `encoder2`/`decoder2` callbacks and authenticate
+  every associated-data byte it is given; this is part of the codec contract for the outer slot.
 - The identity of the outer codec is not stored in the chunk.
 
 Trailer
