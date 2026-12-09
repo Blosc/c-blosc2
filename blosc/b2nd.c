@@ -988,7 +988,21 @@ void b2nd_field_reader_free(b2nd_field_reader_t *r) {
   free(r);
 }
 
-static int field_reader_chunk(b2nd_field_reader_t *r, int64_t chunk) {
+static bool aligned_memcpy_chunk(const b2nd_field_reader_t *r, const uint8_t *chunk, int size) {
+  if (size < BLOSC_EXTENDED_HEADER_LENGTH ||
+      size - BLOSC_EXTENDED_HEADER_LENGTH != r->array->sc->chunksize) return false;
+  uint8_t flags = chunk[BLOSC2_CHUNK_FLAGS];
+  uint8_t raw = BLOSC_MEMCPYED | BLOSC_DOSHUFFLE | BLOSC_DOBITSHUFFLE;
+  int32_t nbytes, cbytes;
+  return (flags & raw) == raw && (flags >> 5) <= BLOSC_ZSTD_FORMAT &&
+      chunk[BLOSC2_CHUNK_BLOSC2_FLAGS] == 0 && chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] == 0 &&
+      chunk[BLOSC2_CHUNK_TYPESIZE] == r->width && (uintptr_t)(chunk+BLOSC_EXTENDED_HEADER_LENGTH) % r->width == 0 &&
+      blosc2_cbuffer_sizes(chunk, &nbytes, &cbytes, NULL) == 0 &&
+      nbytes == r->array->sc->chunksize && cbytes == size;
+}
+
+/* A private matrix reader may lend a raw payload until its next chunk access. */
+int b2nd_field_reader_chunk_data(b2nd_field_reader_t *r, int64_t chunk, const uint8_t **data) {
   const b2nd_array_t *a = r->array;
   size_t key = (size_t)chunk;
   /* Spread row/column chunk stripes in partial matrix caches. */
@@ -1005,6 +1019,10 @@ static int field_reader_chunk(b2nd_field_reader_t *r, int64_t chunk) {
       if (r->fetch_lock) blosc2_pthread_mutex_lock(r->fetch_lock);
       rc = blosc2_schunk_get_chunk(a->sc, chunk, &encoded, &needs_free);
       if (r->fetch_lock) blosc2_pthread_mutex_unlock(r->fetch_lock);
+      if (data && !needs_free && aligned_memcpy_chunk(r, encoded, rc)) {
+        *data = encoded + BLOSC_EXTENDED_HEADER_LENGTH;
+        return 0;
+      }
       if (rc > 0) rc = blosc2_decompress_ctx(r->decoder, encoded, rc, r->decoded, a->sc->chunksize);
       if (needs_free) free(encoded);
     } else rc = blosc2_schunk_decompress_chunk(a->sc, chunk, r->decoded, a->sc->chunksize);
@@ -1012,7 +1030,12 @@ static int field_reader_chunk(b2nd_field_reader_t *r, int64_t chunk) {
     r->decodes++;
     r->cached_chunks[slot] = chunk;
   }
+  if (data) *data = r->decoded;
   return 0;
+}
+
+static int field_reader_chunk(b2nd_field_reader_t *r, int64_t chunk) {
+  return b2nd_field_reader_chunk_data(r, chunk, NULL);
 }
 
 /* Rank-one physical blocks retain logical C order within every chunk. */

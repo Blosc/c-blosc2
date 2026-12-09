@@ -18,6 +18,9 @@
 typedef struct {
   b2nd_matmul_view view;
   b2nd_field_reader_t *reader;
+  int leading, band_axis;
+  int64_t band_size, chunk;
+  const uint8_t *payload;
 } matrix_reader;
 
 typedef struct {
@@ -27,7 +30,7 @@ typedef struct {
   blosc2_context *compressor;
   int64_t start[ND], extent[ND], inner;
   int width, backend, status, cbytes, tile_m, tile_n, tile_k, vector_leading;
-  bool direct_gemv, vector_transpose;
+  bool direct_gemv, vector_transpose, row_bands;
   int output_axes[B2ND_MAX_DIM];
   size_t calls, gathered;
 } matrix_job;
@@ -233,6 +236,61 @@ static bool resident_gemv_layout(const b2nd_matmul_view *src, const b2nd_matmul_
       blas_layout(matrix,matrix->offset,leading,transpose);
 }
 
+/* Stop a BLAS call at the next physical chunk boundary on this axis. */
+static int band_span(const matrix_reader *r, int axis, int64_t start, int count) {
+  if (!r->band_size || r->band_axis != axis) return count;
+  int64_t remaining = r->band_size - start % r->band_size;
+  return remaining < count ? (int)remaining : count;
+}
+
+static int band_pointer(matrix_reader *r, int64_t row, int64_t col, const uint8_t **ptr) {
+  const b2nd_matmul_view *v = &r->view;
+  if (!r->reader) {
+    *ptr = (const uint8_t *)v->data + v->offset + ((size_t)row*r->leading + col)*v->typesize;
+    return 0;
+  }
+  int64_t *axis = r->band_axis == 0 ? &row : &col;
+  int64_t chunk = *axis / r->band_size;
+  *axis %= r->band_size;
+  if (!r->payload || r->chunk != chunk) {
+    int rc = b2nd_field_reader_chunk_data(r->reader, chunk, &r->payload);
+    if (rc < 0) return rc;
+    r->chunk = chunk;
+  }
+  *ptr = r->payload + ((size_t)row*r->leading + col)*v->typesize;
+  return 0;
+}
+
+static int row_band_product(matrix_job *job, int rows, int cols, uint8_t *output) {
+  matrix_reader *left = &job->left, *right = &job->right;
+  int64_t first = job->start[0], column = job->start[1];
+  memset(output, 0, (size_t)rows*cols*job->width);
+  for (int row = 0; row < rows;) {
+    int m = band_span(left, 0, first+row, rows-row);
+    void *c = output + (size_t)row*cols*job->width;
+    for (int64_t inner = 0; inner < job->inner;) {
+      int k = band_span(left, 1, inner, (int)(job->inner-inner));
+      k = band_span(right, 0, inner, k);
+      const uint8_t *a, *b;
+      int rc = band_pointer(left, first+row, inner, &a);
+      if (rc < 0) return rc;
+      rc = band_pointer(right, inner, column, &b);
+      if (rc < 0) return rc;
+      if (job->out.shape[1] == 1 && right->leading == 1)
+        b2nd_blas_gemv_views(job->backend, job->width, m, k, a, left->leading, false, b, c);
+      else if (job->out.shape[0] == 1)
+        b2nd_blas_gemv_views(job->backend, job->width, k, cols, b, right->leading, true, a, c);
+      else
+        b2nd_blas_gemm_views(job->backend, job->width, m, k, cols, a, left->leading, false,
+                             b, right->leading, false, c);
+      job->calls++;
+      inner += k;
+    }
+    row += m;
+  }
+  return 0;
+}
+
 static void matrix_chunk(void *opaque) {
   matrix_job *job = opaque;
   const b2nd_matmul_view *out = &job->out;
@@ -254,7 +312,10 @@ static void matrix_chunk(void *opaque) {
     size_t left = batch_offset(&job->left.view,coords,ndim);
     size_t right = batch_offset(&job->right.view,coords,ndim);
     uint8_t *logical = job->logical+batch*(size_t)rows*cols*width;
-    for (int64_t row = 0; row < rows; row += job->tile_m) {
+    if (job->row_bands) {
+      job->status = row_band_product(job, (int)rows, (int)cols, logical);
+      if (job->status < 0) goto done;
+    } else for (int64_t row = 0; row < rows; row += job->tile_m) {
       int m = (int)(rows-row < job->tile_m ? rows-row : job->tile_m);
       for (int64_t col = 0; col < cols; col += job->tile_n) {
         int n = (int)(cols-col < job->tile_n ? cols-col : job->tile_n);
@@ -337,15 +398,15 @@ done:
   b2nd_blas_thread_leave(job->backend,previous);
 }
 
-static bool compressed_output(const b2nd_matmul_view *out, int64_t *chunks, int *axes) {
-  b2nd_array_t *a = out->array;
-  if (out->offset || !contiguous(out)) return false;
+static bool stored_grid(const b2nd_matmul_view *v, int64_t *chunks, int *axes) {
+  b2nd_array_t *a = v->array;
+  if (v->offset || !contiguous(v)) return false;
   int axis = 0;
-  for (int d = 0; d < out->ndim; ++d) {
-    if (axis < a->ndim && out->shape[d] == a->shape[axis]) {
+  for (int d = 0; d < v->ndim; ++d) {
+    if (axis < a->ndim && v->shape[d] == a->shape[axis]) {
       axes[axis] = d;
       chunks[d] = a->chunkshape[axis++];
-    } else if (out->shape[d] == 1) chunks[d] = 1;
+    } else if (v->shape[d] == 1) chunks[d] = 1;
     else return false;
   }
   if (axis != a->ndim) return false;
@@ -360,8 +421,26 @@ static bool compressed_output(const b2nd_matmul_view *out, int64_t *chunks, int 
   }
   return physical == a->extchunknitems && logical == a->chunknitems && blocks == a->blocknitems &&
       a->sc->chunksize > 0 && a->sc->chunksize <= BLOSC2_MAX_BUFFERSIZE &&
-      a->sc->chunksize % out->typesize == 0 && physical == a->sc->chunksize/out->typesize &&
-      blocks <= INT32_MAX/out->typesize;
+      a->sc->chunksize % v->typesize == 0 && physical == a->sc->chunksize/v->typesize &&
+      blocks <= INT32_MAX/v->typesize;
+}
+
+static bool row_band_layout(const b2nd_matmul_view *v, int side, matrix_reader *r) {
+  if (v->ndim != 2 || !contiguous(v) || v->shape[0] > INT_MAX || v->shape[1] > INT_MAX) return false;
+  r->leading = (int)v->shape[1];
+  b2nd_array_t *a = v->array;
+  if (!a) return ((uintptr_t)v->data + v->offset) % v->typesize == 0;
+  int64_t chunks[ND];
+  int axes[B2ND_MAX_DIM];
+  if (!stored_grid(v, chunks, axes)) return false;
+  if (a->ndim == 1 && v->shape[side] == 1) {
+    r->band_axis = 1-side;
+  } else if (a->ndim == 2 && a->chunkshape[1] >= a->shape[1] &&
+             (a->blockshape[0] == 1 || a->blockshape[1] == a->extchunkshape[1])) {
+    r->leading = (int)a->extchunkshape[1];
+  } else return false;
+  r->band_size = a->chunkshape[0];
+  return a->sc->nchunks == 1+(a->shape[0]-1)/r->band_size;
 }
 
 int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view *right,
@@ -395,7 +474,7 @@ int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view
   int64_t chunks[ND], grid[ND];
   int output_axes[B2ND_MAX_DIM] = {0};
   if (out.array) {
-    if (!compressed_output(&out,chunks,output_axes)) return BLOSC2_ERROR_INVALID_PARAM;
+    if (!stored_grid(&out,chunks,output_axes)) return BLOSC2_ERROR_INVALID_PARAM;
     if (blosc2_ctx_get_cparams(out.array->sc->cctx,&cp) < 0 || cp.prefilter || cp.use_dict ||
         cp.compcode2 || cp.compcode > BLOSC_ZSTD || cp.tuner_id != BLOSC_STUNE || cp.instr_codec ||
         cp.typesize != width) return 1;
@@ -432,12 +511,16 @@ int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view
   if (src[0].shape[src[0].ndim-1] < k) k = (int)src[0].shape[src[0].ndim-1];
   size_t backend_workers = (size_t)threads;
   result.execution.backend = b2nd_blas_admit(b2nd_get_selected_matmul_backend(),threads,&backend_workers);
+  matrix_reader bands[2] = {0};
+  bool row_bands = result.execution.backend != B2_MATMUL_BACKEND_NAIVE && src[0].shape[src[0].ndim-1] > 0 &&
+      (src[0].array || src[1].array) && row_band_layout(&src[0], 0, &bands[0]) &&
+      row_band_layout(&src[1], 1, &bands[1]);
   int vector_leading = 0; bool vector_transpose = false;
   bool direct_gemv = result.execution.backend != B2_MATMUL_BACKEND_NAIVE &&
       resident_gemv_layout(src,&out,&vector_leading,&vector_transpose);
-  size_t left_panel = direct_gemv ? 0 : (size_t)m*k*width;
-  size_t right_panel = direct_gemv ? 0 : (size_t)k*n*width;
-  size_t panels = left_panel+right_panel+(size_t)m*n*width, buffers;
+  size_t left_panel = (direct_gemv || row_bands) ? 0 : (size_t)m*k*width;
+  size_t right_panel = (direct_gemv || row_bands) ? 0 : (size_t)k*n*width;
+  size_t panels = left_panel+right_panel+(row_bands ? 0 : (size_t)m*n*width), buffers;
   size_t output_bytes = out.array ? (size_t)out.array->sc->chunksize : 0;
   if (out.array) {
     if (!blosc2_checked_mul_size(3,output_bytes,&buffers) ||
@@ -508,6 +591,8 @@ int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view
   }
   for (size_t i = 0; i < workers; ++i) {
     matrix_job *j = &jobs[i];
+    j->row_bands = row_bands;
+    j->left = bands[0]; j->right = bands[1];
     j->out = out; j->width = width; j->backend = result.execution.backend;
     memcpy(j->output_axes,output_axes,sizeof(output_axes));
     j->inner = src[0].shape[src[0].ndim-1];
@@ -529,7 +614,7 @@ int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view
     for (int s = 0; s < 2; ++s) {
       readers[s]->view = src[s];
       if (!src[s].array) continue;
-      size_t cache = cache_min[s]+extra;
+      size_t cache = row_bands ? cache_min[s] : cache_min[s]+extra;
       if (cache_min[s] && cache/cache_min[s] > 256) cache = cache_min[s]*256;
       bool transposed = src[s].ndim > 2 || (src[s].shape[src[s].ndim-1] > 1 && src[s].strides[src[s].ndim-1] != width);
       rc = transposed ? b2nd_field_reader_open_matrix(src[s].array,(size_t)width,cache,&readers[s]->reader) :

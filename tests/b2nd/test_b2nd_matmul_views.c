@@ -253,6 +253,44 @@ static int resident_gemv_batches(int width) {
   free(a); free(b); free(c); return 0;
 }
 
+/* A single output tile spans four row bands, including the padded edge. */
+static int row_bands(int width, bool contiguous_frame, bool tiled_blocks) {
+  int64_t shape[] = {23, 17}, rhs_shape[] = {17, 7}, out_shape[] = {23, 7};
+  int32_t chunks[] = {6, 17}, blocks[] = {3, tiled_blocks ? 5 : 17};
+  void *a = malloc(23*17*(size_t)width), *b = malloc(17*7*(size_t)width);
+  void *c = malloc(23*7*(size_t)width);
+  CHECK(a && b && c);
+  for (int i = 0; i < 23*17; ++i) assign(a,width,i,i%17-8);
+  for (int i = 0; i < 17*7; ++i) assign(b,width,i,i%5-2);
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS; cp.typesize = width; cp.clevel = 0;
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+  storage.contiguous = contiguous_frame; storage.cparams = &cp;
+  b2nd_context_t *ctx = b2nd_create_ctx(&storage,2,shape,chunks,blocks,width == 4 ? "=f4" : "=f8",
+                                        DTYPE_NUMPY_FORMAT,NULL,0);
+  b2nd_array_t *matrix = NULL;
+  CHECK(ctx && b2nd_from_cbuffer(ctx,&matrix,a,23*17*width) == 0);
+  b2nd_free_ctx(ctx);
+  b2nd_matmul_view x = view(NULL,0,2,shape,width); x.array = matrix;
+  for (int n = 1; n <= 7; n += 6) {
+    rhs_shape[1] = out_shape[1] = n;
+    b2nd_matmul_view y = view(b,17*7*(size_t)width,2,rhs_shape,width);
+    b2nd_matmul_view z = view(c,23*7*(size_t)width,2,out_shape,width);
+    b2nd_matmul_view_report report;
+    CHECK(b2nd_matmul_float_views(&x,&y,&z,NULL,&report) == 0);
+    for (int i = 0; i < 23; ++i) for (int j = 0; j < n; ++j) {
+      double sum = 0;
+      for (int k = 0; k < 17; ++k) sum += value(a,width,i*17+k)*value(b,width,k*n+j);
+      CHECK(value(c,width,i*n+j) == sum);
+    }
+    if (report.execution.backend != B2_MATMUL_BACKEND_NAIVE && !tiled_blocks) {
+      CHECK(report.execution.gathered_bytes == 0 && report.execution.kernel_calls == 4);
+      if (!contiguous_frame) CHECK(report.execution.decodes == 0);
+    } else CHECK(report.execution.gathered_bytes != 0);
+  }
+  b2nd_free(matrix); free(a); free(b); free(c);
+  return 0;
+}
+
 int main(void) {
   blosc2_init();
   CHECK(resident_dot(4) == 0); CHECK(resident_dot(8) == 0);
@@ -261,6 +299,9 @@ int main(void) {
       for (int stored = 0; stored < 2; ++stored) for (int threads = 1; threads <= 4; threads += 3)
         CHECK(resident_gemv(width,left,trans,stored,threads) == 0);
     CHECK(resident_gemv_batches(width) == 0);
+    CHECK(row_bands(width,false,false) == 0);
+    CHECK(row_bands(width,true,false) == 0);
+    CHECK(row_bands(width,false,true) == 0);
     b2nd_set_matmul_backend(B2_MATMUL_BACKEND_NAIVE);
     CHECK(resident_gemv(width,0,1,0,4) == 0); CHECK(resident_gemv(width,1,0,1,4) == 0);
     b2nd_set_matmul_backend(B2_MATMUL_BACKEND_AUTO);

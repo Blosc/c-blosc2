@@ -319,7 +319,19 @@ directly. Dense resident GEMV matrices and contiguous vectors also use their
 original buffers, including transposed/padded leading dimensions and aligned
 broadcast batches. These requests omit operand panel allocations and process
 the contraction in BLAS-sized spans. Reversed/gapped vectors, incompatible
-alignment, compressed inputs and portable execution retain bounded packing. Provider thread controls are resolved
+alignment and portable execution retain bounded packing.
+
+Unbatched GEMV and GEMM also accept C-order b2nd matrices stored in bands of
+complete rows. Within each band the physical block layout must preserve row
+order (full-width blocks or single-row blocks). The other operand may be
+another such matrix, a chunked vector, or a dense C-order buffer. The executor
+splits BLAS calls at input chunk and output job boundaries. Aligned in-memory
+memcpy chunks lend their payload directly in either sparse or contiguous
+storage. Compressed, special, disk-backed or unaligned chunks use the worker's
+aligned decode buffer. Each worker reserves one such buffer per stored operand
+within the scratch budget. Other grids and views use the bounded panel path.
+
+Provider thread controls are resolved
 once, avoiding symbol searches inside each request and job. Long contiguous
 resident scalar dots partition K across the allowed C workers, then combine
 partials in a fixed order in the input precision before publishing the result.
