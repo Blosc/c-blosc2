@@ -291,6 +291,45 @@ static int row_bands(int width, bool contiguous_frame, bool tiled_blocks) {
   return 0;
 }
 
+static int row_band_cache(int width) {
+  enum { rows = 32, inner = 64, cols = 513 };
+  int64_t a_shape[] = {rows, inner}, b_shape[] = {inner, cols}, c_shape[] = {rows, cols};
+  int32_t chunks[] = {16, cols}, blocks[] = {4, cols};
+  size_t b_bytes = inner*cols*(size_t)width;
+  void *a = malloc(rows*inner*(size_t)width), *b = malloc(b_bytes);
+  void *c = malloc(rows*cols*(size_t)width);
+  CHECK(a && b && c);
+  for (int i = 0; i < rows*inner; ++i) assign(a,width,i,i%5-2);
+  for (int i = 0; i < inner*cols; ++i) assign(b,width,i,i%7-3);
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS; cp.typesize = width; cp.clevel = 5;
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS; storage.cparams = &cp;
+  b2nd_context_t *ctx = b2nd_create_ctx(&storage,2,b_shape,chunks,blocks,width == 4 ? "=f4" : "=f8",
+                                        DTYPE_NUMPY_FORMAT,NULL,0);
+  b2nd_array_t *matrix = NULL;
+  CHECK(ctx && b2nd_from_cbuffer(ctx,&matrix,b,(int64_t)b_bytes) == 0);
+  b2nd_free_ctx(ctx);
+  b2nd_matmul_view x = view(a,rows*inner*(size_t)width,2,a_shape,width);
+  b2nd_matmul_view y = view(NULL,0,2,b_shape,width); y.array = matrix;
+  b2nd_matmul_view z = view(c,rows*cols*(size_t)width,2,c_shape,width);
+  b2nd_matmul_options options = {0}; options.nthreads = 1;
+  for (int limited = 0; limited < 2; ++limited) {
+    options.max_scratch_bytes = limited ? 65536+(size_t)(rows*256+16*cols)*width : 0;
+    b2nd_matmul_view_report report;
+    CHECK(b2nd_matmul_float_views(&x,&y,&z,&options,&report) == 0);
+    if (report.execution.backend == B2_MATMUL_BACKEND_NAIVE) break;
+    CHECK(report.execution.gathered_bytes == 0);
+    CHECK(report.execution.decodes == (limited ? 12 : 4));
+    if (limited) CHECK(report.execution.scratch_bytes <= options.max_scratch_bytes);
+    for (int i = 0; i < rows; ++i) for (int j = 0; j < cols; ++j) {
+      double sum = 0;
+      for (int k = 0; k < inner; ++k) sum += value(a,width,i*inner+k)*value(b,width,k*cols+j);
+      CHECK(value(c,width,i*cols+j) == sum);
+    }
+  }
+  b2nd_free(matrix); free(a); free(b); free(c);
+  return 0;
+}
+
 int main(void) {
   blosc2_init();
   CHECK(resident_dot(4) == 0); CHECK(resident_dot(8) == 0);
@@ -302,6 +341,7 @@ int main(void) {
     CHECK(row_bands(width,false,false) == 0);
     CHECK(row_bands(width,true,false) == 0);
     CHECK(row_bands(width,false,true) == 0);
+    CHECK(row_band_cache(width) == 0);
     b2nd_set_matmul_backend(B2_MATMUL_BACKEND_NAIVE);
     CHECK(resident_gemv(width,0,1,0,4) == 0); CHECK(resident_gemv(width,1,0,1,4) == 0);
     b2nd_set_matmul_backend(B2_MATMUL_BACKEND_AUTO);

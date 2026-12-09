@@ -589,6 +589,14 @@ int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view
     if (blosc2_pthread_mutex_init(&locks[s],NULL)) { rc = BLOSC2_ERROR_FAILURE; goto done; }
     lock_live[s] = true;
   }
+  size_t right_cache = cache_min[1];
+  /* Parallel jobs keep one band each to limit their combined working set. */
+  if (row_bands && !result.execution.gemv && right_cache && workers == 1 && tasks > 1) {
+    size_t available = budget-minimum;
+    uint64_t chunks_needed = (uint64_t)src[1].array->sc->nchunks;
+    if (chunks_needed - 1 <= available/right_cache && chunks_needed <= 256)
+      right_cache *= (size_t)chunks_needed;
+  }
   for (size_t i = 0; i < workers; ++i) {
     matrix_job *j = &jobs[i];
     j->row_bands = row_bands;
@@ -614,10 +622,11 @@ int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view
     for (int s = 0; s < 2; ++s) {
       readers[s]->view = src[s];
       if (!src[s].array) continue;
-      size_t cache = row_bands ? cache_min[s] : cache_min[s]+extra;
+      size_t cache = row_bands ? (s == 1 ? right_cache : cache_min[s]) : cache_min[s]+extra;
       if (cache_min[s] && cache/cache_min[s] > 256) cache = cache_min[s]*256;
-      bool transposed = src[s].ndim > 2 || (src[s].shape[src[s].ndim-1] > 1 && src[s].strides[src[s].ndim-1] != width);
-      rc = transposed ? b2nd_field_reader_open_matrix(src[s].array,(size_t)width,cache,&readers[s]->reader) :
+      bool matrix_cache = (row_bands && s == 1 && right_cache > cache_min[s]) || src[s].ndim > 2 ||
+          (src[s].shape[src[s].ndim-1] > 1 && src[s].strides[src[s].ndim-1] != width);
+      rc = matrix_cache ? b2nd_field_reader_open_matrix(src[s].array,(size_t)width,cache,&readers[s]->reader) :
                         b2nd_field_reader_open(src[s].array,0,(size_t)width,cache,&readers[s]->reader);
       if (rc < 0) goto done;
       rc = b2nd_field_reader_private_decoder(readers[s]->reader);

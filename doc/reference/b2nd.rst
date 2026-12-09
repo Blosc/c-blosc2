@@ -328,8 +328,10 @@ another such matrix, a chunked vector, or a dense C-order buffer. The executor
 splits BLAS calls at input chunk and output job boundaries. Aligned in-memory
 memcpy chunks lend their payload directly in either sparse or contiguous
 storage. Compressed, special, disk-backed or unaligned chunks use the worker's
-aligned decode buffer. Each worker reserves one such buffer per stored operand
-within the scratch budget. Other grids and views use the bounded panel path.
+aligned decode buffer. Single-worker GEMM can keep a complete stripe of up
+to 256 right-hand bands in its decode cache when the scratch allowance permits.
+Parallel GEMM retains one band per operand in each worker. Other grids and views use the
+bounded panel path.
 
 Provider thread controls are resolved
 once, avoiding symbol searches inside each request and job. Long contiguous
