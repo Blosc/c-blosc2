@@ -13,17 +13,11 @@
 
 #include <embed-store/embed-store-private.h>
 #include <utils/hash_map.h>
+#include <utils/stores.h>
 
 #define BLOSC2_DICT_STORE_INITIAL_CAPACITY 16
 #define BLOSC2_DICT_STORE_LOAD_FACTOR 0.75f
 #define BLOSC2_DICT_STORE_RESIZE_FACTOR 2
-
-typedef enum {
-    BLOSC2_STORE_SPARSE,
-    BLOSC2_STORE_CONTIGUOUS,
-    BLOSC2_STORE_B2Z,
-    BLOSC2_STORE_B2D,
-}b2_ds_storage_type;
 
 // The discriminator is the blosc2_store_open_mode and the b2_ds_storage_type
 typedef union {
@@ -54,7 +48,7 @@ struct blosc2_dict_store {
     int64_t threshold;
 
     blosc2_store_open_mode mode;
-    b2_ds_storage_type storage_type;
+    b2_storage_type storage_type;
     bool closed;
 };
 
@@ -64,7 +58,7 @@ typedef struct {
     const uint8_t* tmpdir;
     size_t tmpdir_length;
     blosc2_store_open_mode open_mode;
-    b2_ds_storage_type storage_type;
+    b2_storage_type storage_type;
 }b2_ds_default;
 
 typedef enum {

@@ -126,8 +126,9 @@ BLOSC_EXPORT void blosc2_embed_store_free(blosc2_embed_store* estore);
  * @param mode Requested blosc2_store_open_mode.
  * @return BLOSC2_ERROR_SUCCESS on success, a negative error code on failure.
  *
- * The file must be a valid store: typesize 1, `b2embed` metalayer and a deserializable
- * `estore_metadata` vlmeta.
+ * The file must be a valid store: typesize 1 and a `b2embed` metalayer with a
+ * supported version. A missing `estore_metadata` vlmeta represents an empty index;
+ * if present, it must be deserializable.
  */
 BLOSC_EXPORT int blosc2_embed_store_open(blosc2_embed_store** estore, const uint8_t* urlpath, blosc2_store_open_mode mode);
 
@@ -199,7 +200,7 @@ BLOSC_EXPORT int64_t blosc2_embed_store_to_file(blosc2_embed_store* estore, cons
  * @param key Store key.
  * @return true if present, false otherwise.
  */
-BLOSC_EXPORT bool blosc2_embed_store_contains_key(blosc2_embed_store* estore, const uint8_t* key);
+BLOSC_EXPORT bool blosc2_embed_store_contains_key(const blosc2_embed_store* estore, const uint8_t* key);
 
 /**
  * @brief Retrieves the value stored under @p key.
@@ -212,7 +213,7 @@ BLOSC_EXPORT bool blosc2_embed_store_contains_key(blosc2_embed_store* estore, co
  * @param value Receives the value. Must not be NULL.
  * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND, or another negative error code.
  */
-BLOSC_EXPORT int blosc2_embed_store_get(blosc2_embed_store* estore, const uint8_t* key, blosc2_store_value* value);
+BLOSC_EXPORT int blosc2_embed_store_get(const blosc2_embed_store* estore, const uint8_t* key, blosc2_store_value* value);
 
 /**
  * @brief Stores @p value under @p key, appending it to the backing SChunk.
@@ -242,7 +243,7 @@ BLOSC_EXPORT int blosc2_embed_store_remove(blosc2_embed_store* estore, const uin
  * @param estore Valid store.
  * @return The number of keys.
  */
-BLOSC_EXPORT size_t blosc2_embed_store_get_length(blosc2_embed_store* estore);
+BLOSC_EXPORT size_t blosc2_embed_store_get_length(const blosc2_embed_store* estore);
 
 /**
  * @brief Returns the store's open mode.
@@ -250,7 +251,7 @@ BLOSC_EXPORT size_t blosc2_embed_store_get_length(blosc2_embed_store* estore);
  * @param estore Valid store.
  * @return The open mode.
  */
-BLOSC_EXPORT blosc2_store_open_mode blosc2_embed_store_get_open_mode(blosc2_embed_store* estore);
+BLOSC_EXPORT blosc2_store_open_mode blosc2_embed_store_get_open_mode(const blosc2_embed_store* estore);
 
 /**
  * @brief Returns the store's version, read from the inner SChunk's `b2embed` metalayer.
@@ -258,15 +259,17 @@ BLOSC_EXPORT blosc2_store_open_mode blosc2_embed_store_get_open_mode(blosc2_embe
  * @param estore The EmbedStore pointer.
  * @return A positive version, or a negative error code.
  */
-BLOSC_EXPORT int blosc2_embed_store_get_version(blosc2_embed_store* estore);
+BLOSC_EXPORT int blosc2_embed_store_get_version(const blosc2_embed_store* estore);
 
 /**
  * @brief Builds a store from an existing backing SChunk.
  *
  * @param estore Receives the new store. Must not be NULL.
  * @param schunk Backing super-chunk. It must have cparams.typesize equal to 1 and carry the
- * EmbedStore metadata (the `b2embed` metalayer plus the `estore_metadata` vlmeta).
- * @param copy If false, the store adopts and owns @p schunk. If true, it works on a copy
+ * `b2embed` metalayer with a supported version. A missing `estore_metadata`
+ * vlmeta represents an empty index; if present, it must be deserializable.
+ * @param copy If false, the store adopts and owns @p schunk on success.
+ * On failure, @p schunk remains owned by the caller. If true, the store works on a copy
  * (subject to the same rules as blosc2_schunk_new()).
  * @return BLOSC2_ERROR_SUCCESS on success, a negative error code on failure.
  */
@@ -292,7 +295,7 @@ BLOSC_EXPORT int blosc2_embed_store_to_buffer(blosc2_embed_store* estore, uint8_
  * @param cparams Receives the allocated blosc2_cparams.
  * @return 0 on success, a negative error code on failure.
  */
-BLOSC_EXPORT int blosc2_embed_store_get_cparams(blosc2_embed_store* estore, blosc2_cparams** cparams);
+BLOSC_EXPORT int blosc2_embed_store_get_cparams(const blosc2_embed_store* estore, blosc2_cparams** cparams);
 
 /**
  * @brief Gets a newly allocated blosc2_dparams from the store.
@@ -301,7 +304,7 @@ BLOSC_EXPORT int blosc2_embed_store_get_cparams(blosc2_embed_store* estore, blos
  * @param dparams Receives the allocated blosc2_dparams.
  * @return 0 on success, a negative error code on failure.
  */
-BLOSC_EXPORT int blosc2_embed_store_get_dparams(blosc2_embed_store* estore, blosc2_dparams** dparams);
+BLOSC_EXPORT int blosc2_embed_store_get_dparams(const blosc2_embed_store* estore, blosc2_dparams** dparams);
 
 /**
  * @brief Gets the store's mmap mode string.
@@ -310,7 +313,7 @@ BLOSC_EXPORT int blosc2_embed_store_get_dparams(blosc2_embed_store* estore, blos
  * @param mode Receives the allocated mode string.
  * @return 0 on success, a negative error code on failure.
  */
-BLOSC_EXPORT int blosc2_embed_store_get_mmap_mode(blosc2_embed_store* estore, char** mode);
+BLOSC_EXPORT int blosc2_embed_store_get_mmap_mode(const blosc2_embed_store* estore, char** mode);
 
 /*
  * Iteration over a store's keys. The order is unspecified.
@@ -340,7 +343,7 @@ BLOSC_EXPORT bool blosc2_embed_store_iter_next( blosc2_embed_store_iter* iter );
  * @param iter Iterator.
  * @return The key.
  */
-BLOSC_EXPORT const uint8_t* blosc2_embed_store_iter_get_key( blosc2_embed_store_iter* iter );
+BLOSC_EXPORT const uint8_t* blosc2_embed_store_iter_get_key( const blosc2_embed_store_iter* iter );
 
 /**
  * @brief Loads the value at the current position.
@@ -351,7 +354,7 @@ BLOSC_EXPORT const uint8_t* blosc2_embed_store_iter_get_key( blosc2_embed_store_
  * @param item Receives the value. Must not be NULL.
  * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
  */
-BLOSC_EXPORT int blosc2_embed_store_iter_get_container( blosc2_embed_store_iter* iter, blosc2_store_value* item );
+BLOSC_EXPORT int blosc2_embed_store_iter_get_container( const blosc2_embed_store_iter* iter, blosc2_store_value* item );
 
 /**
  * @brief Frees an iterator.
@@ -519,7 +522,7 @@ BLOSC_EXPORT int blosc2_dict_store_from_buffer(blosc2_dict_store** dstore, void*
  * @param dstore Dictionary. Must not be NULL.
  * @return The number of keys.
  */
-BLOSC_EXPORT size_t blosc2_dict_store_get_length(blosc2_dict_store* dstore);
+BLOSC_EXPORT size_t blosc2_dict_store_get_length(const blosc2_dict_store* dstore);
 
 /**
  * @brief Returns the access mode the dictionary was created/opened with.
@@ -527,7 +530,7 @@ BLOSC_EXPORT size_t blosc2_dict_store_get_length(blosc2_dict_store* dstore);
  * @param dstore Dictionary. Must not be NULL.
  * @return The access mode.
  */
-BLOSC_EXPORT blosc2_store_open_mode blosc2_dict_store_get_open_mode(blosc2_dict_store* dstore);
+BLOSC_EXPORT blosc2_store_open_mode blosc2_dict_store_get_open_mode(const blosc2_dict_store* dstore);
 
 /*********************************************************************
   Get / Set / Remove API.
@@ -560,7 +563,7 @@ BLOSC_EXPORT bool blosc2_dict_store_contains_key(const blosc2_dict_store* dstore
  *
  * @sa #blosc2_dict_store_set, #blosc2_dict_store_remove, #blosc2_dict_store_contains_key
  */
-BLOSC_EXPORT int blosc2_dict_store_get(blosc2_dict_store* dstore, const uint8_t* key, blosc2_store_value* item);
+BLOSC_EXPORT int blosc2_dict_store_get(const blosc2_dict_store* dstore, const uint8_t* key, blosc2_store_value* item);
 
 /**
  * @brief Inserts or replaces the value associated with a key.
@@ -585,7 +588,7 @@ BLOSC_EXPORT int blosc2_dict_store_set(blosc2_dict_store* dstore, const uint8_t*
  * @param dstore Dictionary. Must not be NULL.
  * @return The threshold.
  */
-BLOSC_EXPORT int64_t blosc2_dict_store_get_threshold(blosc2_dict_store* dstore);
+BLOSC_EXPORT int64_t blosc2_dict_store_get_threshold(const blosc2_dict_store* dstore);
 
 /**
  * @brief Sets the EmbedStore threshold of the dictionary.
@@ -654,7 +657,7 @@ BLOSC_EXPORT bool blosc2_dict_store_iter_next( blosc2_dict_store_iter *iter );
  *
  * @note Valid only after blosc2_dict_store_iter_next() returned true.
  */
-BLOSC_EXPORT const uint8_t* blosc2_dict_store_iter_get_key( blosc2_dict_store_iter *iter );
+BLOSC_EXPORT const uint8_t* blosc2_dict_store_iter_get_key( const blosc2_dict_store_iter *iter );
 
 /**
  * @brief Returns the value of the current entry.
@@ -669,7 +672,60 @@ BLOSC_EXPORT const uint8_t* blosc2_dict_store_iter_get_key( blosc2_dict_store_it
  *
  * @sa #blosc2_dict_store_get
  */
-BLOSC_EXPORT int blosc2_dict_store_iter_get_container( blosc2_dict_store_iter *iter, blosc2_store_value* item );
+BLOSC_EXPORT int blosc2_dict_store_iter_get_container( const blosc2_dict_store_iter *iter, blosc2_store_value* item );
 
+/*********************************************************************
+  TreeStore.
+*********************************************************************/
+
+typedef struct blosc2_tree_store blosc2_tree_store;
+
+typedef struct blosc2_tree_store_walker blosc2_tree_store_walker;
+
+BLOSC_EXPORT int blosc2_tree_store_new(blosc2_tree_store** tstore, const uint8_t* urlpath, blosc2_embed_store* estore, int64_t threshold);
+
+BLOSC_EXPORT int blosc2_tree_store_open(blosc2_tree_store** tstore, const uint8_t* urlpath, blosc2_store_open_mode mode);
+
+BLOSC_EXPORT int blosc2_tree_store_open_udio(blosc2_tree_store** tstore, const uint8_t* urlpath, blosc2_store_open_mode mode, blosc2_io* io);
+
+BLOSC_EXPORT int blosc2_tree_store_close(blosc2_tree_store* tstore);
+
+BLOSC_EXPORT void blosc2_tree_store_free(blosc2_tree_store* tstore);
+
+BLOSC_EXPORT bool blosc2_tree_store_contains_key(const blosc2_tree_store* tstore, const uint8_t* key);
+
+BLOSC_EXPORT int blosc2_tree_store_get(const blosc2_tree_store* tstore, const uint8_t* key, blosc2_store_value* value);
+
+BLOSC_EXPORT int blosc2_tree_store_set(blosc2_tree_store* tstore, const uint8_t* key, blosc2_store_value* value);
+
+BLOSC_EXPORT int blosc2_tree_store_remove(blosc2_tree_store* tstore, const uint8_t* key);
+
+BLOSC_EXPORT size_t blosc2_tree_store_get_length(const blosc2_tree_store* tstore);
+
+BLOSC_EXPORT int blosc2_tree_store_set_threshold(blosc2_tree_store* tstore, int64_t threshold);
+
+BLOSC_EXPORT int64_t blosc2_tree_store_get_threshold(const blosc2_tree_store* tstore);
+
+BLOSC_EXPORT int blosc2_tree_store_get_version(const blosc2_tree_store* tstore);
+
+BLOSC_EXPORT int blosc2_tree_store_to_buffer(const blosc2_tree_store* tstore, void** pbuffer, size_t* psize);
+
+BLOSC_EXPORT int blosc2_tree_store_from_buffer(blosc2_tree_store** tstore, void* buffer, size_t size);
+
+BLOSC_EXPORT int blosc2_tree_store_get_children(const blosc2_tree_store* tstore, const uint8_t* prefix, uint8_t*** node_names, size_t* size);
+
+BLOSC_EXPORT int blosc2_tree_store_get_descendants(const blosc2_tree_store* tstore, const uint8_t* prefix, uint8_t*** node_names, size_t* size);
+
+BLOSC_EXPORT blosc2_tree_store_walker* blosc2_tree_store_walker_new(blosc2_tree_store* tstore, const uint8_t* root, bool topdown);
+
+BLOSC_EXPORT void blosc2_tree_store_walker_free(blosc2_tree_store_walker* walker);
+
+BLOSC_EXPORT bool blosc2_tree_store_walker_next(blosc2_tree_store_walker* walker);
+
+BLOSC_EXPORT const uint8_t* blosc2_tree_store_walker_get_current_path(const blosc2_tree_store_walker* walker);
+
+BLOSC_EXPORT const uint8_t* const* blosc2_tree_store_walker_get_structural_nodes(const blosc2_tree_store_walker* walker, size_t* size);
+
+BLOSC_EXPORT const uint8_t* const* blosc2_tree_store_walker_get_leaf_nodes(const blosc2_tree_store_walker* walker, size_t* size);
 
 #endif //BLOSC_STORES_H

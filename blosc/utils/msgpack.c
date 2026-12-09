@@ -882,6 +882,7 @@ int msgpack_validate_and_return_version(const uint8_t* packed, size_t packed_siz
 
     if ((packed[index] & (uint8_t)UINT_FIX_TAG_MASK) != UINT_FIX_TAG) {
         BLOSC_TRACE_ERROR("fixuint tag was expected");
+        return BLOSC2_ERROR_INVALID_PARAM;
     }
     int value = (int)(packed[index] & (uint8_t)UINT_FIX_VALUE_MASK);
     if (value <= 0) {

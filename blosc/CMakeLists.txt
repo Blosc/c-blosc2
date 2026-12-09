@@ -211,6 +211,8 @@ list(APPEND SOURCES
     blosc/utils/string_manipulation.c
     blosc/utils/msgpack.c
     blosc/dict-store/dict-store.c
+    blosc/tree-store/tree-store.c
+    blosc/utils/path_trie.c
     blosc/utils/ziputils.c
     blosc/utils/miniz.c
     blosc/utils/hash.c
@@ -218,6 +220,7 @@ list(APPEND SOURCES
     blosc/utils/filesystem.c
     blosc/utils/key.c
     blosc/utils/hash_map
+    blosc/utils/stores.c
 )
 if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL arm64)
     if(COMPILER_SUPPORT_SSE2)

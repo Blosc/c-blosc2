@@ -1,0 +1,139 @@
+/*********************************************************************
+  Blosc - Blocked Shuffling and Compression Library
+
+  Copyright (c) 2026  Blosc Development Team <blosc@blosc.org>
+  https://blosc.org
+  License: BSD 3-Clause (see LICENSE.txt)
+
+  See LICENSE.txt for details about copyright and rights to use.
+**********************************************************************/
+
+#ifndef BLOSC_PATH_TRIE_H
+#define BLOSC_PATH_TRIE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/*
+ * path_trie - internal helper for the TreeStore.
+ *
+ * This is NOT part of the public API of the library. It is an auxiliary data
+ * structure used by the TreeStore (which is allowed to see its internals) to
+ * keep hierarchical keys, like "/some/key", in a tree of segments. The end
+ * user only ever talks to the TreeStore API.
+ *
+ * Notes:
+ *   - Children of a node are kept sorted by segment, so lookup is a binary
+ *     search and iteration is ordered.
+ *   - The public-facing string type is `const uint8_t *`; inside the struct
+ *     the owned copies are plain `uint8_t *`.
+ *   - Every key handed out by the traversal helpers is owned by the trie (or
+ *     by the walker). The caller must copy it if it needs to outlive the call.
+ */
+
+typedef enum {
+    NODE_ROOT,
+    NODE_LEAF,
+    NODE_STRUCTURAL,
+    NODE_OBJECT,
+}path_trie_node_type;
+
+typedef struct path_trie_node path_trie_node;
+struct path_trie_node {
+    uint8_t* segment; // This is a string
+    size_t segment_length;
+    path_trie_node* parent;
+    union {
+        struct {
+            void* value;
+        }leaf;
+        struct {
+            path_trie_node** children;
+            size_t children_length;
+            size_t children_capacity;
+        }structural;
+        struct {
+            void* object;
+        }object;
+    };
+    void* meta; // Additional metadata, this can be in every node type
+    path_trie_node_type type;
+};
+
+typedef void (*path_trie_free_value)(void*);
+typedef struct {
+    path_trie_node* root;
+    size_t leaf_count; // The amount of leafs in the trie
+    size_t value_size; // Values are copied into trie-owned allocations.
+    path_trie_free_value free_value;
+}path_trie;
+
+/*
+ * Visitor used by the traversal helpers.
+ *   key      : absolute key of the visited node. It is owned by the trie and
+ *              is only valid during the call, so the user must copy it to keep
+ *              it.
+ *   userdata : opaque pointer passed through unchanged.
+ * Return 0 to keep visiting, non-zero to stop early.
+ */
+typedef int (*path_trie_visit_fn)(const uint8_t* key, void* userdata);
+
+/*
+ * Stateful walker over the structural nodes of a subtree.
+ *
+ * It walks the groups (ROOT/STRUCTURAL) in `topdown` order and, for each one,
+ * exposes the current node and its full path. The walker owns the path buffer
+ * and rebuilds it on every step, so the caller must copy it if it needs to
+ * outlive the walker or the next call to path_trie_walker_next().
+ *
+ * The walk is a cursor over the live tree driven by the parent links, so it
+ * uses O(1) extra memory regardless of the tree size. Do not mutate the trie
+ * while walking it.
+ *
+ * The child names (structural vs leaf) are not materialised here: the TreeStore
+ * can read them straight from `current`'s children, since it is allowed to see
+ * the internals.
+ */
+typedef struct path_trie_walker path_trie_walker;
+struct path_trie_walker {
+    path_trie_node* root;     // Subtree root (borrowed); the walk never goes above it
+    path_trie_node* current;  // Current node (borrowed), valid after next() == true
+    bool topdown;
+    bool started;
+    int error;
+
+    uint8_t* path;            // Owned full path of `current`
+    size_t path_length;
+};
+
+/* "Public" API (internal to the library) */
+
+int path_trie_init(path_trie* trie, size_t value_size, path_trie_free_value free_value);
+void path_trie_destroy(path_trie* trie);
+
+path_trie_node* path_trie_find(const path_trie* trie, const uint8_t* key);
+int path_trie_get(const path_trie* trie, const uint8_t* key, void** value);
+
+// The key is borrowed; the value is copied (value_size bytes) into the trie.
+int path_trie_set(path_trie* trie, const uint8_t* key, void* value);
+int path_trie_remove(path_trie* trie, const uint8_t* key);
+
+/* Traversal helpers (visitor based) */
+int path_trie_visit_children(path_trie* trie, const uint8_t* path,
+                             path_trie_visit_fn visit, void* userdata);
+int path_trie_walk(path_trie* trie, const uint8_t* path,
+                   path_trie_visit_fn visit, void* userdata);
+
+/* Stateful walker */
+int path_trie_walker_init(path_trie_walker* walker, path_trie* trie,
+                          const uint8_t* root, bool topdown);
+void path_trie_walker_destroy(path_trie_walker* walker);
+path_trie_walker* path_trie_walker_new(path_trie* trie, const uint8_t* root, bool topdown);
+void path_trie_walker_free(path_trie_walker* walker);
+bool path_trie_walker_next(path_trie_walker* walker);
+int path_trie_walker_get_error(const path_trie_walker* walker);
+path_trie_node* path_trie_walker_get_current_node(const path_trie_walker* walker);
+const uint8_t* path_trie_walker_get_current_path(const path_trie_walker* walker, size_t* length);
+
+#endif //BLOSC_PATH_TRIE_H

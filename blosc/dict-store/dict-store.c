@@ -35,12 +35,6 @@ typedef blosc2_embed_store embed_store;
 #define B2DICT_DEFAULT_VERSION 2
 
 static const char b2dict_meta[] = "b2dict";
-static const uint8_t b2e_name[] = "embed.b2e"; // Used to identify the EmbedStore in the filesystem
-static const uint8_t b2e_name_extensionless[] = "embed";
-static const uint8_t b2z_extension[] = "b2z";
-static const uint8_t b2d_extension[] = "b2d";
-static const uint8_t schunk_extension[] = "b2f";
-static const uint8_t b2nd_extension[] = "b2nd";
 
 // Enum used to specify if a value was inserted in the EmbedStore successfully
 enum {
@@ -67,7 +61,7 @@ static int s_dict_store_alloc(dict_store** dstore, cb_free_value free_value) {
     return rc;
 }
 
-static int s_dict_store_alloc_urlpath(dict_store** dstore, const uint8_t* urlpath, b2_ds_storage_type storage_type, blosc2_store_open_mode mode, cb_free_value cb) {
+static int s_dict_store_alloc_urlpath(dict_store** dstore, const uint8_t* urlpath, b2_storage_type storage_type, blosc2_store_open_mode mode, cb_free_value cb) {
     *dstore = NULL;
     dict_store *pds = NULL;
     int error_code = s_dict_store_alloc(&pds, cb);
@@ -135,7 +129,7 @@ static int s_escape_key_and_add_extension(const uint8_t* key, blosc2_schunk* con
     return rc;
 }
 
-static b2_ds_storage_type s_get_storage_type_from_extension(const uint8_t* urlpath) {
+static b2_storage_type s_get_storage_type_from_extension(const uint8_t* urlpath) {
     if (string_has_extension(urlpath, b2z_extension)) {
         return BLOSC2_STORE_B2Z;
     }
@@ -724,7 +718,7 @@ static int s_get_mem_contiguous(const dict_store *ds, b2_ds_value* value, blosc2
     return BLOSC2_ERROR_SUCCESS;
 }
 
-static int s_get_b2x(dict_store *ds, b2_ds_value* value, blosc2_store_value* item) {
+static int s_get_b2x(const dict_store *ds, b2_ds_value* value, blosc2_store_value* item) {
     assert(ds != NULL && value != NULL && value != NULL && item != NULL);
     assert(ds->mode == BLOSC2_STORE_OPEN_MODE_RDONLY || ds->mode == BLOSC2_STORE_OPEN_MODE_RDWR);
     assert(ds->storage_type == BLOSC2_STORE_B2Z || ds->storage_type == BLOSC2_STORE_B2D);
@@ -771,7 +765,7 @@ static int s_get_b2x(dict_store *ds, b2_ds_value* value, blosc2_store_value* ite
     return error_code;
 }
 
-static int s_get_from_value(dict_store* ds, b2_ds_value* value, blosc2_store_value* item) {
+static int s_get_from_value(const dict_store* ds, b2_ds_value* value, blosc2_store_value* item) {
     assert(ds != NULL && value != NULL && item != NULL);
     assert(ds->mode != BLOSC2_STORE_OPEN_MODE_WRONLY);
 
@@ -1468,7 +1462,7 @@ int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, bl
     }
     *dstore = NULL;
 
-    b2_ds_storage_type storage_type = BLOSC2_STORE_SPARSE;
+    b2_storage_type storage_type = BLOSC2_STORE_SPARSE;
     blosc2_store_open_mode open_mode = BLOSC2_STORE_OPEN_MODE_RDWR;
     cb_free_value cb = NULL;
 
@@ -1569,7 +1563,7 @@ int blosc2_dict_store_open_udio(blosc2_dict_store** dstore, const uint8_t* urlpa
         return BLOSC2_ERROR_INVALID_PARAM;
     }
 
-    b2_ds_storage_type storage_type = s_get_storage_type_from_extension(urlpath);
+    b2_storage_type storage_type = s_get_storage_type_from_extension(urlpath);
     if ((int)storage_type == -1) { // error
         BLOSC_TRACE_ERROR("Could not infer the storage type from the urlpath's extension");
         return BLOSC2_ERROR_INVALID_PARAM;
@@ -1641,12 +1635,12 @@ void blosc2_dict_store_free(blosc2_dict_store* dstore) {
     free(dstore);
 }
 
-size_t blosc2_dict_store_get_length(blosc2_dict_store *dstore) {
+size_t blosc2_dict_store_get_length(const blosc2_dict_store *dstore) {
     assert(dstore != NULL);
     return dstore->map.length + blosc2_embed_store_get_length(dstore->estore);
 }
 
-blosc2_store_open_mode blosc2_dict_store_get_open_mode(blosc2_dict_store *dstore) {
+blosc2_store_open_mode blosc2_dict_store_get_open_mode(const blosc2_dict_store *dstore) {
     assert(dstore != NULL);
     return dstore->mode;
 }
@@ -1859,20 +1853,7 @@ cleanup:
     return error_code;
 }
 
-void blosc2_store_value_free(blosc2_store_value* value) {
-    if (value == NULL || !value->needs_free) {
-        return;
-    }
-    if (value->tag == BLOSC2_STORE_VALUE_SCHUNK) {
-        blosc2_schunk_free(value->schunk);
-    } else if (value->tag == BLOSC2_STORE_VALUE_REMOTE) {
-        free(value->remote.urlbase);
-        free(value->remote.path);
-    }
-    *value = (blosc2_store_value){0};
-}
-
-int blosc2_dict_store_get(blosc2_dict_store* dstore, const uint8_t* key, blosc2_store_value* item) {
+int blosc2_dict_store_get(const blosc2_dict_store* dstore, const uint8_t* key, blosc2_store_value* item) {
     if (dstore == NULL || key == NULL || item == NULL) {
         BLOSC_TRACE_ERROR("All parameters must be different from NULL");
         return BLOSC2_ERROR_NULL_POINTER;
@@ -1987,7 +1968,7 @@ int blosc2_dict_store_set( blosc2_dict_store* ds, const uint8_t* key, blosc2_sto
     return error_code;
 }
 
-int64_t blosc2_dict_store_get_threshold(blosc2_dict_store* dstore) {
+int64_t blosc2_dict_store_get_threshold(const blosc2_dict_store* dstore) {
     assert(dstore != NULL);
     return dstore->threshold;
 }
@@ -2083,7 +2064,7 @@ bool blosc2_dict_store_iter_next( blosc2_dict_store_iter *iter ) {
     return next;
 }
 
-const uint8_t* blosc2_dict_store_iter_get_key( blosc2_dict_store_iter *iter ) {
+const uint8_t* blosc2_dict_store_iter_get_key( const blosc2_dict_store_iter *iter ) {
     assert(iter != NULL);
     if (iter->state == B2_DS_ITER_EMBED) {
         return blosc2_embed_store_iter_get_key(&iter->embed_iter);
@@ -2091,7 +2072,7 @@ const uint8_t* blosc2_dict_store_iter_get_key( blosc2_dict_store_iter *iter ) {
     return hash_map_iter_get_key(&iter->map_iter);
 }
 
-int blosc2_dict_store_iter_get_container( blosc2_dict_store_iter *iter, blosc2_store_value* item ) {
+int blosc2_dict_store_iter_get_container( const blosc2_dict_store_iter *iter, blosc2_store_value* item ) {
     if (iter == NULL || item == NULL) {
         BLOSC_TRACE_ERROR("All parameters must be different from NULL");
         return BLOSC2_ERROR_NULL_POINTER;

@@ -115,7 +115,7 @@ static int s_embed_load_local_schunk(blosc2_schunk* origin, b2_es_value_local lo
     return rc;
 }
 
-static int s_embed_load_value(embed_store_private* es, b2_es_value* value, blosc2_store_value* item) {
+static int s_embed_load_value(const embed_store_private* es, b2_es_value* value, blosc2_store_value* item) {
     int rc = BLOSC2_ERROR_SUCCESS;
     blosc2_schunk* schunk = NULL;
     switch (value->tag) {
@@ -333,6 +333,10 @@ static int s_embed_validate_schunk_and_return_version(blosc2_schunk* schunk) {
         BLOSC_TRACE_ERROR("Could not validate version metalayer");
     }
     free(version_buffer);
+    if (rc >= 0 && rc != B2_ES_V1 && rc != B2_ES_V2) {
+        BLOSC_TRACE_ERROR("Unsupported EmbedStore version: %d", rc);
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
     return rc;
 }
 
@@ -422,6 +426,7 @@ static int s_embed_serialize_version(blosc2_schunk* schunk, b2_es_version versio
     return rc;
 }
 
+/* These constructors adopt the SChunk only on success. */
 static int s_embed_init_new_store(blosc2_schunk* schunk, blosc2_store_open_mode open_mode, embed_store_private** estore) {
     embed_store_private* es = NULL;
     int rc = s_embed_alloc(&es, schunk);
@@ -432,6 +437,7 @@ static int s_embed_init_new_store(blosc2_schunk* schunk, blosc2_store_open_mode 
     rc = s_embed_serialize_version(schunk, B2_ES_V2);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not serialize version");
+        es->estore.schunk = NULL;
         blosc2_embed_store_free(&es->estore);
         return rc;
     }
@@ -440,7 +446,6 @@ static int s_embed_init_new_store(blosc2_schunk* schunk, blosc2_store_open_mode 
     return rc;
 }
 
-// This function will check if the schunk is valid and if it has
 static int s_embed_create_from_schunk(blosc2_schunk* schunk, embed_store_private** estore) {
     int rc = s_embed_validate_schunk_and_return_version(schunk);
     if (rc < 0) {
@@ -448,17 +453,23 @@ static int s_embed_create_from_schunk(blosc2_schunk* schunk, embed_store_private
         return rc;
     }
     b2_es_version version = rc;
+    int metadata_index = blosc2_vlmeta_exists(schunk, s_vlmeta_key_msgpack_dict);
+    if (metadata_index < 0 && metadata_index != BLOSC2_ERROR_NOT_FOUND) {
+        return metadata_index;
+    }
+
     embed_store_private* es = NULL;
     rc = s_embed_alloc(&es, schunk);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not allocate EmbedStore");
         return rc;
     }
-    rc = blosc2_vlmeta_exists(schunk, s_vlmeta_key_msgpack_dict);
-    if (rc >= 0) { // It does exist
+    // A missing vlmeta represents an empty index before the first flush.
+    if (metadata_index >= 0) {
         rc = s_embed_deserialize_map(es, version);
         if (rc < 0) {
             BLOSC_TRACE_ERROR("Could not deserialize msgpack map");
+            es->estore.schunk = NULL;
             blosc2_embed_store_free(&es->estore);
             return rc;
         }
@@ -488,11 +499,11 @@ int blosc2_embed_store_new(blosc2_embed_store** estore, blosc2_storage* storage,
         BLOSC_TRACE_ERROR("pes must be different from NULL");
         return BLOSC2_ERROR_NULL_POINTER;
     }
+    *estore = NULL;
     if (chunksize <= 0 || blocksize <= 0) {
         BLOSC_TRACE_ERROR("Neither blocksize or chunksize can be less or equal to 0");
         return BLOSC2_ERROR_INVALID_PARAM;
     }
-    *estore = NULL;
     blosc2_schunk* schunk = NULL;
     if (storage == NULL) {
         // Create default storage
@@ -525,6 +536,7 @@ int blosc2_embed_store_new(blosc2_embed_store** estore, blosc2_storage* storage,
     int rc = s_embed_init_new_store(schunk, BLOSC2_STORE_OPEN_MODE_RDWR, &es);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not create new EmbedStore");
+        blosc2_schunk_free(schunk);
         return rc;
     }
     *estore = &es->estore;
@@ -540,6 +552,9 @@ void blosc2_embed_store_free(blosc2_embed_store* estore) {
 }
 
 int blosc2_embed_store_open_offset_udio(blosc2_embed_store** estore, const uint8_t* urlpath, blosc2_store_open_mode open_mode, int64_t offset, blosc2_io* io) {
+    if (estore != NULL) {
+        *estore = NULL;
+    }
     if (estore == NULL || urlpath == NULL || io == NULL) {
         BLOSC_TRACE_ERROR("Every argument must be different from NULL");
         return BLOSC2_ERROR_NULL_POINTER;
@@ -549,7 +564,6 @@ int blosc2_embed_store_open_offset_udio(blosc2_embed_store** estore, const uint8
         return BLOSC2_ERROR_INVALID_PARAM;
     }
 
-    *estore = NULL;
     blosc2_schunk* schunk = NULL;
     embed_store_private* es = NULL;
     int rc = BLOSC2_ERROR_SUCCESS;
@@ -592,10 +606,11 @@ int blosc2_embed_store_open_offset_udio(blosc2_embed_store** estore, const uint8
         return BLOSC2_ERROR_INVALID_PARAM;
     }
 
-    if (es != NULL) {
-        *estore = &es->estore;
+    if (rc < 0) {
+        blosc2_schunk_free(schunk);
+        return rc;
     }
-
+    *estore = &es->estore;
     return rc;
 }
 
@@ -662,22 +677,22 @@ int64_t blosc2_embed_store_to_file(blosc2_embed_store* estore, const uint8_t* ur
     return rc;
 }
 
-bool blosc2_embed_store_contains_key(blosc2_embed_store* estore, const uint8_t* key) {
+bool blosc2_embed_store_contains_key(const blosc2_embed_store* estore, const uint8_t* key) {
     if (estore == NULL || key == NULL) {
         BLOSC_TRACE_ERROR("Neither es nor key can be equal to NULL");
-        return BLOSC2_ERROR_NULL_POINTER;
+        return false;
     }
-    return hash_map_contains_key(&priv_embed_store_private(estore)->hm, key);
+    return hash_map_contains_key(&priv_embed_store_private_const(estore)->hm, key);
 }
 
-int blosc2_embed_store_get(blosc2_embed_store* estore, const uint8_t* key, blosc2_store_value* item) {
+int blosc2_embed_store_get(const blosc2_embed_store* estore, const uint8_t* key, blosc2_store_value* item) {
     if (estore == NULL || key == NULL || item == NULL) {
         BLOSC_TRACE_ERROR("Neither es, nor key, nor pschunk can be equal to NULL");
         return BLOSC2_ERROR_NULL_POINTER;
     }
     *item = (blosc2_store_value){0};
 
-    embed_store_private* es = priv_embed_store_private(estore);
+    const embed_store_private* es = priv_embed_store_private_const(estore);
     value *pval = (value*)hash_map_get(&es->hm, key);
     if (pval == NULL) {
         BLOSC_TRACE_ERROR("There is no value associated with key '%s'", (const char*)key);
@@ -742,15 +757,15 @@ int blosc2_embed_store_remove(blosc2_embed_store* estore, const uint8_t* key) {
     return BLOSC2_ERROR_SUCCESS;
 }
 
-size_t blosc2_embed_store_get_length(blosc2_embed_store* estore) {
-    return priv_embed_store_private(estore)->hm.length;
+size_t blosc2_embed_store_get_length(const blosc2_embed_store* estore) {
+    return priv_embed_store_private_const(estore)->hm.length;
 }
 
-blosc2_store_open_mode blosc2_embed_store_get_open_mode(blosc2_embed_store* estore) {
-    return priv_embed_store_private(estore)->mode;
+blosc2_store_open_mode blosc2_embed_store_get_open_mode(const blosc2_embed_store* estore) {
+    return priv_embed_store_private_const(estore)->mode;
 }
 
-int blosc2_embed_store_get_version(blosc2_embed_store* estore) {
+int blosc2_embed_store_get_version(const blosc2_embed_store* estore) {
     if (estore == NULL) {
         BLOSC_TRACE_ERROR("Cannot return version from a NULL pointer");
         return BLOSC2_ERROR_NULL_POINTER;
@@ -778,6 +793,9 @@ int blosc2_embed_store_get_version(blosc2_embed_store* estore) {
 }
 
 int blosc2_embed_store_from_schunk(blosc2_embed_store** estore, blosc2_schunk* schunk, bool copy) {
+    if (estore != NULL) {
+        *estore = NULL;
+    }
     if (estore == NULL || schunk == NULL) {
         BLOSC_TRACE_ERROR("Arguments cannot be NULL");
         return BLOSC2_ERROR_NULL_POINTER;
@@ -836,7 +854,7 @@ int blosc2_embed_store_to_buffer(blosc2_embed_store* estore, uint8_t** pbuf, siz
     return BLOSC2_ERROR_SUCCESS;
 }
 
-int blosc2_embed_store_get_cparams(blosc2_embed_store* estore, blosc2_cparams** cparams) {
+int blosc2_embed_store_get_cparams(const blosc2_embed_store* estore, blosc2_cparams** cparams) {
     if (estore == NULL || cparams == NULL) {
         BLOSC_TRACE_ERROR("Arguments must be different from NULL");
         return BLOSC2_ERROR_NULL_POINTER;
@@ -844,7 +862,7 @@ int blosc2_embed_store_get_cparams(blosc2_embed_store* estore, blosc2_cparams** 
     return blosc2_schunk_get_cparams(estore->schunk, cparams);
 }
 
-int blosc2_embed_store_get_dparams(blosc2_embed_store* estore, blosc2_dparams** dparams) {
+int blosc2_embed_store_get_dparams(const blosc2_embed_store* estore, blosc2_dparams** dparams) {
     if (estore == NULL || dparams == NULL) {
         BLOSC_TRACE_ERROR("Arguments must be different from NULL");
         return BLOSC2_ERROR_NULL_POINTER;
@@ -853,7 +871,7 @@ int blosc2_embed_store_get_dparams(blosc2_embed_store* estore, blosc2_dparams** 
     return blosc2_schunk_get_dparams(estore->schunk, dparams);
 }
 
-int blosc2_embed_store_get_mmap_mode(blosc2_embed_store* estore, char** mode) {
+int blosc2_embed_store_get_mmap_mode(const blosc2_embed_store* estore, char** mode) {
     if (estore == NULL || mode == NULL) {
         BLOSC_TRACE_ERROR("Arguments must be different from NULL");
         return BLOSC2_ERROR_NULL_POINTER;
@@ -899,7 +917,7 @@ bool blosc2_embed_store_iter_next(blosc2_embed_store_iter* iter) {
     return hash_map_iter_next(&iter->map_iter);
 }
 
-const uint8_t* blosc2_embed_store_iter_get_key(blosc2_embed_store_iter* iter) {
+const uint8_t* blosc2_embed_store_iter_get_key(const blosc2_embed_store_iter* iter) {
     if (iter == NULL) {
         BLOSC_TRACE_ERROR("iter cannot be equal to NULL");
         return NULL;
@@ -907,7 +925,7 @@ const uint8_t* blosc2_embed_store_iter_get_key(blosc2_embed_store_iter* iter) {
     return iter->map_iter.key->key;
 }
 
-int blosc2_embed_store_iter_get_container(blosc2_embed_store_iter* iter, blosc2_store_value* item) {
+int blosc2_embed_store_iter_get_container(const blosc2_embed_store_iter* iter, blosc2_store_value* item) {
     if (iter == NULL || item == NULL) {
         BLOSC_TRACE_ERROR("Neither iter nor pschunk can be equal to NULL");
         return BLOSC2_ERROR_NULL_POINTER;

@@ -517,6 +517,9 @@ static char* test_serialize_version() {
     //s_write_msgpack("wrote.msgpack", packed_buffer, packed_size);
     rc = msgpack_validate_and_return_version(packed_buffer, packed_size);
     mu_assert("ERROR: Could not validate version serializer", rc > 0);
+    packed_buffer[packed_size - 1] = 0xff; // Negative fixint, not an unsigned version.
+    rc = msgpack_validate_and_return_version(packed_buffer, packed_size);
+    mu_assert("ERROR: Malformed version should be rejected", rc == BLOSC2_ERROR_INVALID_PARAM);
     free(packed_buffer);
     return NULL;
 }
@@ -626,6 +629,44 @@ static char* test_embed_store_from_schunk_errors() {
 
     blosc2_schunk_free(no_meta);
     blosc2_schunk_free(bad_typesize);
+    return NULL;
+}
+
+static char* test_embed_store_from_schunk_index_validation() {
+    blosc2_schunk* schunk = s_make_plain_schunk(1);
+    mu_assert("ERROR: Could not create a backing SChunk", schunk != NULL);
+
+    uint8_t* version = NULL;
+    size_t version_size = 0;
+    int rc = msgpack_container_serialize_version(3, &version, &version_size);
+    mu_assert("ERROR: Could not serialize version", rc == 0);
+    rc = blosc2_meta_add(schunk, "b2embed", version, (int32_t)version_size);
+    mu_assert("ERROR: Could not add b2embed", rc >= 0);
+
+    blosc2_embed_store* opened = NULL;
+    rc = blosc2_embed_store_from_schunk(&opened, schunk, false);
+    mu_assert("ERROR: An unsupported version should fail even without an index",
+              rc == BLOSC2_ERROR_INVALID_PARAM && opened == NULL);
+
+    version[version_size - 1] = 2;
+    rc = blosc2_meta_update(schunk, "b2embed", version, (int32_t)version_size);
+    free(version);
+    mu_assert("ERROR: Could not update b2embed", rc >= 0);
+
+    rc = blosc2_embed_store_from_schunk(&opened, schunk, true);
+    mu_assert("ERROR: A missing index should open as empty",
+              rc == 0 && blosc2_embed_store_get_length(opened) == 0);
+    blosc2_embed_store_free(opened);
+
+    uint8_t invalid_index[] = {0xc0}; // MessagePack nil, not an EmbedStore index.
+    rc = blosc2_vlmeta_add(schunk, "estore_metadata", invalid_index, sizeof(invalid_index), NULL);
+    mu_assert("ERROR: Could not add an invalid index", rc >= 0);
+
+    rc = blosc2_embed_store_from_schunk(&opened, schunk, true);
+    mu_assert("ERROR: A malformed copied index should fail", rc < 0 && opened == NULL);
+    rc = blosc2_embed_store_from_schunk(&opened, schunk, false);
+    mu_assert("ERROR: A malformed borrowed index should fail", rc < 0 && opened == NULL);
+    blosc2_schunk_free(schunk);
     return NULL;
 }
 
@@ -792,6 +833,7 @@ static char* s_run_tests(void) {
     RUN_TEST(test_serialize_version);
     RUN_TEST(test_deserialize_embed_store_v1_from_file);
     RUN_TEST(test_embed_store_from_schunk_errors);
+    RUN_TEST(test_embed_store_from_schunk_index_validation);
     RUN_TEST(test_embed_store_from_schunk_v2);
     RUN_TEST(test_embed_store_from_schunk_v1);
     RUN_TEST(test_embed_store_from_schunk_ownership);
