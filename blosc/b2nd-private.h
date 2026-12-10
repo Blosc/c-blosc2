@@ -17,12 +17,22 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <string.h>
+
+static inline bool b2nd_bf16_descriptor(const char *dtype, int8_t format) {
+  return format == DTYPE_NUMPY_FORMAT && dtype && (dtype[0] == '<' || dtype[0] == '>') &&
+      strcmp(dtype + 1, "bfloat16") == 0;
+}
 
 int b2nd_field_reader_open_matrix(b2nd_array_t *array, size_t width, size_t budget,
                                   b2nd_field_reader_t **out);
 int b2nd_field_reader_read_range(b2nd_field_reader_t *reader, size_t start, size_t count,
                                   void *dst, size_t capacity);
 int b2nd_field_reader_chunk_data(b2nd_field_reader_t *reader, int64_t chunk, const uint8_t **data);
+size_t b2nd_field_reader_encoded_bytes(const b2nd_field_reader_t *reader);
+int b2nd_encoded_chunk(b2nd_field_reader_t *reader, int64_t chunk, uint8_t **data, bool *owned);
+int b2nd_nf12_stream(const uint8_t *chunk, int size, int raw, int blocksize, int block,
+                     const uint8_t **stream, int *length, bool *special);
 int b2nd_field_reader_private_decoder(b2nd_field_reader_t *reader);
 
 /* Borrow a caller-owned mutex while fetching encoded chunks in parallel readers. */

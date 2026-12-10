@@ -6,6 +6,7 @@
 
 #include "blosc2/codecs-registry.h"
 #include "ndlz/ndlz.h"
+#include "nf12/nf12.h"
 #if defined(USING_CMAKE)
   #include "config.h"
 #endif
@@ -17,6 +18,14 @@
 
 void register_codecs(void) {
   // May add .free func in future
+
+  blosc2_codec nf12 = BLOSC2_CODEC_DEFAULTS;
+  nf12.compcode = nf12.complib = BLOSC_CODEC_NF12;
+  nf12.version = 1;
+  nf12.compname = "nf12";
+  nf12.encoder = nf12_encode;
+  nf12.decoder = nf12_decode;
+  register_codec_private(&nf12);
 
   blosc2_codec ndlz = BLOSC2_CODEC_DEFAULTS;
   ndlz.compcode = BLOSC_CODEC_NDLZ;

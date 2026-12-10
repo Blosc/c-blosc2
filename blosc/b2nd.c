@@ -15,6 +15,7 @@
 
 #include "b2nd.h"
 #include "b2nd-private.h"
+#include "blosc2/codecs-registry.h"
 #include "prefetch.h"
 #include "context.h"
 #include "frame.h"
@@ -674,6 +675,11 @@ int b2nd_from_schunk(blosc2_schunk *schunk, b2nd_array_t **array) {
   free(smeta);
   BLOSC_ERROR(rc_meta);
 
+  if (b2nd_bf16_descriptor(params.dtype, params.dtype_format) && schunk->typesize != 2) {
+    free(params.dtype);
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+
   // Reject crafted metalayers that pair shape[i]>0 with chunkshape[i]==0 or
   // blockshape[i]==0.  validate_shape_chunkshape_blockshape is intentionally
   // lenient about chunkshape==0/blockshape==0 to support the placeholder
@@ -868,7 +874,7 @@ int b2nd_to_cbuffer(const b2nd_array_t *array, void *buffer,
 
 struct b2nd_field_reader_s {
   b2nd_array_t *array;
-  size_t offset, width, decodes;
+  size_t offset, width, decodes, encoded_bytes;
   bool linear, selected, matrix;
   int64_t selection_items, start[B2ND_MAX_DIM], step[B2ND_MAX_DIM], length[B2ND_MAX_DIM];
   int64_t chunk_strides[B2ND_MAX_DIM];
@@ -967,6 +973,10 @@ size_t b2nd_field_reader_decodes(const b2nd_field_reader_t *reader) {
   return reader ? reader->decodes : 0;
 }
 
+size_t b2nd_field_reader_encoded_bytes(const b2nd_field_reader_t *reader) {
+  return reader ? reader->encoded_bytes : 0;
+}
+
 void b2nd_field_reader_set_fetch_lock(b2nd_field_reader_t *reader, void *lock) {
   if (reader) reader->fetch_lock = lock;
 }
@@ -1001,6 +1011,14 @@ static bool aligned_memcpy_chunk(const b2nd_field_reader_t *r, const uint8_t *ch
       nbytes == r->array->sc->chunksize && cbytes == size;
 }
 
+int b2nd_encoded_chunk(b2nd_field_reader_t *r, int64_t chunk, uint8_t **data, bool *owned) {
+  if (r->fetch_lock) blosc2_pthread_mutex_lock(r->fetch_lock);
+  int rc = blosc2_schunk_get_chunk(r->array->sc, chunk, data, owned);
+  if (r->fetch_lock) blosc2_pthread_mutex_unlock(r->fetch_lock);
+  if (rc > 0) r->encoded_bytes += (size_t)rc;
+  return rc;
+}
+
 /* A private matrix reader may lend a raw payload until its next chunk access. */
 int b2nd_field_reader_chunk_data(b2nd_field_reader_t *r, int64_t chunk, const uint8_t **data) {
   const b2nd_array_t *a = r->array;
@@ -1016,9 +1034,7 @@ int b2nd_field_reader_chunk_data(b2nd_field_reader_t *r, int64_t chunk, const ui
     if (r->decoder) {
       uint8_t *encoded = NULL;
       bool needs_free = false;
-      if (r->fetch_lock) blosc2_pthread_mutex_lock(r->fetch_lock);
-      rc = blosc2_schunk_get_chunk(a->sc, chunk, &encoded, &needs_free);
-      if (r->fetch_lock) blosc2_pthread_mutex_unlock(r->fetch_lock);
+      rc = b2nd_encoded_chunk(r, chunk, &encoded, &needs_free);
       if (data && !needs_free && aligned_memcpy_chunk(r, encoded, rc)) {
         *data = encoded + BLOSC_EXTENDED_HEADER_LENGTH;
         return 0;
@@ -4147,6 +4163,31 @@ b2nd_create_ctx(const blosc2_storage *b2_storage, int8_t ndim, const int64_t *sh
   }
   else {
     memcpy(cparams, params_b2_storage->cparams, sizeof(blosc2_cparams));
+  }
+
+  bool bf16 = b2nd_bf16_descriptor(dtype, dtype_format);
+  if ((bf16 && cparams->typesize != 2) || (cparams->compcode == BLOSC_CODEC_NF12 && !bf16)) {
+    free(cparams);
+    free(params_b2_storage);
+    free(ctx);
+    return NULL;
+  }
+  if (cparams->compcode == BLOSC_CODEC_NF12) {
+    // Replace the standard shuffle and split defaults when selecting a word codec.
+    if (!memcmp(cparams->filters, BLOSC2_CPARAMS_DEFAULTS.filters, sizeof(cparams->filters)) &&
+        !memcmp(cparams->filters_meta, BLOSC2_CPARAMS_DEFAULTS.filters_meta, sizeof(cparams->filters_meta))) {
+      memset(cparams->filters, BLOSC_NOFILTER, sizeof(cparams->filters));
+    }
+    if (cparams->splitmode == BLOSC_FORWARD_COMPAT_SPLIT || cparams->splitmode == BLOSC_AUTO_SPLIT)
+      cparams->splitmode = BLOSC_NEVER_SPLIT;
+    bool identity = true;
+    for (int i = 0; i < BLOSC2_MAX_FILTERS; ++i) identity &= cparams->filters[i] == BLOSC_NOFILTER;
+    if (!identity || cparams->splitmode != BLOSC_NEVER_SPLIT) {
+      free(cparams);
+      free(params_b2_storage);
+      free(ctx);
+      return NULL;
+    }
   }
 
   if (dtype == NULL) {

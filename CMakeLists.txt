@@ -512,6 +512,20 @@ if(BUILD_PLUGINS)
     set(HAVE_PLUGINS TRUE)
 endif()
 
+# Only the specialized function may require BF16 in a baseline Apple arm64 binary.
+if(APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+    include(CheckCSourceCompiles)
+    check_c_source_compiles([=[
+        #ifdef __aarch64__
+        #include <arm_neon.h>
+        __attribute__((target("bf16"))) float32x4_t dot(float32x4_t s, uint16x8_t a) {
+            return vbfdotq_f32(s, vreinterpretq_bf16_u16(a), vreinterpretq_bf16_u16(a));
+        }
+        #endif
+        int main(void) { return 0; }
+    ]=] HAVE_APPLE_BFDOT)
+endif()
+
 # create the config.h file
 configure_file("${PROJECT_SOURCE_DIR}/blosc/config.h.in"
                "${PROJECT_BINARY_DIR}/blosc/config.h")

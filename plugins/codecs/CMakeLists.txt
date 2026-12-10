@@ -196,4 +196,10 @@ if(HAVE_ZFP)
     add_subdirectory(zfp)
 endif()
 
-set(SOURCES ${SOURCES} ${PROJECT_SOURCE_DIR}/plugins/codecs/codecs-registry.c PARENT_SCOPE)
+set(SOURCES ${SOURCES} ${PROJECT_SOURCE_DIR}/plugins/codecs/codecs-registry.c
+    ${PROJECT_SOURCE_DIR}/plugins/codecs/nf12/nf12.c PARENT_SCOPE)
+
+if(BUILD_TESTS)
+    add_executable(test_nf12 nf12/test_nf12.c nf12/nf12.c)
+    add_test(NAME test_plugin_nf12 COMMAND test_nf12)
+endif()

@@ -42,6 +42,7 @@ enum {
     BLOSC_CODEC_HTJ2K = 40,
     //!< High Throughput JPEG 2000 compressor plugin.
     //!< See https://github.com/Blosc/blosc2_htj2k
+    BLOSC_CODEC_NF12 = 41,  //!< Lossless NF12 storage of BF16 bit patterns.
 };
 
 void register_codecs(void);

@@ -7004,6 +7004,42 @@ int blosc2_cbuffer_sizes(const void* cbuffer, int32_t* nbytes, int32_t* cbytes, 
   return rc;
 }
 
+/* Resolve one plain, unsplit BF16 stream in an actual (non-lazy) chunk.
+ * Return 1 for representations requiring the normal decoder. */
+int b2nd_nf12_stream(const uint8_t *chunk, int size, int raw, int blocksize, int block,
+                     const uint8_t **stream, int *length, bool *special) {
+  blosc_header h;
+  int rc = read_chunk_header(chunk, size, true, &h);
+  if (rc < 0) return rc;
+  if (size != h.cbytes || raw != h.nbytes || h.typesize != 2 || blocksize <= 0 || raw % blocksize ||
+      block < 0 || block >= raw / blocksize)
+    return BLOSC2_ERROR_DATA;
+  *special = ((h.blosc2_flags >> 4) & BLOSC2_SPECIAL_MASK) != 0;
+  if (h.blosc2_flags || h.blosc2_flags2 || h.blocksize != blocksize) return 1;
+  if (h.flags & BLOSC_MEMCPYED) {
+    if (size < BLOSC_EXTENDED_HEADER_LENGTH || size - BLOSC_EXTENDED_HEADER_LENGTH != raw) return 1;
+    *stream = chunk + BLOSC_EXTENDED_HEADER_LENGTH + (size_t)block * blocksize;
+    *length = blocksize;
+    return 0;
+  }
+  if ((h.flags >> 5) != BLOSC_UDCODEC_FORMAT || h.udcompcode != BLOSC_CODEC_NF12 || !(h.flags & 0x10) ||
+      h.versionlz != 1)
+    return 1;
+  for (int i = 0; i < BLOSC2_MAX_FILTERS; ++i)
+    if (h.filters[i]) return 1;
+  int nblocks = raw / blocksize;
+  if (size < BLOSC_EXTENDED_HEADER_LENGTH || nblocks > (size - BLOSC_EXTENDED_HEADER_LENGTH) / 4)
+    return BLOSC2_ERROR_DATA;
+  int start = sw32_(chunk + BLOSC_EXTENDED_HEADER_LENGTH + 4 * (size_t)block);
+  if (start < BLOSC_EXTENDED_HEADER_LENGTH + 4 * nblocks || start > size - 4) return BLOSC2_ERROR_DATA;
+  int bytes = sw32_(chunk + start);
+  if (bytes <= 0) return 1; /* Blosc byte-run stream. */
+  if (bytes > size - start - 4 || bytes > blocksize) return BLOSC2_ERROR_DATA;
+  *stream = chunk + start + 4;
+  *length = bytes;
+  return 0;
+}
+
 int blosc1_cbuffer_validate(const void* cbuffer, size_t cbytes, size_t* nbytes) {
   int32_t header_cbytes;
   int32_t header_nbytes;

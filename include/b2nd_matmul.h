@@ -117,6 +117,39 @@ BLOSC_EXPORT int b2nd_matmul_float_views(const b2nd_matmul_view *left,
     const b2nd_matmul_view *right, const b2nd_matmul_view *out,
     const b2nd_matmul_options *options, b2nd_matmul_view_report *report);
 
+/** Matrix-vector product. Both inputs contain native BF16 bits.
+ * The output is BF16 (width 2) or FP32 (width 4), accumulated in FP32.
+ * Use contiguous views promoted to (M,K), (K,1), (M,1). A fused request
+ * can use bounded ordinary decode for ineligible blocks. Eligible Apple CPUs
+ * use BFDOT for groups of 32 ordinary values. Tails and extreme exponents
+ * use widening FP32 arithmetic. Reduction order can change low bits.
+ * Other return and lifetime conventions follow b2nd_matmul_float_views. */
+#define B2ND_BF16_GEMV_API 2
+/** Runtime availability of the Apple CPU BF16 dot kernel. */
+BLOSC_EXPORT int b2nd_has_bfdot(void);
+typedef struct {
+  b2nd_matmul_view_report matmul;
+  size_t fused_blocks, raw_blocks, buffered_blocks, special_blocks, encoded_bytes;
+} b2nd_bf16_report;
+BLOSC_EXPORT int b2nd_gemv_bf16(const b2nd_matmul_view *matrix, const b2nd_matmul_view *vector,
+    const b2nd_matmul_view *out, const b2nd_matmul_options *options, bool fused, b2nd_bf16_report *report);
+/** Batched and strided BF16 matmul. Accumulate in FP32 and round once for BF16 output.
+ * AUTO consumes eligible transposed weight rows directly for batch-first projections;
+ * it also selects direct left-hand weight rows on BFDOT-capable Apple CPUs. BUFFERED selects
+ * ordinary NF12 decode. FUSED permits direct consumption on any CPU, with bounded panel
+ * fallback for other layouts. All modes follow the scratch and status contracts above. */
+#define B2ND_BF16_MATMUL_API 1
+typedef enum { B2ND_BF16_AUTO = -1, B2ND_BF16_BUFFERED = 0, B2ND_BF16_FUSED = 1 } b2nd_bf16_mode;
+BLOSC_EXPORT int b2nd_matmul_bf16_views(const b2nd_matmul_view *left, const b2nd_matmul_view *right,
+    const b2nd_matmul_view *out, const b2nd_matmul_options *options, b2nd_bf16_mode mode, b2nd_bf16_report *report);
+/** BF16 tensor contraction over paired distinct, nonnegative physical axes.
+ * Views have their original ranks, including rank zero. Free left axes precede free right axes. */
+BLOSC_EXPORT int b2nd_tensordot_bf16(const b2nd_matmul_view *left, const b2nd_matmul_view *right,
+    int naxes, const int *left_axes, const int *right_axes, const b2nd_matmul_view *out,
+    const b2nd_matmul_options *options, b2nd_bf16_report *report);
+BLOSC_EXPORT float b2nd_bf16_to_float(uint16_t bits);
+BLOSC_EXPORT uint16_t b2nd_float_to_bf16(float value);
+
 #ifdef __cplusplus
 }
 #endif
