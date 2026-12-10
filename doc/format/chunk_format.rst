@@ -1,1 +1,1 @@
-.. include:: ../../README_CHUNK_FORMAT.rst
+.. include:: ../../specs/README_CHUNK_FORMAT.rst

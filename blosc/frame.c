@@ -1127,7 +1127,7 @@ void *new_header_frame(blosc2_schunk *schunk, blosc2_frame_s *frame) {
     return NULL;
   }
   // General flags
-  if (schunk->compcode2 != 0) {
+  if (schunk->compcode2 != 0 || schunk->requires_frame_v4) {
     *h2p = BLOSC2_VERSION_FRAME_FORMAT_FLAGS;  // version
   }
   else if (schunk->chunksize == 0 || (schunk->flags2 & BLOSC2_VL_BLOCKS)) {
@@ -2582,8 +2582,8 @@ int64_t frame_from_schunk(blosc2_schunk *schunk, blosc2_frame_s *frame) {
   else {
     h2[FRAME_FLAGS] &= (uint8_t)~FRAME_VARIABLE_CHUNKS;
   }
-  if (schunk->compcode2 != 0) {
-    // Wrapped frames take the version-4 nibble
+  if (schunk->compcode2 != 0 || schunk->requires_frame_v4) {
+    // Wrapping and secondary compression require version 4.
     h2[FRAME_FLAGS] = (uint8_t)((h2[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
   }
   else if (schunk->chunksize == 0 || (schunk->flags2 & BLOSC2_VL_BLOCKS)) {
@@ -3699,11 +3699,12 @@ blosc2_schunk* frame_to_schunk(blosc2_frame_s* frame, bool copy, const blosc2_io
       BLOSC_TRACE_ERROR("Cannot inspect the first chunk in frame.");
       goto error;
     }
-    schunk->flags2 = (rc >= BLOSC_EXTENDED_HEADER_LENGTH) ? chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] : 0;
+    schunk->flags2 = get_chunk_flags2(chunk, rc) & BLOSC2_CHUNK_LAYOUT;
     if (needs_free) {
       free(chunk);
     }
   }
+  schunk->requires_frame_v4 = frame->format_version >= BLOSC2_VERSION_FRAME_FORMAT_FLAGS;
   if (!copy) {
     goto out;
   }
@@ -4681,14 +4682,10 @@ int frame_get_lazychunk(blosc2_frame_s *frame, int64_t nchunk, uint8_t **chunk, 
     *blosc2_flags |= 0x08U;
 
     // Add the trailer (currently, nchunk + offset + block_csizes)
-    if (frame->sframe) {
-      *(int32_t*)(*chunk + trailer_offset) = (int32_t)offset;   // offset is nchunk for sframes
-      *(int64_t*)(*chunk + trailer_offset + sizeof(int32_t)) = offset;
-    }
-    else {
-      *(int32_t*)(*chunk + trailer_offset) = (int32_t)nchunk;
-      *(int64_t*)(*chunk + trailer_offset + sizeof(int32_t)) = header_len + offset;
-    }
+    int32_t trailer_nchunk = (int32_t)(frame->sframe ? offset : nchunk);
+    int64_t trailer_pos = frame->sframe ? offset : header_len + offset;
+    memcpy(*chunk + trailer_offset, &trailer_nchunk, sizeof(trailer_nchunk));
+    memcpy(*chunk + trailer_offset + sizeof(trailer_nchunk), &trailer_pos, sizeof(trailer_pos));
 
     block_csizes = malloc(nblocks * sizeof(int32_t));
     if (block_csizes == NULL) {
@@ -5423,7 +5420,8 @@ typedef struct {
   int64_t cbytes;  // the chunk data in the frame; special chunks live in their offset
   int32_t chunksize;
   int32_t last_nbytes;
-  uint8_t flags2;  // of the first chunk
+  bool requires_frame_v4;
+  uint8_t flags2;  // layout of the first chunk
   int64_t* offsets;
   int32_t off_nbytes;  // of the offsets of all the chunks
 } chunk_tally;
@@ -5457,9 +5455,9 @@ static int32_t tally_chunk(chunk_tally* tally, const uint8_t* chunk) {
   int32_t chunksize = tally->chunksize;  // as in the frame header before this chunk
   uint8_t flags2 = get_chunk_flags2(chunk, chunk_cbytes);
   if (nchunk == 0) {
-    tally->flags2 = flags2;
+    tally->flags2 = flags2 & BLOSC2_CHUNK_LAYOUT;
   }
-  else if ((flags2 & BLOSC2_FLAGS2_KNOWN) != (tally->flags2 & BLOSC2_FLAGS2_KNOWN)) {
+  else if ((flags2 & BLOSC2_CHUNK_LAYOUT) != (tally->flags2 & BLOSC2_CHUNK_LAYOUT)) {
     BLOSC_TRACE_ERROR("schunks cannot mix chunks with different block layouts "
                       "(variable-length blocks and/or wrapped).");
     return BLOSC2_ERROR_CHUNK_APPEND;
@@ -5473,6 +5471,7 @@ static int32_t tally_chunk(chunk_tally* tally, const uint8_t* chunk) {
     return BLOSC2_ERROR_CHUNK_APPEND;
   }
 
+  tally->requires_frame_v4 |= (flags2 & BLOSC2_SECONDARY_MASK) != 0;
   int32_t stored = chunk_cbytes;
   int special_value = chunk_special_in_offset(chunk, chunk_cbytes);
   if (special_value) {
@@ -5498,6 +5497,7 @@ static int tally_finish(chunk_tally* tally, blosc2_frame_s* frame, blosc2_schunk
   schunk->cbytes = tally->cbytes;
   schunk->chunksize = tally->chunksize;
   schunk->flags2 = tally->flags2;
+  schunk->requires_frame_v4 |= tally->requires_frame_v4;
   if (frame->coffsets != NULL) {
     if (frame->coffsets_needs_free) {
       free(frame->coffsets);

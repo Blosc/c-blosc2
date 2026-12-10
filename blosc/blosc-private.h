@@ -123,7 +123,9 @@ static inline uint8_t get_chunk_flags2(const uint8_t *chunk, int32_t chunk_cbyte
   if (!extended_header || chunk_cbytes < BLOSC_EXTENDED_HEADER_LENGTH) {
     return 0;
   }
-  return chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2];
+  uint8_t flags2 = chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2];
+  return chunk[BLOSC2_CHUNK_VERSION] < BLOSC2_VERSION_FORMAT_STABLE ?
+         (flags2 & (uint8_t)~BLOSC2_SECONDARY_MASK) : flags2;
 }
 
 /* Whether the filter pipeline `filters` (BLOSC2_MAX_FILTERS codes) has filter `id` */

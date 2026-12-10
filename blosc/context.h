@@ -115,6 +115,7 @@ struct blosc2_context_s {
   blosc2_pthread_cond_t jobs_ready;     /* workers sleep here between jobs */
   blosc2_pthread_cond_t jobs_done;      /* main sleeps here until job completes */
   bool prefilter_full_write;           /* prefilter initializes every physical output byte */
+  uint8_t secondary_codec;  /* Requested on write; the chunk selects the decoder. */
   int compcode2;  /* Wrapper (outer) codec (0 = no wrapping); runs after compcode. */
   int32_t codec2_max_expansion;  /* Worst-case bytes the outer codec of a wrapped chunk may add
                                   * to a block (0 = no wrapping) */

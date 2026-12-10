@@ -119,7 +119,9 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
 
         Blosc2 will write version 2 if no optional features are used, version 3 if
         variable-length blocks or variable-length chunks are used, and version 4 if
-        any other optional feature is used (like wrapped frames).
+        any other optional feature is used (like wrapped frames or secondary compression).
+        Secondary compression is selected in each chunk header. A version-4 frame can
+        mix chunks with no secondary codec, BloscLZ or LZ4.
     :``4`` and ``5``:
         Enumerated for chunk offsets.
 
