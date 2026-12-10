@@ -768,8 +768,10 @@ static char* test_dict_store_embed_basic(void) {
 
     int rc = blosc2_dict_store_new(&ds, NULL, NULL, threshold);
     mu_assert("ERROR: The DictStore should have been created", rc == 0);
-    mu_assert("ERROR: The DictStore's inner EmbedStore should have been created", ds->estore != NULL);
-    mu_assert("ERROR: THe DictStore's threshold should be equal to the specified threshold", ds->threshold == threshold);
+    mu_assert("ERROR: The DictStore's inner EmbedStore should have been created",
+              ds->store_storage.estore != NULL);
+    mu_assert("ERROR: THe DictStore's threshold should be equal to the specified threshold",
+              blosc2_dict_store_get_threshold(ds) == threshold);
     mu_assert("ERROR: A newly created DictStore should have 0 length", blosc2_dict_store_get_length(ds) == 0);
 
     const char* urlbase = "urlbase.com";
@@ -839,8 +841,10 @@ static char* test_dict_store_embed_b2z(void) {
     int rc = blosc2_dict_store_new(&ds, archive_path, NULL, threshold);
     mu_assert("ERROR: Could not create DictStore", rc == 0);
     mu_assert("ERROR: DictStore is NULL when it shouldn't", ds != NULL);
-    mu_assert("ERROR: An EmbedStore should have been created", ds->estore != NULL);
-    mu_assert("ERROR: Threshold has a wrong value", threshold == ds->threshold);
+    mu_assert("ERROR: An EmbedStore should have been created",
+              ds->store_storage.estore != NULL);
+    mu_assert("ERROR: Threshold has a wrong value",
+              threshold == blosc2_dict_store_get_threshold(ds));
 
     const uint8_t* urlbase = (const uint8_t*)"urlbase";
     const uint8_t* path = (const uint8_t*)"path";
@@ -884,8 +888,10 @@ static char* test_dict_store_embed_b2d(void) {
     int rc = blosc2_dict_store_new(&ds, dir_path, NULL, threshold);
     mu_assert("ERROR: Could not create DictStore", rc == 0);
     mu_assert("ERROR: DictStore is NULL when it shouldn't", ds != NULL);
-    mu_assert("ERROR: An EmbedStore should have been created", ds->estore != NULL);
-    mu_assert("ERROR: Threshold has a wrong value", threshold == ds->threshold);
+    mu_assert("ERROR: An EmbedStore should have been created",
+              ds->store_storage.estore != NULL);
+    mu_assert("ERROR: Threshold has a wrong value",
+              threshold == blosc2_dict_store_get_threshold(ds));
 
     const uint8_t* urlbase = (const uint8_t*)"urlbase";
     const uint8_t* path = (const uint8_t*)"path";
@@ -915,10 +921,13 @@ static char* test_dict_store_embed_b2d(void) {
         blosc2_store_open_mode mode = modes[i];
         rc = blosc2_dict_store_open(&ds, dir_path, mode);
         mu_assert("ERROR: Could not open DictStore B2D with inner EmbedStore", rc == 0);
-        mu_assert("ERROR: DictStore should have an inner EmbedStore", ds->estore != NULL);
+        mu_assert("ERROR: DictStore should have an inner EmbedStore",
+                  ds->store_storage.estore != NULL);
         mu_assert("ERROR: EmbedStore should have the same open mode as DictStore",
-                  ds->mode == blosc2_embed_store_get_open_mode(ds->estore));
-        mu_assert("ERROR: DictStore's threshold should be 0", ds->threshold == 0);
+                  blosc2_dict_store_get_open_mode(ds) ==
+                      blosc2_embed_store_get_open_mode(ds->store_storage.estore));
+        mu_assert("ERROR: DictStore's threshold should be 0",
+                  blosc2_dict_store_get_threshold(ds) == 0);
         mu_assert("ERROR: DictStore's length is wrong", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE + 1);
 
         memset(&value, 0, sizeof(value));

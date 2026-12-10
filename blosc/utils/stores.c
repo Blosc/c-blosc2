@@ -370,18 +370,6 @@ static int s_store_storage_persist_embed_store(
         return rc;
     }
 
-    int exists_rc = fs_file_exists(embed_path);
-    if (exists_rc == BLOSC2_ERROR_SUCCESS) {
-        if (blosc2_remove_urlpath(embed_path) != BLOSC2_ERROR_SUCCESS) {
-            BLOSC_TRACE_ERROR("Could not replace the previous EmbedStore file");
-            free(embed_path);
-            return BLOSC2_ERROR_FILE_REMOVE;
-        }
-    } else if (exists_rc != BLOSC2_ERROR_NOT_FOUND) {
-        free(embed_path);
-        return exists_rc;
-    }
-
     int64_t frame_size = blosc2_embed_store_to_file(storage->estore, (const uint8_t*)embed_path);
     free(embed_path);
     if (frame_size < 0) {
