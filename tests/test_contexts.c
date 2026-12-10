@@ -129,7 +129,7 @@ int main(void) {
   future_chunk[BLOSC2_CHUNK_VERSION] = BLOSC2_VERSION_FORMAT + 1;
   /* Version 7 with an unknown optional-feature bit set must be rejected too. */
   future_chunk_unknown[BLOSC2_CHUNK_VERSION] = BLOSC2_VERSION_FORMAT;
-  future_chunk_unknown[BLOSC2_CHUNK_BLOSC2_FLAGS2] = 0x10;
+  future_chunk_unknown[BLOSC2_CHUNK_BLOSC2_FLAGS2] = 0x20;
 
   ret = blosc2_getitem_ctx(dctx, future_chunk, csize, 5, 5, data_subset, sizeof(data_subset));
   if (ret != BLOSC2_ERROR_VERSION_SUPPORT) {

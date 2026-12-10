@@ -747,15 +747,17 @@ static int zlib_wrap_decompress(const char* input, size_t compressed_length,
 
 
 #if defined(HAVE_ZSTD)
+static int zstd_level(int clevel) {
+  return clevel < 9 ? clevel * 2 - 1 : ZSTD_maxCLevel();
+}
+
 static int zstd_wrap_compress(struct thread_context* thread_context,
                               const char* input, size_t input_length,
                               char* output, size_t maxout, int clevel) {
   size_t code;
   blosc2_context* context = thread_context->parent_context;
 
-  clevel = (clevel < 9) ? clevel * 2 - 1 : ZSTD_maxCLevel();
-  /* Make the level 8 close enough to maxCLevel */
-  if (clevel == 8) clevel = ZSTD_maxCLevel() - 2;
+  clevel = zstd_level(clevel);
 
   if (thread_context->zstd_cctx == NULL) {
     thread_context->zstd_cctx = ZSTD_createCCtx();
@@ -779,23 +781,18 @@ static int zstd_wrap_compress(struct thread_context* thread_context,
 
 static int zstd_wrap_decompress(struct thread_context* thread_context,
                                 const char* input, size_t compressed_length,
-                                char* output, size_t maxout) {
+                                char* output, size_t maxout, bool use_dict) {
   size_t code;
   blosc2_context* context = thread_context->parent_context;
 
   if (thread_context->zstd_dctx == NULL) {
     thread_context->zstd_dctx = ZSTD_createDCtx();
+    BLOSC_ERROR_NULL(thread_context->zstd_dctx, BLOSC2_ERROR_MEMORY_ALLOC);
   }
 
-  if (context->use_dict) {
-    assert(context->dict_ddict != NULL);
-    code = ZSTD_decompress_usingDDict(
-            thread_context->zstd_dctx, (void*)output, maxout, (void*)input,
-            compressed_length, context->dict_ddict);
-  } else {
-    code = ZSTD_decompressDCtx(thread_context->zstd_dctx,
-        (void*)output, maxout, (void*)input, compressed_length);
-  }
+  assert(!use_dict || context->dict_ddict != NULL);
+  code = ZSTD_decompress_usingDDict(thread_context->zstd_dctx, output, maxout, input, compressed_length,
+                                    use_dict ? context->dict_ddict : NULL);
   if (ZSTD_isError(code) != ZSTD_error_no_error) {
     BLOSC_TRACE_ERROR("Error in ZSTD decompression: '%s'.  Giving up.",
                       ZDICT_getErrorName(code));
@@ -955,6 +952,23 @@ typedef struct blosc_header_s {
 } blosc_header;
 
 
+static int check_secondary_format(uint8_t selector) {
+  const char* name;
+  switch (selector) {
+    case BLOSC2_SECONDARY_NONE:
+    case BLOSC2_SECONDARY_BLOSCLZ:
+    case BLOSC2_SECONDARY_LZ4:
+      return 0;
+    case BLOSC2_SECONDARY_ZLIB:
+    case BLOSC2_SECONDARY_ZSTD: {
+      int codec = selector == BLOSC2_SECONDARY_ZLIB ? BLOSC_ZLIB : BLOSC_ZSTD;
+      return blosc2_compcode_to_compname(codec, &name) < 0 ? BLOSC2_ERROR_CODEC_SUPPORT : 0;
+    }
+    default:
+      return BLOSC2_ERROR_VERSION_SUPPORT;
+  }
+}
+
 int read_chunk_header(const uint8_t* src, int32_t srcsize, bool extended_header, blosc_header* header)
 {
   memset(header, 0, sizeof(blosc_header));
@@ -1067,8 +1081,10 @@ int read_chunk_header(const uint8_t* src, int32_t srcsize, bool extended_header,
     header->blosc2_flags2 &= (uint8_t)~BLOSC2_SECONDARY_MASK;
   }
   uint8_t secondary = header->blosc2_flags2 & BLOSC2_SECONDARY_MASK;
-  if (secondary == BLOSC2_SECONDARY_MASK || (secondary && header->version != BLOSC2_VERSION_FORMAT_FLAGS)) {
-    return BLOSC2_ERROR_VERSION_SUPPORT;
+  if (secondary) {
+    if (header->version != BLOSC2_VERSION_FORMAT_FLAGS) return BLOSC2_ERROR_VERSION_SUPPORT;
+    int rc = check_secondary_format(secondary);
+    if (rc < 0) return rc;
   }
   if (secondary && ((header->flags & BLOSC_MEMCPYED) || header->nbytes <= 0 ||
                     ((header->blosc2_flags >> 4) & BLOSC2_SPECIAL_MASK))) {
@@ -1706,13 +1722,22 @@ static bool get_run(const uint8_t* ip, const uint8_t* ip_bound) {
 }
 
 
+static int32_t secondary_bound(uint8_t selector, int32_t size) {
+  if (selector == BLOSC2_SECONDARY_ZLIB || selector == BLOSC2_SECONDARY_ZSTD) {
+    /* Wire bound, independent of the writer's library and compression strategy. */
+    return size + size / 8 + 64;
+  }
+  return LZ4_compressBound(size);
+}
+
 /* Worst-case size of the per-thread scratch for one block: the block's inner
    content plus the outer codec's declared expansion when wrapping is active. */
 static int32_t scratch_ebsize(blosc2_context* context, int32_t blocksize) {
   int32_t typesize = context != NULL ? context->typesize : 0;
   int32_t inner = blocksize + typesize * (int32_t)sizeof(int32_t);
-  if (context && (context->blosc2_flags2 & BLOSC2_SECONDARY_MASK)) {
-    inner = 8 + LZ4_compressBound(inner);  /* VL prefix, inner length, possible LZ4 growth */
+  uint8_t secondary = context ? context->blosc2_flags2 & BLOSC2_SECONDARY_MASK : 0;
+  if (secondary) {
+    inner = 8 + secondary_bound(secondary, inner);  /* VL prefix and inner length */
   }
   return inner + (context ? context->codec2_max_expansion : 0);
 }
@@ -2709,9 +2734,31 @@ static int blosc_d(
       int32_t len = sw32_(src);
       int streams = (dont_split || leftoverblock) ? 1 : typesize;
       if (len <= 0 || (int64_t)len > (int64_t)bsize + (vlblocks ? 0 : 4 * streams)) return BLOSC2_ERROR_DATA;
-      int n = secondary == BLOSC2_SECONDARY_LZ4 ?
-          LZ4_decompress_safe((const char*)src + 4, (char*)tmp2, srcsize - 4, len) :
-          blosclz_decompress(src + 4, srcsize - 4, tmp2, len);
+      src += sizeof(int32_t);
+      srcsize -= sizeof(int32_t);
+      if ((secondary == BLOSC2_SECONDARY_ZLIB || secondary == BLOSC2_SECONDARY_ZSTD) &&
+          srcsize > secondary_bound(secondary, len)) return BLOSC2_ERROR_DATA;
+      int n;
+      switch (secondary) {
+        case BLOSC2_SECONDARY_BLOSCLZ:
+          n = blosclz_decompress(src, srcsize, tmp2, len);
+          break;
+        case BLOSC2_SECONDARY_LZ4:
+          n = LZ4_decompress_safe((const char*)src, (char*)tmp2, srcsize, len);
+          break;
+#if defined(HAVE_ZLIB)
+        case BLOSC2_SECONDARY_ZLIB:
+          n = zlib_wrap_decompress((const char*)src, srcsize, (char*)tmp2, len);
+          break;
+#endif
+#if defined(HAVE_ZSTD)
+        case BLOSC2_SECONDARY_ZSTD:
+          n = zstd_wrap_decompress(thread_context, (const char*)src, srcsize, (char*)tmp2, len, false);
+          break;
+#endif
+        default:
+          return BLOSC2_ERROR_CODEC_SUPPORT;
+      }
       if (n != len) return BLOSC2_ERROR_DATA;
       src = tmp2;
       srcsize = n;
@@ -2852,9 +2899,8 @@ static int blosc_d(
   #endif /*  HAVE_ZLIB */
   #if defined(HAVE_ZSTD)
       else if (compformat == BLOSC_ZSTD_FORMAT) {
-        nbytes = zstd_wrap_decompress(thread_context,
-                                      (char*)src, (size_t)cbytes,
-                                      (char*)_dest, (size_t)neblock);
+        nbytes = zstd_wrap_decompress(thread_context, (const char*)src, (size_t)cbytes,
+                                      (char*)_dest, (size_t)neblock, context->use_dict);
       }
   #endif /*  HAVE_ZSTD */
       else if (compformat == BLOSC_UDCODEC_FORMAT) {
@@ -4098,17 +4144,41 @@ static int secondary_candidate(blosc2_context* ctx, const uint8_t* src, int32_t 
     _sw32(dst + pos, len);
     pos += 4;
     int32_t cap = capacity - pos;
+    int32_t bound = secondary_bound(ctx->secondary_codec, len);
+    if (cap > bound) cap = bound;
+    const char* input = (const char*)src + start + hdr;
+    char* output = (char*)dst + pos;
     int n;
-    if (ctx->secondary_codec == BLOSC2_SECONDARY_LZ4) {
-      n = LZ4_compress_fast((const char*)src + start + hdr, (char*)dst + pos, len, cap, 10 - ctx->clevel);
-    } else {
-      n = blosclz_compress(ctx->clevel, src + start + hdr, len, dst + pos, cap < len ? cap : len, ctx);
+    switch (ctx->secondary_codec) {
+      case BLOSC2_SECONDARY_BLOSCLZ:
+        n = blosclz_compress(ctx->clevel, input, len, output, cap < len ? cap : len, ctx);
+        break;
+      case BLOSC2_SECONDARY_LZ4:
+        n = LZ4_compress_fast(input, output, len, cap, 10 - ctx->clevel);
+        break;
+      case BLOSC2_SECONDARY_LZ4HC:
+        n = LZ4_compress_HC(input, output, len, cap, ctx->clevel);
+        break;
+#if defined(HAVE_ZLIB)
+      case BLOSC2_SECONDARY_ZLIB:
+        n = zlib_wrap_compress(input, len, output, cap, ctx->clevel);
+        break;
+#endif
+#if defined(HAVE_ZSTD)
+      case BLOSC2_SECONDARY_ZSTD: {
+        size_t written = ZSTD_compress(output, cap, input, len, zstd_level(ctx->clevel));
+        n = ZSTD_isError(written) ? 0 : (int)written;
+        break;
+      }
+#endif
+      default:
+        return BLOSC2_ERROR_CODEC_SUPPORT;
     }
     if (!n) return 0;
     pos += n;
   }
   dst[BLOSC2_CHUNK_VERSION] = BLOSC2_VERSION_FORMAT_FLAGS;
-  dst[BLOSC2_CHUNK_BLOSC2_FLAGS2] |= ctx->secondary_codec;
+  dst[BLOSC2_CHUNK_BLOSC2_FLAGS2] |= ctx->secondary_codec & BLOSC2_SECONDARY_MASK;
   _sw32(dst + BLOSC2_CHUNK_CBYTES, pos);
   return pos;
 }
@@ -4188,6 +4258,7 @@ static int blosc_compress_context(blosc2_context* ctx) {
   if (raw_fallback && raw_size < size) limit = raw_size - 1;
   if (limit > cap) limit = cap;
   int n = secondary_candidate(ctx, primary, size, candidate, limit);
+  if (n < 0) { size = n; goto done; }
   if (ctx->compcode2) {
     size = wrap_selected_chunk(ctx, n ? candidate : primary, n ? n : size, dest, cap);
   } else if (n) {
@@ -7789,9 +7860,7 @@ blosc2_context* blosc2_create_cctx(blosc2_cparams cparams) {
   /* Early, so that the cleanup at `failed` can always destroy it */
   blosc2_pthread_mutex_init(&context->nchunk_mutex, NULL);
   context->do_compress = 1;   /* meant for compression */
-  if (cparams.secondary_codec != BLOSC2_SECONDARY_NONE &&
-      cparams.secondary_codec != BLOSC2_SECONDARY_LZ4 &&
-      cparams.secondary_codec != BLOSC2_SECONDARY_BLOSCLZ) {
+  if (cparams.secondary_codec != BLOSC2_SECONDARY_LZ4HC && check_secondary_format(cparams.secondary_codec) < 0) {
     goto failed;
   }
   context->secondary_codec = cparams.secondary_codec;
