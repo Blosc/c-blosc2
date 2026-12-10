@@ -682,59 +682,272 @@ typedef struct blosc2_tree_store blosc2_tree_store;
 
 typedef struct blosc2_tree_store_walker blosc2_tree_store_walker;
 
+/**
+ * @brief Create an owning TreeStore in read/write mode.
+ *
+ * @param tstore Output handle; free it with blosc2_tree_store_free().
+ * @param urlpath NULL for sparse memory storage, or a new .b2d/.b2z path.
+ * @param estore Optional EmbedStore. On success the TreeStore owns it.
+ * @param threshold Disk values with nbytes strictly below this threshold are
+ * embedded. Nonpositive values disable embedding of SChunks. Sparse memory
+ * storage borrows the caller's SChunks instead of applying this threshold.
+ * @return BLOSC2_ERROR_SUCCESS on success, or a negative error code.
+ *
+ * Existing destinations are rejected. Borrowed SChunks must remain valid while
+ * stored. Freeing the TreeStore does not free these caller-owned SChunks.
+ */
 BLOSC_EXPORT int blosc2_tree_store_new(blosc2_tree_store** tstore, const uint8_t* urlpath, blosc2_embed_store* estore, int64_t threshold);
 
+/**
+ * @brief Open a disk-backed TreeStore using the default I/O backend.
+ *
+ * @param tstore Output owning handle; NULL on failure after argument validation.
+ * @param urlpath A .b2d directory or .b2z archive.
+ * @param mode RDONLY/RDWR require an existing store; WRONLY creates a new store
+ * and rejects an existing path. WRONLY does not permit get().
+ * @return BLOSC2_ERROR_SUCCESS on success, or a negative error code.
+ * @sa blosc2_tree_store_open_udio
+ */
 BLOSC_EXPORT int blosc2_tree_store_open(blosc2_tree_store** tstore, const uint8_t* urlpath, blosc2_store_open_mode mode);
 
+/**
+ * @brief Open a TreeStore with an explicit I/O configuration.
+ *
+ * Parameters and modes are as in blosc2_tree_store_open(); io must be non-NULL.
+ * The configuration is passed to the embedded container's open operation;
+ * ZIP enumeration and filesystem operations still use the persistence backend.
+ * @return BLOSC2_ERROR_SUCCESS on success, or a negative error code.
+ */
 BLOSC_EXPORT int blosc2_tree_store_open_udio(blosc2_tree_store** tstore, const uint8_t* urlpath, blosc2_store_open_mode mode, blosc2_io* io);
 
+/**
+ * @brief Close an owner, persisting writable disk storage, without freeing it.
+ *
+ * Subsequent close calls are no-ops. set() and remove() reject a closed owner.
+ * Closing a view is a no-op and does not close its owner.
+ * @return BLOSC2_ERROR_SUCCESS on success, or a negative error code.
+ */
 BLOSC_EXPORT int blosc2_tree_store_close(blosc2_tree_store* tstore);
 
+/**
+ * @brief Free a handle without implicitly calling close(). Accepts NULL.
+ *
+ * For an owner this frees its index, EmbedStore and persistence resources,
+ * invalidating all its views and walkers. Call close() first to persist writes.
+ * For a view only its handle and owned prefix are freed.
+ * Borrowed sparse SChunks and from_buffer() input buffers are never freed.
+ */
 BLOSC_EXPORT void blosc2_tree_store_free(blosc2_tree_store* tstore);
 
+/**
+ * @brief Test whether key holds a value, rather than only a structural group.
+ *
+ * View keys are relative to the view, including keys starting with '/'.
+ * @return true if a value exists; false for missing keys, NULL arguments or
+ * an invalid view key. This operation does not load the value.
+ */
 BLOSC_EXPORT bool blosc2_tree_store_contains_key(const blosc2_tree_store* tstore, const uint8_t* key);
 
+/**
+ * @brief Retrieve the value at key, relative to the handle's root.
+ *
+ * @param value Output value. Release successful results with
+ * blosc2_store_value_free(); needs_free distinguishes owned from borrowed data.
+ * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND for a missing value or
+ * structural group, or another negative error code. WRONLY is rejected.
+ *
+ * In a view, '/' addresses the view root itself. Keys must not be empty.
+ */
 BLOSC_EXPORT int blosc2_tree_store_get(const blosc2_tree_store* tstore, const uint8_t* key, blosc2_store_value* value);
 
+/**
+ * @brief Insert or replace a SChunk at a nonempty key.
+ *
+ * Intermediate structural nodes are created as needed. Sparse memory owners
+ * borrow the SChunk; disk owners serialize it. The input value is not consumed.
+ * A view writes to its owner at the translated key. RDONLY and closed owners
+ * reject writes. Only BLOSC2_STORE_VALUE_SCHUNK values are currently supported.
+ * @return BLOSC2_ERROR_SUCCESS on success, or a negative error code.
+ */
 BLOSC_EXPORT int blosc2_tree_store_set(blosc2_tree_store* tstore, const uint8_t* key, blosc2_store_value* value);
 
+/**
+ * @brief Remove a value at key and prune empty indexed parent groups.
+ *
+ * This is a value operation, not recursive deletion of structural groups.
+ * View keys address the shared owner. RDONLY and closed owners reject removal.
+ * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND if no value exists,
+ * or another negative error code.
+ */
 BLOSC_EXPORT int blosc2_tree_store_remove(blosc2_tree_store* tstore, const uint8_t* key);
 
+/**
+ * @brief Count stored values, excluding structural groups.
+ *
+ * A view counts only values under its prefix, including a value at its root.
+ * @return Value count, or zero for NULL. For views, enumeration failures also
+ * return zero; this function cannot report an error separately.
+ */
 BLOSC_EXPORT size_t blosc2_tree_store_get_length(const blosc2_tree_store* tstore);
 
+/**
+ * @brief Change the owner's embedding threshold for subsequent disk writes.
+ *
+ * A view changes the same setting as its owner and sibling views.
+ * Values are embedded when nbytes < threshold; nonpositive values disable it.
+ * Existing values are not moved until overwritten.
+ * @return BLOSC2_ERROR_SUCCESS, or BLOSC2_ERROR_NULL_POINTER for NULL.
+ */
 BLOSC_EXPORT int blosc2_tree_store_set_threshold(blosc2_tree_store* tstore, int64_t threshold);
 
+/**
+ * @brief Get the shared owner's embedding threshold.
+ * @return Threshold, or zero for NULL.
+ */
 BLOSC_EXPORT int64_t blosc2_tree_store_get_threshold(const blosc2_tree_store* tstore);
 
+/**
+ * @brief Read the owner's b2tree container version, also through a view.
+ * @return Nonnegative version on success, or a negative error code.
+ */
 BLOSC_EXPORT int blosc2_tree_store_get_version(const blosc2_tree_store* tstore);
 
+/**
+ * @brief Serialize a sparse memory owner to a newly allocated ZIP buffer.
+ *
+ * @param pbuffer Output buffer; the caller must free() it.
+ * @param psize Output size in bytes.
+ * @return BLOSC2_ERROR_SUCCESS on success, or a negative error code.
+ *
+ * Views, disk owners and contiguous-buffer owners are not supported.
+ * The source and its borrowed SChunks remain owned by their current owners.
+ */
 BLOSC_EXPORT int blosc2_tree_store_to_buffer(const blosc2_tree_store* tstore, void** pbuffer, size_t* psize);
 
+/**
+ * @brief Export a TreeStore to a new B2Z archive.
+ *
+ * @param destination_urlpath A new path ending in .b2z.
+ * Supports memory owners and conversion between B2D and B2Z.
+ * Views export only their visible values, with the view prefix rebased to '/'.
+ * Views rooted at a value and views of WRONLY owners are not supported.
+ * Conversion to an owner's current disk format is not supported.
+ * An existing destination is never overwritten. The source remains open.
+ *
+ * View export builds a temporary sparse snapshot and retains its opened values
+ * until export completes; this is not a constant-memory streaming operation.
+ * @return BLOSC2_ERROR_SUCCESS on success, or a negative error code.
+ * @sa blosc2_tree_store_to_b2d
+ */
+BLOSC_EXPORT int blosc2_tree_store_to_b2z(blosc2_tree_store* tstore, const uint8_t* destination_urlpath);
+
+/**
+ * @brief Export a TreeStore to a new .b2d directory.
+ *
+ * Uses the same ownership, view and no-overwrite rules as
+ * blosc2_tree_store_to_b2z(). A B2D owner cannot be exported to B2D again.
+ * @return BLOSC2_ERROR_SUCCESS on success, or a negative error code.
+ */
+BLOSC_EXPORT int blosc2_tree_store_to_b2d(blosc2_tree_store* tstore, const uint8_t* destination_urlpath);
+
+/**
+ * @brief Open an owning, read-only TreeStore over a borrowed ZIP buffer.
+ *
+ * @param tstore Output handle; free it with blosc2_tree_store_free().
+ * @param buffer Borrowed input, not copied or freed by the TreeStore.
+ * @param size Size of the buffer in bytes; must be positive.
+ * @return BLOSC2_ERROR_SUCCESS on success, or a negative error code.
+ *
+ * The caller must keep buffer alive and unchanged until the owner and all its
+ * views and walkers are no longer used. Free the handle before freeing buffer.
+ */
 BLOSC_EXPORT int blosc2_tree_store_from_buffer(blosc2_tree_store** tstore, void* buffer, size_t size);
 
+/**
+ * @brief List direct child paths under prefix, including implicit groups.
+ *
+ * Paths returned by a view are relative to that view's root, not to prefix.
+ * @param node_names Output array of allocated NUL-terminated paths. The caller
+ * must free() each string and then the array. Ordering is not guaranteed.
+ * @param size Number of returned paths.
+ * @return BLOSC2_ERROR_SUCCESS (also for an existing node without children),
+ * BLOSC2_ERROR_NOT_FOUND for an unknown prefix, or another negative error code.
+ */
 BLOSC_EXPORT int blosc2_tree_store_get_children(const blosc2_tree_store* tstore, const uint8_t* prefix, uint8_t*** node_names, size_t* size);
 
+/**
+ * @brief List known paths under prefix, recursively, including structural nodes.
+ *
+ * The queried prefix itself is also returned when it is present in the trie.
+ * Allocation, view-relative paths and ordering follow get_children().
+ * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND for an unknown prefix,
+ * or another negative error code.
+ */
 BLOSC_EXPORT int blosc2_tree_store_get_descendants(const blosc2_tree_store* tstore, const uint8_t* prefix, uint8_t*** node_names, size_t* size);
 
 /**
- * Create a mutable borrowed view. The ultimate owner must outlive all its views.
+ * @brief Create a mutable borrowed view. The owner must outlive all its views.
+ *
+ * @param subtree Output handle; release with blosc2_tree_store_free().
  * The prefix is relative to the current view, even when it starts with '/'.
  * It need not exist. Freeing or closing a view does not free or close its owner.
+ * Empty prefixes are rejected; repeated/trailing '/' separators are normalized.
+ * A view of a view refers directly to the ultimate owner and does not depend on
+ * the intermediate view's lifetime. Removing a node does not invalidate the view:
+ * later reads resolve its path again, and writes can recreate missing groups.
+ * A view inherits its owner's access mode; it does not make an RDONLY owner
+ * writable. The view and its owner share threshold and version information.
  * Exporting a view to a buffer is not supported.
+ * @return BLOSC2_ERROR_SUCCESS on success, or a negative error code.
  */
 BLOSC_EXPORT int blosc2_tree_store_get_subtree(blosc2_tree_store* tstore, const uint8_t* prefix,
                                              blosc2_tree_store** subtree);
 
+/**
+ * @brief Create a walker over the indexed trie under root.
+ *
+ * @param root Start path, relative to the handle's root.
+ * @param topdown true for pre-order, false for post-order.
+ * @return Walker to free with blosc2_tree_store_walker_free(), or NULL on error.
+ *
+ * The owner must outlive the walker. Do not mutate the trie while walking:
+ * unlike views, walkers retain pointers to nodes. Embedded-only values are not
+ * indexed by this walker. A walker from a view owns a copy of the view prefix
+ * and does not require that view handle to remain alive.
+ */
 BLOSC_EXPORT blosc2_tree_store_walker* blosc2_tree_store_walker_new(blosc2_tree_store* tstore, const uint8_t* root, bool topdown);
 
+/**
+ * @brief Free a walker and its temporary buffers. Accepts NULL.
+ * Does not free or close the TreeStore owner.
+ */
 BLOSC_EXPORT void blosc2_tree_store_walker_free(blosc2_tree_store_walker* walker);
 
+/**
+ * @brief Advance to the next node and refresh its child-name lists.
+ * @return true for a current node; false at the end or on error.
+ */
 BLOSC_EXPORT bool blosc2_tree_store_walker_next(blosc2_tree_store_walker* walker);
 
+/**
+ * @brief Get the current absolute path, relative to the handle used to walk.
+ * @return Borrowed NUL-terminated path, or NULL if no node is current.
+ * Valid after a successful next(), until the next advance or walker destruction.
+ */
 BLOSC_EXPORT const uint8_t* blosc2_tree_store_walker_get_current_path(const blosc2_tree_store_walker* walker);
 
+/**
+ * @brief Get the current node's direct structural child names (not full paths).
+ * @param size Output number of names; must be non-NULL.
+ * @return Borrowed array of borrowed strings. NULL is valid when size is zero.
+ * Valid after successful next(), until the next advance or walker destruction.
+ */
 BLOSC_EXPORT const uint8_t* const* blosc2_tree_store_walker_get_group_nodes(const blosc2_tree_store_walker* walker, size_t* size);
 
+/**
+ * @brief Get the current node's direct nonstructural child names.
+ * Ownership and validity are as in blosc2_tree_store_walker_get_group_nodes().
+ */
 BLOSC_EXPORT const uint8_t* const* blosc2_tree_store_walker_get_leaf_nodes(const blosc2_tree_store_walker* walker, size_t* size);
 
 #endif //BLOSC_STORES_H

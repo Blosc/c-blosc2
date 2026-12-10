@@ -574,7 +574,170 @@ static char* test_tree_store_views_buffer(void) {
     return EXIT_SUCCESS;
 }
 
+static char* s_check_export(const uint8_t* path, size_t expected) {
+    blosc2_tree_store* opened = NULL;
+    mu_assert("ERROR: Could not reopen exported TreeStore",
+              blosc2_tree_store_open(&opened, path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: Exported TreeStore has wrong length",
+              blosc2_tree_store_get_length(opened) == expected);
+    mu_assert("ERROR: Exported TreeStore lost its version",
+              blosc2_tree_store_get_version(opened) == 2);
+    for (size_t i = 0; i < expected; i++) {
+        blosc2_store_value value = {0};
+        mu_assert("ERROR: Exported key could not be read",
+                  blosc2_tree_store_get(opened, hierarchical_keys[i], &value) == 0);
+        uint8_t data[4] = {0};
+        mu_assert("ERROR: Could not decompress exported value",
+                  blosc2_schunk_decompress_chunk(value.schunk, 0, data, sizeof(data)) == 4);
+        for (size_t j = 0; j < sizeof(data); j++)
+            mu_assert("ERROR: Exported value changed", data[j] == (uint8_t)i);
+        blosc2_store_value_free(&value);
+    }
+    blosc2_tree_store_free(opened);
+    return EXIT_SUCCESS;
+}
+
+static char* test_tree_store_export(void) {
+    char* directory = NULL;
+    mu_assert("ERROR: Could not create export test directory", fs_create_tmp_dir(&directory) == 0);
+    snprintf(disk_store_path, sizeof(disk_store_path), "%s", directory);
+    disk_store_is_b2d = true;
+    free(directory);
+    char b2z[256], b2d[256], converted[256];
+    snprintf(b2z, sizeof(b2z), "%s/source.b2z", disk_store_path);
+    snprintf(b2d, sizeof(b2d), "%s/source.b2d", disk_store_path);
+    mu_assert("ERROR: Could not create export source", s_new_store() == NULL);
+    mu_assert("ERROR: NULL export source accepted",
+              blosc2_tree_store_to_b2z(NULL, (const uint8_t*)b2z) == BLOSC2_ERROR_NULL_POINTER);
+    mu_assert("ERROR: NULL export destination accepted",
+              blosc2_tree_store_to_b2d(ts, NULL) == BLOSC2_ERROR_NULL_POINTER);
+    mu_assert("ERROR: Wrong extension accepted",
+              blosc2_tree_store_to_b2z(ts, (const uint8_t*)b2d) == BLOSC2_ERROR_INVALID_PARAM);
+    mu_assert("ERROR: Could not export empty source", blosc2_tree_store_to_b2z(ts, (const uint8_t*)b2z) == 0);
+    mu_assert("ERROR: Empty export invalid", s_check_export((const uint8_t*)b2z, 0) == NULL);
+    mu_assert("ERROR: Could not remove empty export", remove(b2z) == 0);
+    mu_assert("ERROR: Could not populate export source", s_set_keys() == 0);
+    mu_assert("ERROR: Could not export memory to B2Z", blosc2_tree_store_to_b2z(ts, (const uint8_t*)b2z) == 0);
+    mu_assert("ERROR: Could not export memory to B2D", blosc2_tree_store_to_b2d(ts, (const uint8_t*)b2d) == 0);
+    mu_assert("ERROR: Export overwrote existing destination",
+              blosc2_tree_store_to_b2z(ts, (const uint8_t*)b2z) == BLOSC2_ERROR_FILE_WRITE);
+    mu_assert("ERROR: Memory B2Z export invalid", s_check_export((const uint8_t*)b2z, KEYS_LENGTH) == NULL);
+    mu_assert("ERROR: Memory B2D export invalid", s_check_export((const uint8_t*)b2d, KEYS_LENGTH) == NULL);
+    blosc2_tree_store* view = NULL;
+    mu_assert("ERROR: Could not create export view",
+              blosc2_tree_store_get_subtree(ts, (const uint8_t*)"/key0", &view) == 0);
+    mu_assert("ERROR: View export overwrote an existing destination",
+              blosc2_tree_store_to_b2d(view, (const uint8_t*)b2d) == BLOSC2_ERROR_FILE_WRITE);
+    blosc2_tree_store_free(view);
+    void* buffer = NULL;
+    size_t size = 0;
+    mu_assert("ERROR: Could not serialize export source", blosc2_tree_store_to_buffer(ts, &buffer, &size) == 0);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    mu_assert("ERROR: Could not open contiguous source", blosc2_tree_store_from_buffer(&ts, buffer, size) == 0);
+    for (int d = 0; d < 2; d++) {
+        snprintf(converted, sizeof(converted), "%s/buffer.%s", disk_store_path, d ? "b2d" : "b2z");
+        mu_assert("ERROR: Could not export contiguous source",
+                  (d ? blosc2_tree_store_to_b2d(ts, (const uint8_t*)converted)
+                     : blosc2_tree_store_to_b2z(ts, (const uint8_t*)converted)) == 0);
+        mu_assert("ERROR: Contiguous export invalid", s_check_export((const uint8_t*)converted, KEYS_LENGTH) == NULL);
+    }
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    free(buffer);
+    for (int d = 0; d < 2; d++) {
+        for (int writable = 0; writable < 2; writable++) {
+            const char* source = d ? b2z : b2d;
+            mu_assert("ERROR: Could not open disk source",
+                      blosc2_tree_store_open(&ts, (const uint8_t*)source,
+                          writable ? BLOSC2_STORE_OPEN_MODE_RDWR : BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+            if (writable) {
+                mu_assert("ERROR: Could not enable embedding",
+                          blosc2_tree_store_set_threshold(ts, INT64_MAX) == 0);
+                blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]};
+                mu_assert("ERROR: Could not embed value before conversion",
+                          blosc2_tree_store_set(ts, hierarchical_keys[0], &value) == 0);
+            }
+            snprintf(converted, sizeof(converted), "%s/disk_%d.%s",
+                     disk_store_path, writable, d ? "b2d" : "b2z");
+            mu_assert("ERROR: Could not convert disk source",
+                      (d ? blosc2_tree_store_to_b2d(ts, (const uint8_t*)converted)
+                         : blosc2_tree_store_to_b2z(ts, (const uint8_t*)converted)) == 0);
+            mu_assert("ERROR: Disk conversion invalid", s_check_export((const uint8_t*)converted, KEYS_LENGTH) == NULL);
+            mu_assert("ERROR: Could not close disk source", blosc2_tree_store_close(ts) == 0);
+            blosc2_tree_store_free(ts);
+            ts = NULL;
+        }
+    }
+    return EXIT_SUCCESS;
+}
+
+static char* test_tree_store_export_views(void) {
+    char* directory = NULL;
+    mu_assert("ERROR: Could not create export directory", fs_create_tmp_dir(&directory) == 0);
+    snprintf(disk_store_path, sizeof(disk_store_path), "%s", directory);
+    disk_store_is_b2d = true;
+    free(directory);
+    mu_assert("ERROR: Could not create owner", s_new_store() == NULL);
+    mu_assert("ERROR: Could not populate owner", s_set_keys() == 0);
+
+    for (int backend = 0; backend < 3; backend++) {
+        blosc2_tree_store *source = ts, *parent = NULL, *view = NULL;
+        char path[256];
+        if (backend != 0) {
+            snprintf(path, sizeof(path), "%s/owner.%s", disk_store_path, backend == 1 ? "b2d" : "b2z");
+            mu_assert("ERROR: Could not export owner",
+                      (backend == 1 ? blosc2_tree_store_to_b2d(ts, (const uint8_t*)path)
+                                    : blosc2_tree_store_to_b2z(ts, (const uint8_t*)path)) == 0);
+            mu_assert("ERROR: Could not reopen owner",
+                      blosc2_tree_store_open(&source, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+            mu_assert("ERROR: Could not enable embedding",
+                      blosc2_tree_store_set_threshold(source, INT64_MAX) == 0);
+            blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]};
+            mu_assert("ERROR: Could not embed test value",
+                      blosc2_tree_store_set(source, hierarchical_keys[0], &value) == 0);
+        }
+        mu_assert("ERROR: Could not create parent view",
+                  blosc2_tree_store_get_subtree(source, (const uint8_t*)"/", &parent) == 0);
+        mu_assert("ERROR: Could not create nested export view",
+                  blosc2_tree_store_get_subtree(parent, (const uint8_t*)"/key0", &view) == 0);
+        blosc2_tree_store_free(parent);
+        for (int d = 0; d < 2; d++) {
+            snprintf(path, sizeof(path), "%s/view_%d.%s", disk_store_path, backend, d ? "b2d" : "b2z");
+            mu_assert("ERROR: Could not export view",
+                      (d ? blosc2_tree_store_to_b2d(view, (const uint8_t*)path)
+                         : blosc2_tree_store_to_b2z(view, (const uint8_t*)path)) == 0);
+            blosc2_tree_store* opened = NULL;
+            mu_assert("ERROR: Could not reopen exported view",
+                      blosc2_tree_store_open(&opened, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+            mu_assert("ERROR: View export contains wrong number of values",
+                      blosc2_tree_store_get_length(opened) == 10);
+            mu_assert("ERROR: View export retained the owner prefix",
+                      !blosc2_tree_store_contains_key(opened, hierarchical_keys[0]));
+            for (int i = 0; i < 10; i++) {
+                char key[32];
+                snprintf(key, sizeof(key), "/data%d", i);
+                blosc2_store_value value = {0};
+                mu_assert("ERROR: Rebased key missing",
+                          blosc2_tree_store_get(opened, (const uint8_t*)key, &value) == 0);
+                uint8_t bytes[4];
+                mu_assert("ERROR: Could not decompress exported view value",
+                          blosc2_schunk_decompress_chunk(value.schunk, 0, bytes, sizeof(bytes)) == 4);
+                mu_assert("ERROR: View value changed", bytes[0] == (uint8_t)i);
+                blosc2_store_value_free(&value);
+            }
+            blosc2_tree_store_free(opened);
+        }
+        mu_assert("ERROR: Export modified source", blosc2_tree_store_get_length(source) == KEYS_LENGTH);
+        blosc2_tree_store_free(view);
+        if (source != ts) blosc2_tree_store_free(source);
+    }
+    return EXIT_SUCCESS;
+}
+
 static char* s_run_tests(void) {
+    RUN_TEST(test_tree_store_export_views);
+    RUN_TEST(test_tree_store_export);
     RUN_TEST(test_tree_store_views_memory);
     RUN_TEST(test_tree_store_views_b2d);
     RUN_TEST(test_tree_store_views_b2z);
