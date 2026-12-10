@@ -1,30 +1,24 @@
-# Announcing C-Blosc2 3.9.1
+# Announcing C-Blosc2 3.9.2
 A fast, compressed, and persistent binary data store library for C.
 
 ## What is new?
 
-C-Blosc2 3.9.1 is a performance, robustness, and portability release, with
-faster BloscLZ compression and decompression, stricter frame-size validation,
-and improved Cygwin and CMake integration.
+C-Blosc2 3.9.2 is a hot-fix release addressing an environment-dependent
+prefetch test failure reported in Debian's Salsa CI.
 
-- Updated BloscLZ to 2.7.1, with smaller hash tables at high compression
-  levels, faster short matches and literal copies, improved entropy probing,
-  and a fused literal-match decompression loop.
-- Reject malformed frame compressed sizes that are negative or would
-  overflow header-size arithmetic, including in empty and variable-length
-  frames.
-- Fixed Cygwin builds where `mincore()` is unavailable, ensured fetched
-  zlib-ng remains static in shared-library parent projects, and preserved
-  the parent's `BUILD_TESTING` cache setting (#895).
-- Added a dedicated Cygwin GCC build-and-test CI job.
+- The warm-cache read-count check in `test_b2nd_prefetch` is now diagnostic
+  by default. Cache residency and the ability to query it depend on the
+  environment, and redundant prefetch reads are valid fallback behavior.
+- Controlled runners can retain strict efficiency checking by setting
+  `BLOSC_TEST_PREFETCH_CACHE_EFFICIENCY=1`.
+- Data-correctness and concurrency checks remain mandatory.
 
-There are no public API, ABI, or on-disk format changes in this release.
+There are no library implementation, public API, ABI, or on-disk format
+changes in this release.
 
-Special thanks to **Farkhalit Rida** ([@fr-manvi](https://github.com/fr-manvi))
-for the frame-size validation fixes
-([#889](https://github.com/Blosc/c-blosc2/pull/889)), and **H. Joe Lee**
-([@hyoklee](https://github.com/hyoklee)) for the Cygwin and parent-project
-build fixes ([#895](https://github.com/Blosc/c-blosc2/pull/895)).
+Thanks to **Antonio Valentino** ([@avalentino](https://github.com/avalentino))
+for reporting the Debian CI failure
+([#896](https://github.com/Blosc/c-blosc2/issues/896)).
 
 For more info, see the release notes in:
 

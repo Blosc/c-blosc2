@@ -4,6 +4,10 @@ Release notes for C-Blosc2
 Changes from 3.9.1 to 3.9.2
 ===========================
 
+This hot-fix release addresses an environment-dependent test failure in
+downstream builds. There are no library implementation, public API, ABI,
+or on-disk format changes.
+
 * **Portable prefetch tests**. Make the warm-cache read-count assertion in
   `test_b2nd_prefetch` diagnostic by default: cache residency and cache-query
   support are environment-dependent, and redundant prefetch reads are a valid
@@ -11,6 +15,10 @@ Changes from 3.9.1 to 3.9.2
   on controlled runners. Data-correctness and concurrency checks remain
   mandatory. This avoids spurious downstream build failures such as those
   reported on Debian's Salsa CI (#896).
+
+Thanks to **Antonio Valentino** ([@avalentino](https://github.com/avalentino))
+for reporting the Debian CI failure
+([#896](https://github.com/Blosc/c-blosc2/issues/896)).
 
 Changes from 3.9.0 to 3.9.1
 ===========================
