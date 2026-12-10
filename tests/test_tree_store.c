@@ -423,7 +423,162 @@ static char* test_tree_store_walk(void) {
     return EXIT_SUCCESS;
 }
 
+static char* s_test_tree_store_views(int backend) {
+    if (backend == 0) {
+        mu_assert("ERROR: Could not create owner", s_new_store() == NULL);
+    } else {
+        disk_store_is_b2d = backend == 1;
+        snprintf(disk_store_path, sizeof(disk_store_path), "tree_view_%ld.%s",
+                 (long)GETPID(), disk_store_is_b2d ? "b2d" : "b2z");
+        mu_assert("ERROR: Could not create disk owner",
+                  blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path,
+                                         BLOSC2_STORE_OPEN_MODE_WRONLY) == 0);
+    }
+
+    blosc2_tree_store *view = NULL, *nested = NULL, *root = NULL, *leaf = NULL;
+    mu_assert("ERROR: Could not create absent subtree view",
+              blosc2_tree_store_get_subtree(ts, (const uint8_t*)"//group//", &view) == 0);
+    mu_assert("ERROR: An absent subtree should be empty", blosc2_tree_store_get_length(view) == 0);
+    mu_assert("ERROR: Could not create nested view",
+              blosc2_tree_store_get_subtree(view, (const uint8_t*)"/child", &nested) == 0);
+    mu_assert("ERROR: Could not create root view",
+              blosc2_tree_store_get_subtree(ts, (const uint8_t*)"/", &root) == 0);
+    mu_assert("ERROR: View version differs",
+              blosc2_tree_store_get_version(view) == blosc2_tree_store_get_version(ts));
+    mu_assert("ERROR: Could not set shared threshold",
+              blosc2_tree_store_set_threshold(view, INT64_MAX) == 0);
+    mu_assert("ERROR: Owner did not see threshold",
+              blosc2_tree_store_get_threshold(ts) == INT64_MAX);
+    blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]};
+    mu_assert("ERROR: Could not write through nested view",
+              blosc2_tree_store_set(nested, (const uint8_t*)"data", &value) == 0);
+    mu_assert("ERROR: Could not disable embedding", blosc2_tree_store_set_threshold(root, -1) == 0);
+    mu_assert("ERROR: Could not write external value",
+              blosc2_tree_store_set(view, (const uint8_t*)"/external", &value) == 0);
+    mu_assert("ERROR: Owner did not see view writes",
+              blosc2_tree_store_contains_key(ts, (const uint8_t*)"/group/child/data") &&
+              blosc2_tree_store_contains_key(root, (const uint8_t*)"/group/external"));
+    mu_assert("ERROR: View count includes wrong values", blosc2_tree_store_get_length(view) == 2);
+    mu_assert("ERROR: Nested view count is wrong", blosc2_tree_store_get_length(nested) == 1);
+    if (backend != 0) {
+        blosc2_tree_store* embedded_leaf = NULL;
+        mu_assert("ERROR: Could not create embedded leaf view",
+                  blosc2_tree_store_get_subtree(nested, (const uint8_t*)"/data", &embedded_leaf) == 0);
+        mu_assert("ERROR: Embedded leaf view count is wrong",
+                  blosc2_tree_store_get_length(embedded_leaf) == 1);
+        blosc2_tree_store_free(embedded_leaf);
+    }
+    uint8_t** names = NULL;
+    size_t count = 0;
+    mu_assert("ERROR: Could not list view",
+              blosc2_tree_store_get_children(view, (const uint8_t*)"/", &names, &count) == 0);
+    mu_assert("ERROR: Unexpected view children", count == 2);
+    for (size_t i = 0; i < count; i++)
+        mu_assert("ERROR: View child is not relative",
+                  strcmp((const char*)names[i], "/child") == 0 ||
+                  strcmp((const char*)names[i], "/external") == 0);
+    s_free_node_names(names, count);
+    blosc2_tree_store_walker* walker = blosc2_tree_store_walker_new(view, (const uint8_t*)"/", true);
+    mu_assert("ERROR: Could not walk view", walker != NULL);
+    mu_assert("ERROR: Could not advance view walker", blosc2_tree_store_walker_next(walker));
+    mu_assert("ERROR: Walker path is not view-relative",
+              strcmp((const char*)blosc2_tree_store_walker_get_current_path(walker), "/") == 0);
+    blosc2_tree_store_walker_free(walker);
+    void* buffer = NULL;
+    size_t size = 0;
+    mu_assert("ERROR: View should not export the whole owner",
+              blosc2_tree_store_to_buffer(view, &buffer, &size) == BLOSC2_ERROR_INVALID_PARAM);
+    mu_assert("ERROR: Could not close view", blosc2_tree_store_close(view) == 0);
+    blosc2_tree_store_free(view);
+    view = NULL;
+    mu_assert("ERROR: Nested view depended on intermediate view lifetime",
+              blosc2_tree_store_contains_key(nested, (const uint8_t*)"/data"));
+    mu_assert("ERROR: Could not remove through nested view",
+              blosc2_tree_store_remove(nested, (const uint8_t*)"/data") == 0);
+    mu_assert("ERROR: Deleted prefix still has values", blosc2_tree_store_get_length(nested) == 0);
+    mu_assert("ERROR: Could not recreate deleted prefix",
+              blosc2_tree_store_set(nested, (const uint8_t*)"/data", &value) == 0);
+    mu_assert("ERROR: Could not create leaf-rooted view",
+              blosc2_tree_store_get_subtree(nested, (const uint8_t*)"/data", &leaf) == 0);
+    mu_assert("ERROR: Leaf view did not resolve its root",
+              blosc2_tree_store_contains_key(leaf, (const uint8_t*)"/"));
+    mu_assert("ERROR: Could not close owner", blosc2_tree_store_close(ts) == 0);
+    if (backend != 0) {
+        blosc2_tree_store_free(leaf);
+        blosc2_tree_store_free(nested);
+        blosc2_tree_store_free(root);
+        blosc2_tree_store_free(ts);
+        ts = NULL;
+        mu_assert("ERROR: Could not reopen owner",
+                  blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path,
+                                         BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+        mu_assert("ERROR: Could not create read-only view",
+                  blosc2_tree_store_get_subtree(ts, (const uint8_t*)"/group", &view) == 0);
+        blosc2_store_value result = {0};
+        mu_assert("ERROR: Could not read persisted view value",
+                  blosc2_tree_store_get(view, (const uint8_t*)"/child/data", &result) == 0);
+        blosc2_store_value_free(&result);
+        mu_assert("ERROR: Read-only view allowed mutation",
+                  blosc2_tree_store_set(view, (const uint8_t*)"/new", &value) < 0);
+        blosc2_tree_store_free(view);
+    } else {
+        blosc2_store_value result = {0};
+        mu_assert("ERROR: Leaf view could not read root",
+                  blosc2_tree_store_get(leaf, (const uint8_t*)"/", &result) == 0);
+        blosc2_store_value_free(&result);
+        blosc2_tree_store_free(leaf);
+        blosc2_tree_store_free(nested);
+        blosc2_tree_store_free(root);
+    }
+    return EXIT_SUCCESS;
+}
+
+static char* test_tree_store_views_memory(void) { return s_test_tree_store_views(0); }
+static char* test_tree_store_views_b2d(void) { return s_test_tree_store_views(1); }
+static char* test_tree_store_views_b2z(void) { return s_test_tree_store_views(2); }
+
+static char* test_tree_store_views_buffer(void) {
+    mu_assert("ERROR: Could not create owner", s_new_store() == NULL);
+    blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]};
+    mu_assert("ERROR: Could not populate owner",
+              blosc2_tree_store_set(ts, (const uint8_t*)"/group/data", &value) == 0);
+    void* buffer = NULL;
+    size_t size = 0;
+    mu_assert("ERROR: Could not serialize owner",
+              blosc2_tree_store_to_buffer(ts, &buffer, &size) == 0);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    mu_assert("ERROR: Could not load buffer",
+              blosc2_tree_store_from_buffer(&ts, buffer, size) == 0);
+    blosc2_tree_store* view = NULL;
+    mu_assert("ERROR: Empty prefix was accepted",
+              blosc2_tree_store_get_subtree(ts, (const uint8_t*)"", &view) ==
+                  BLOSC2_ERROR_INVALID_PARAM && view == NULL);
+    mu_assert("ERROR: Could not create buffer view",
+              blosc2_tree_store_get_subtree(ts, (const uint8_t*)"/group", &view) == 0);
+    blosc2_store_value result = {0};
+    mu_assert("ERROR: Could not read buffer view",
+              blosc2_tree_store_get(view, (const uint8_t*)"/data", &result) == 0);
+    mu_assert("ERROR: Wrong value in buffer view",
+              result.schunk->nbytes == schunks[0]->nbytes);
+    blosc2_store_value_free(&result);
+    mu_assert("ERROR: Empty key was accepted",
+              blosc2_tree_store_get(view, (const uint8_t*)"", &result) ==
+                  BLOSC2_ERROR_INVALID_PARAM);
+    mu_assert("ERROR: Buffer view allowed writing",
+              blosc2_tree_store_set(view, (const uint8_t*)"/data", &value) < 0);
+    blosc2_tree_store_free(view);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    free(buffer);
+    return EXIT_SUCCESS;
+}
+
 static char* s_run_tests(void) {
+    RUN_TEST(test_tree_store_views_memory);
+    RUN_TEST(test_tree_store_views_b2d);
+    RUN_TEST(test_tree_store_views_b2z);
+    RUN_TEST(test_tree_store_views_buffer);
     RUN_TEST(test_tree_store_new);
     RUN_TEST(test_tree_store_set);
     RUN_TEST(test_tree_store_get);

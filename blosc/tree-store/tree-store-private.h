@@ -16,17 +16,33 @@
 #include <utils/hash_map.h>
 #include <utils/path_trie.h>
 
-struct blosc2_tree_store {
-    path_trie trie;           // Hierarchical index of the leaves (replaces DictStore's flat hash map)
+typedef struct {
+    path_trie trie;                                 // Hierarchical index of the leaves (replaces DictStore's flat hash map)
     // TODO: Consider creating a map to store the object_registry
     //hash_map object_registry;
-    b2_store_persistence store_storage; // Used to manage persistence
-    bool closed; // To make blosc2_tree_store_close be a function that can be called multiple times, like DictStore
+    b2_store_persistence store_storage;             // Used to manage persistence
+    bool closed;                                    // To make blosc2_tree_store_close be a function that can be called multiple times, like DictStore
+}tstore_owner;
+
+typedef struct {
+    blosc2_tree_store* owner; // Borrowed ultimate owner; it must outlive the view.
+    uint8_t* segment; // Owned normalized absolute prefix, including the leading '/'.
+    size_t segment_length; // Excludes the terminating NUL.
+}tstore_view;
+
+struct blosc2_tree_store {
+    union {
+        tstore_owner owner;
+        tstore_view view;
+    };
+    enum {TSTORE_VIEW = 1, TSTORE_OWNER = 2} type;
 };
 
 struct blosc2_tree_store_walker {
     path_trie_walker walker;
     blosc2_tree_store* tstore;
+    uint8_t* prefix; // Owned view prefix; NULL for an owner walker.
+    size_t prefix_length;
 
     // Borrowed names of the current node's children, split by kind. They are
     // rebuilt on every path_trie_walker_next() and stay valid until the next one.

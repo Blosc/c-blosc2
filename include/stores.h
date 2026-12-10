@@ -716,6 +716,15 @@ BLOSC_EXPORT int blosc2_tree_store_get_children(const blosc2_tree_store* tstore,
 
 BLOSC_EXPORT int blosc2_tree_store_get_descendants(const blosc2_tree_store* tstore, const uint8_t* prefix, uint8_t*** node_names, size_t* size);
 
+/**
+ * Create a mutable borrowed view. The ultimate owner must outlive all its views.
+ * The prefix is relative to the current view, even when it starts with '/'.
+ * It need not exist. Freeing or closing a view does not free or close its owner.
+ * Exporting a view to a buffer is not supported.
+ */
+BLOSC_EXPORT int blosc2_tree_store_get_subtree(blosc2_tree_store* tstore, const uint8_t* prefix,
+                                             blosc2_tree_store** subtree);
+
 BLOSC_EXPORT blosc2_tree_store_walker* blosc2_tree_store_walker_new(blosc2_tree_store* tstore, const uint8_t* root, bool topdown);
 
 BLOSC_EXPORT void blosc2_tree_store_walker_free(blosc2_tree_store_walker* walker);
