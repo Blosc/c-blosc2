@@ -1494,6 +1494,16 @@ int get_header_info(blosc2_frame_s *frame, int32_t *header_len, int64_t *frame_l
   }
   from_big(nbytes, framep + FRAME_NBYTES, sizeof(*nbytes));
   from_big(cbytes, framep + FRAME_CBYTES, sizeof(*cbytes));
+  // Validate cbytes here, at header parse time, and not only in the per-chunk checks
+  // further down: the offsets chunk sits at header_len + cbytes, and every later
+  // "this chunk ends before cbytes" test is only meaningful if that sum is a real
+  // position in the frame.  Doing it here also covers the nchunks == 0 frames that
+  // never reach the sanity checks below, and so cannot reach a mutating call such as
+  // frame_append_chunk() with a cbytes that overflows on the first addition.
+  if (*cbytes < 0 || (!frame->sframe && *cbytes > INT64_MAX - *header_len)) {
+    BLOSC_TRACE_ERROR("Invalid compressed size in frame header.");
+    return BLOSC2_ERROR_INVALID_HEADER;
+  }
   from_big(blocksize, framep + FRAME_BLOCKSIZE, sizeof(*blocksize));
   if (chunksize != NULL) {
     from_big(chunksize, framep + FRAME_CHUNKSIZE, sizeof(*chunksize));
@@ -1829,10 +1839,17 @@ static int get_coffsets_nbytes(blosc2_frame_s *frame, int32_t header_len, int64_
   int32_t chunk_cbytes;
   int rc;
   int64_t off_pos = header_len;
+  // Reject, rather than ignore, a cbytes that cannot be added to header_len:
+  // reading the offsets at header_len would land on the data chunks.  Same
+  // predicate as get_header_info() and get_coffsets(), so the three sites agree
+  // on which frames are acceptable; sframe keeps its offsets in a separate file
+  // at header_len, so only the sum needs the !sframe guard.
+  if (cbytes < 0 || (!frame->sframe && cbytes > INT64_MAX - header_len)) {
+    BLOSC_TRACE_ERROR("Invalid compressed size in frame header.");
+    return BLOSC2_ERROR_INVALID_HEADER;
+  }
   if (!frame->sframe) {
-    if (cbytes < INT64_MAX - header_len) {
-      off_pos += cbytes;
-    }
+    off_pos += cbytes;
   }
 
   if (off_pos < 0 || off_pos > INT64_MAX - BLOSC_EXTENDED_HEADER_LENGTH ||
@@ -2566,16 +2583,20 @@ int64_t frame_from_schunk(blosc2_schunk *schunk, blosc2_frame_s *frame) {
     h2[FRAME_FLAGS] &= (uint8_t)~FRAME_VARIABLE_CHUNKS;
   }
   if (schunk->compcode2 != 0) {
-    // Wrapped frames take the version-4 nibble; the VL_BLOCKS / VARIABLE_CHUNKS bits
-    // around it were already set correctly by new_header_frame().
+    // Wrapped frames take the version-4 nibble
     h2[FRAME_FLAGS] = (uint8_t)((h2[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
   }
   else if (schunk->chunksize == 0 || (schunk->flags2 & BLOSC2_VL_BLOCKS)) {
     h2[FRAME_FLAGS] = (uint8_t)((h2[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_VL_BLOCKS);
-    h2[FRAME_FLAGS] |= FRAME_VL_BLOCKS;
   }
   else {
     h2[FRAME_FLAGS] = (uint8_t)((h2[FRAME_FLAGS] & (uint8_t)~0x0fu) | BLOSC2_VERSION_FRAME_FORMAT_RC1);
+  }
+  // FRAME_VL_BLOCKS tracks the block layout independently of the version nibble
+  if (schunk->flags2 & BLOSC2_VL_BLOCKS) {
+    h2[FRAME_FLAGS] |= FRAME_VL_BLOCKS;
+  }
+  else {
     h2[FRAME_FLAGS] &= (uint8_t)~FRAME_VL_BLOCKS;
   }
   frame->len = h2len + cbytes + off_cbytes + FRAME_TRAILER_MINLEN;
@@ -2718,11 +2739,17 @@ uint8_t* get_coffsets(blosc2_frame_s *frame, int32_t header_len, int64_t cbytes,
     }
     return frame->coffsets;
   }
+  // The offsets chunk follows the data chunks, so a cbytes that cannot be added to
+  // header_len must be rejected: every later "chunk ends before cbytes" check
+  // relies on header_len + cbytes being a real position in the frame.  Kept as a
+  // defensive guard even though get_header_info() now rejects such a frame, and
+  // written with the same predicate as the other two sites.
+  if (cbytes < 0 || (!frame->sframe && cbytes > INT64_MAX - header_len)) {
+    BLOSC_TRACE_ERROR("Invalid compressed size in frame header.");
+    return NULL;
+  }
   if (frame->cframe != NULL) {
-    int64_t off_pos = header_len;
-    if (cbytes < INT64_MAX - header_len) {
-      off_pos += cbytes;
-    }
+    int64_t off_pos = header_len + cbytes;
     // Check that there is enough room to read Blosc header
     if (off_pos < 0 || off_pos > INT64_MAX - BLOSC_EXTENDED_HEADER_LENGTH ||
         off_pos + BLOSC_EXTENDED_HEADER_LENGTH > frame->len) {
@@ -5432,8 +5459,9 @@ static int32_t tally_chunk(chunk_tally* tally, const uint8_t* chunk) {
   if (nchunk == 0) {
     tally->flags2 = flags2;
   }
-  else if ((flags2 & BLOSC2_VL_BLOCKS) != (tally->flags2 & BLOSC2_VL_BLOCKS)) {
-    BLOSC_TRACE_ERROR("schunks cannot mix regular chunks and VL-block chunks.");
+  else if ((flags2 & BLOSC2_FLAGS2_KNOWN) != (tally->flags2 & BLOSC2_FLAGS2_KNOWN)) {
+    BLOSC_TRACE_ERROR("schunks cannot mix chunks with different block layouts "
+                      "(variable-length blocks and/or wrapped).");
     return BLOSC2_ERROR_CHUNK_APPEND;
   }
   if (!chunksize_after_adding(&tally->chunksize, nchunk, tally->last_nbytes, chunk_nbytes, true)) {

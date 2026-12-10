@@ -1010,58 +1010,6 @@ static char* test_dict_store_contains_key_memory(void) {
     return EXIT_SUCCESS;
 }
 
-static char* test_dict_store_key_normalization_memory(void) {
-    mu_assert("ERROR: Could not create an in-memory dict_store",
-        blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
-
-    mu_assert("ERROR: Could not set a schunk with a canonical key",
-        blosc2_dict_store_set(ds, (const uint8_t*)"a/b/c", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
-    mu_assert("ERROR: Could not set a schunk with another key",
-        blosc2_dict_store_set(ds, (const uint8_t*)"x/y", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[1]}) == 0);
-    mu_assert("ERROR: Unexpected length after inserting the schunks",
-        blosc2_dict_store_get_length(ds) == 2);
-
-    /* Equivalent spellings address the very same entry (they collide) */
-    static const uint8_t* equivalents[] = {
-        (const uint8_t*)"a/b/c",
-        (const uint8_t*)"/a/b/c",
-        (const uint8_t*)"a//b/c",
-        (const uint8_t*)"a/./b/c",
-        (const uint8_t*)"//a/b/c",
-    };
-    for (size_t i = 0; i < ARRAY_SIZE(equivalents); i+=1) {
-        mu_assert("ERROR: contains_key() failed for an equivalent key",
-            blosc2_dict_store_contains_key(ds, equivalents[i]));
-
-        blosc2_store_value item = {0};
-        mu_assert("ERROR: get() failed for an equivalent key",
-            blosc2_dict_store_get(ds, equivalents[i], &item) == 0);
-        mu_assert("ERROR: get() returned a wrong schunk for an equivalent key",
-            item.schunk == b2_schunks[0]);
-    }
-
-    mu_assert("ERROR: The length changed after the equivalent lookups",
-        blosc2_dict_store_get_length(ds) == 2);
-
-    /* Removing through an equivalent spelling removes the canonical entry */
-    mu_assert("ERROR: remove() failed for an equivalent key",
-        blosc2_dict_store_remove(ds, (const uint8_t*)"a/./b/./c") == 0);
-    mu_assert("ERROR: The key was not removed",
-        !blosc2_dict_store_contains_key(ds, (const uint8_t*)"a/b/c"));
-    mu_assert("ERROR: Unexpected length after removing a key",
-        blosc2_dict_store_get_length(ds) == 1);
-
-    /* Invalid keys are rejected */
-    mu_assert("ERROR: set() must reject an empty key",
-        blosc2_dict_store_set(ds, (const uint8_t*)"", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[2]}) == BLOSC2_ERROR_INVALID_PARAM);
-    mu_assert("ERROR: set() must reject a key that escapes the root",
-        blosc2_dict_store_set(ds, (const uint8_t*)"a/../../b", &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[2]}) != 0);
-    mu_assert("ERROR: contains_key() must return false for an invalid key",
-        !blosc2_dict_store_contains_key(ds, (const uint8_t*)"a/../../b"));
-
-    return EXIT_SUCCESS;
-}
-
 static char* test_dict_store_overwrite_memory(void) {
     mu_assert("ERROR: Could not create an in-memory dict_store",
         blosc2_dict_store_new(&ds, NULL, NULL, -1) == 0);
@@ -1900,79 +1848,90 @@ static char* test_dict_store_no_leftover_tmpdirs(void) {
 #endif
 }
 
+static char* test_dict_store_open_udio_with_embed(void) {
+    int rc = s_generate_b2d(dir_path);
+    mu_assert("ERROR: Could not generate B2D", rc == 0);
+
+    blosc2_io io = blosc2_get_blosc2_io_defaults();
+    blosc2_stdio_mmap* mmap_file = malloc(sizeof(blosc2_stdio_mmap));
+    mu_assert("ERROR: Could not allcate memory for blosc2_stdio_mmap", mmap_file != NULL);
+    mmap_file->needs_free = true;
+    mmap_file->mode = "r";
+    io.id = BLOSC2_IO_FILESYSTEM_MMAP;
+
+    rc = blosc2_dict_store_open_udio(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDONLY, &io);
+    mu_assert("ERROR: Could not open directory", rc == 0);
+    mu_assert("ERROR: Length was wrong", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        blosc2_store_value value = {0};
+        mu_assert("ERROR: Could not get element",
+            blosc2_dict_store_get(ds, (const uint8_t*)paths[i], &value) == 0);
+        blosc2_store_value_free(&value);
+    }
+
+    mu_assert("ERROR: Could not close DictStore", blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+
+    rc = blosc2_dict_store_open_udio(&ds, dir_path, BLOSC2_STORE_OPEN_MODE_RDWR, &io);
+    mu_assert("ERROR: Could not open directory", rc == 0);
+    mu_assert("ERROR: Length was wrong", blosc2_dict_store_get_length(ds) == SCHUNKS_SIZE);
+
+    for (size_t i = 0; i < SCHUNKS_SIZE; i+=1) {
+        blosc2_store_value value = {0};
+        mu_assert("ERROR: Could not get element",
+            blosc2_dict_store_get(ds, (const uint8_t*)paths[i], &value) == 0);
+        blosc2_store_value_free(&value);
+    }
+
+    mu_assert("ERROR: Could not close DictStore", blosc2_dict_store_close(ds) == 0);
+
+    return EXIT_SUCCESS;
+}
+
 static char* all_tests(void) {
     /* Tests when the dict_store data structure only stores data in memory */
     RUN_TEST(test_dict_store_new_memory);
-
     RUN_TEST(test_dict_store_introspection_memory); // It also tests get_capacity/get_storage_type/get_open_mode
-
     RUN_TEST(test_dict_store_threshold);
-
     RUN_TEST(test_dict_store_set_memory); // It also tests the iterator
-
     RUN_TEST(test_dict_store_get_memory);
-
     RUN_TEST(test_dict_store_contains_key_memory);
-
-    RUN_TEST(test_dict_store_key_normalization_memory);
-
     RUN_TEST(test_dict_store_overwrite_memory);
-
     RUN_TEST(test_dict_store_iter_count_memory);
-
     RUN_TEST(test_dict_store_remove_memory);
-
     RUN_TEST(test_dict_store_to_b2z_memory);
-
     RUN_TEST(test_dict_store_to_from_buffer); // It also tests to_buffer/from_buffer
-
     RUN_TEST(test_dict_store_invalid_params);
 
     /* b2z tests */
     RUN_TEST(test_dict_store_new_b2z);
-
     RUN_TEST(test_dict_store_set_b2z);
-
     RUN_TEST(test_dict_store_open_b2z);
-
     RUN_TEST(test_dict_store_remove_b2z);
 
     /* b2d tests */
     RUN_TEST(test_dict_store_new_b2d);
-
     RUN_TEST(test_dict_store_open_b2d);
-
     RUN_TEST(test_dict_store_remove_b2d);
-
     RUN_TEST(test_dict_store_remove_last_embedded);
-
     RUN_TEST(test_dict_store_to_b2z);
-
     RUN_TEST(test_dict_store_to_b2d);
 
+    /* EmbedStore tests */
     RUN_TEST(test_dict_store_embed_basic);
-
     RUN_TEST(test_dict_store_embed_b2z);
-
     RUN_TEST(test_dict_store_embed_b2d);
-
     RUN_TEST(test_dict_store_embed_b2d_ops);
-
     RUN_TEST(test_dict_store_embed_b2z_ops);
-
     RUN_TEST(test_dict_store_embed_overwrite);
-
     RUN_TEST(test_dict_store_embed_empty_persist);
-
     RUN_TEST(test_dict_store_embed_buffer_roundtrip);
-
     RUN_TEST(test_dict_store_to_buffer_null_size);
-
     RUN_TEST(test_dict_store_close_b2z_preserves_original);
-
     RUN_TEST(test_dict_store_no_leftover_tmpdirs);
-
     RUN_TEST(test_dict_store_embed_threshold_key);
+    RUN_TEST(test_dict_store_open_udio_with_embed);
 
     return EXIT_SUCCESS;
 }

@@ -9,6 +9,7 @@
 
 #include "context.h"
 #include "config.h"
+#include "blosc-private.h"
 #include "frame.h"
 #include "test_common.h"
 
@@ -168,6 +169,262 @@ static int assert_frame_version(blosc2_schunk *schunk, uint8_t expected) {
     free(cframe);
   }
   return actual == expected ? 0 : -2;
+}
+
+/* --- nonce-checksum outer stand-in -----------------------------------------
+   Mirrors the one in tests/test_wrap_roundtrip.c: models an AEAD codec by
+   folding the AAD bytes into its checksum (encode) and verifying them
+   (decode), and binds (nchunk, nblock) into its nonce.  The reserved
+   encryption ids (128-159) accept no registered stand-in, so the scenarios
+   below use the user id 180 through raw contexts. */
+#define VL_WRAP_CODEC 180
+#define VL_WRAP_EXPANSION 8
+
+static uint32_t vl_fnv1a_aad_payload(const uint8_t* aad, int32_t aad_len,
+                                     const uint8_t* payload, int32_t payload_len) {
+  uint32_t h = 2166136261u;
+  for (int32_t i = 0; i < aad_len; i++) {
+    h ^= aad[i];
+    h *= 16777619u;
+  }
+  for (int32_t i = 0; i < payload_len; i++) {
+    h ^= payload[i];
+    h *= 16777619u;
+  }
+  return h;
+}
+
+static uint32_t vl_wrap_nonce(int64_t nchunk, int32_t nblock) {
+  return ((uint32_t)(nchunk & 0xFFFF) << 16) | (uint32_t)(nblock & 0xFFFF);
+}
+
+static int vl_wrap_encoder2(blosc2_codec_params* params) {
+  if (params->output_len < params->input_len + VL_WRAP_EXPANSION) {
+    return 0;
+  }
+  uint32_t nonce = vl_wrap_nonce(params->nchunk, params->nblock);
+  uint32_t sum = vl_fnv1a_aad_payload(params->aad, params->aad_len,
+                                      params->input, params->input_len);
+  memcpy(params->output, &nonce, sizeof(nonce));
+  memcpy(params->output + 4, &sum, sizeof(sum));
+  memcpy(params->output + VL_WRAP_EXPANSION, params->input, (size_t)params->input_len);
+  return params->input_len + VL_WRAP_EXPANSION;
+}
+
+static int vl_wrap_decoder2(blosc2_codec_params* params) {
+  if (params->input_len < VL_WRAP_EXPANSION) {
+    return BLOSC2_ERROR_DATA;
+  }
+  uint32_t nonce, sum;
+  memcpy(&nonce, params->input, sizeof(nonce));
+  memcpy(&sum, params->input + 4, sizeof(sum));
+  if (nonce != vl_wrap_nonce(params->nchunk, params->nblock)) {
+    return BLOSC2_ERROR_DATA;
+  }
+  if (sum != vl_fnv1a_aad_payload(params->aad, params->aad_len,
+                                  params->input + VL_WRAP_EXPANSION,
+                                  params->input_len - VL_WRAP_EXPANSION)) {
+    return BLOSC2_ERROR_DATA;
+  }
+  memmove(params->output, params->input + VL_WRAP_EXPANSION,
+          (size_t)(params->input_len - VL_WRAP_EXPANSION));
+  return params->input_len - VL_WRAP_EXPANSION;
+}
+
+/* A wrapped VL-block chunk lays its block regions out as:
+   int32 cleartext size (= the block's uncompressed size, the outer codec's
+   AAD) | the outer codec's output for the cdata alone.  bstarts[] holds the
+   region offsets; these helpers keep the tamper tests endian-safe. */
+static int32_t vl_bstart(const uint8_t* chunk, int32_t nblock) {
+  return sw32_(chunk + BLOSC_EXTENDED_HEADER_LENGTH + sizeof(int32_t) * nblock);
+}
+
+static void vl_put32(uint8_t* dest, int32_t value) {
+  _sw32(dest, value);
+}
+
+/* Build a wrapped VL-block chunk of the canonical 3 blocks (sizes 4/12/20,
+   total 36 bytes).  When schunk is non-NULL it is attached to the context so
+   that the stand-in nonce picks up its current_nchunk coordinate. */
+static int32_t vl_wrap_compress(blosc2_context* cctx, blosc2_schunk* schunk,
+                                int64_t nchunk, uint8_t* dest, int32_t destsize) {
+  if (schunk != NULL) {
+    cctx->schunk = schunk;
+    schunk->current_nchunk = nchunk;
+  }
+  return blosc2_vlcompress_ctx(cctx, (const void* const*)srcs, srcsizes, 3, dest, destsize);
+}
+
+/* Wrapped roundtrip with the outer codec, single- and multi-threaded, split
+   and contiguous, plus the wire-format accounting of the wrapped regions. */
+static char *test_vlblocks_wrap_roundtrip(void) {
+  int32_t total = total_nbytes();
+  int32_t destsize = total + BLOSC2_MAX_OVERHEAD + 256;
+  uint8_t *chunk = malloc((size_t)destsize);
+  mu_assert("ERROR: cannot allocate chunk buffer", chunk != NULL);
+
+  for (int nthreads = 1; nthreads <= 8; nthreads *= 8) {
+    blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+    cparams.typesize = 1;
+    cparams.compcode2 = VL_WRAP_CODEC;
+    cparams.nthreads = (int16_t)nthreads;
+    blosc2_context *cctx = blosc2_create_cctx(cparams);
+    mu_assert("ERROR: cannot create cctx", cctx != NULL);
+
+    int32_t cbytes = vl_wrap_compress(cctx, NULL, 0, chunk, destsize);
+    mu_assert("ERROR: cannot create wrapped VL-block chunk", cbytes > 0);
+    mu_assert("ERROR: wrapped VL-block chunk must use format version 7",
+              chunk[BLOSC2_CHUNK_VERSION] == BLOSC2_VERSION_FORMAT_FLAGS);
+    mu_assert("ERROR: wrapped VL-block chunk must carry both flags2 bits",
+              (chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] & (BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED)) ==
+              (BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED));
+
+    /* Wire accounting: bstarts table, then tightly packed regions of
+       cleartext size (4) + tag (8) + enveloped cdata. */
+    int32_t table_end = BLOSC_EXTENDED_HEADER_LENGTH + 3 * (int32_t)sizeof(int32_t);
+    int32_t off = table_end;
+    for (int32_t i = 0; i < 3; i++) {
+      int32_t bstart = vl_bstart(chunk, i);
+      mu_assert("ERROR: wrapped VL regions must be tightly packed", bstart == off);
+      mu_assert("ERROR: cleartext size field mismatch", sw32_(chunk + bstart) == srcsizes[i]);
+      int32_t next = (i + 1 < 3) ? vl_bstart(chunk, i + 1) : cbytes;
+      mu_assert("ERROR: wrapped VL region smaller than size field + tag + stream header",
+                next - bstart >= 4 + VL_WRAP_EXPANSION + 4);
+      off = next;
+    }
+    mu_assert("ERROR: wrapped VL regions must tile the chunk exactly", off == cbytes);
+
+    blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
+    dparams.compcode2 = VL_WRAP_CODEC;
+    dparams.nthreads = (int16_t)nthreads;
+    blosc2_context *dctx = blosc2_create_dctx(dparams);
+    mu_assert("ERROR: cannot create dctx", dctx != NULL);
+
+    void *buffers[3] = {NULL};
+    int32_t sizes[3] = {0};
+    int32_t nblocks = blosc2_vldecompress_ctx(dctx, chunk, cbytes, buffers, sizes, 3);
+    mu_assert("ERROR: cannot vldecompress wrapped chunk", nblocks == 3);
+    mu_assert("ERROR: split wrapped VL output mismatch", check_split_buffers(buffers, sizes, nblocks) == 0);
+    for (int i = 0; i < 3; i++) {
+      free(buffers[i]);
+    }
+
+    uint8_t *buffer = malloc((size_t)total);
+    mu_assert("ERROR: cannot allocate destination buffer", buffer != NULL);
+    int32_t nbytes = blosc2_decompress_ctx(dctx, chunk, cbytes, buffer, total);
+    mu_assert("ERROR: cannot decompress wrapped VL chunk contiguously", nbytes == total);
+    mu_assert("ERROR: contiguous wrapped VL output mismatch", check_concatenated(buffer, nbytes) == 0);
+    free(buffer);
+
+    blosc2_free_ctx(cctx);
+    blosc2_free_ctx(dctx);
+  }
+
+  free(chunk);
+  return EXIT_SUCCESS;
+}
+
+/* Every tampering below must fail closed at decode time.  The relabeling
+   case is the bare-B attack: shrink a block's cleartext size field and
+   compensate the chunk nbytes so all structural checks pass; only the AAD
+   binding catches it. */
+static char *test_vlblocks_wrap_tampers(void) {
+  int32_t total = total_nbytes();
+  int32_t destsize = total + BLOSC2_MAX_OVERHEAD + 256;
+  uint8_t *good = malloc((size_t)destsize);
+  uint8_t *tampered = malloc((size_t)destsize);
+  uint8_t *buffer = malloc((size_t)total);
+  mu_assert("ERROR: cannot allocate buffers", good != NULL && tampered != NULL && buffer != NULL);
+
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.typesize = 1;
+  cparams.compcode2 = VL_WRAP_CODEC;
+  blosc2_context *cctx = blosc2_create_cctx(cparams);
+  mu_assert("ERROR: cannot create cctx", cctx != NULL);
+  int32_t cbytes = vl_wrap_compress(cctx, NULL, 0, good, destsize);
+  mu_assert("ERROR: cannot create wrapped VL-block chunk", cbytes > 0);
+
+  blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
+  dparams.compcode2 = VL_WRAP_CODEC;
+  blosc2_context *dctx = blosc2_create_dctx(dparams);
+  mu_assert("ERROR: cannot create dctx", dctx != NULL);
+
+  /* sanity: the pristine chunk decodes */
+  mu_assert("ERROR: pristine wrapped VL chunk must decode",
+            blosc2_decompress_ctx(dctx, good, cbytes, buffer, total) == total);
+
+  int32_t b0 = vl_bstart(good, 0);
+  int32_t b1 = vl_bstart(good, 1);
+
+  /* flip a ciphertext byte (inside the enveloped cdata of block 1) */
+  memcpy(tampered, good, (size_t)cbytes);
+  tampered[b1 + 4 + VL_WRAP_EXPANSION] ^= 0x01;
+  mu_assert("ERROR: flipped ciphertext byte must fail closed",
+            blosc2_decompress_ctx(dctx, tampered, cbytes, buffer, total) < 0);
+
+  /* flip a size field without compensating nbytes (structural check) */
+  memcpy(tampered, good, (size_t)cbytes);
+  tampered[b1] ^= 0xff;
+  mu_assert("ERROR: flipped size field must fail closed",
+            blosc2_decompress_ctx(dctx, tampered, cbytes, buffer, total) < 0);
+
+  /* Relabeling (the bare-B attack): shrink block 1's cleartext size field and
+     compensate the chunk nbytes so every structural check passes.  The size
+     field is the outer codec's AAD, so authentication must fail closed; the
+     inner stream checks reject the size/cdata mismatch too, so the case pins
+     fail-closed decoding either way. */
+  memcpy(tampered, good, (size_t)cbytes);
+  vl_put32(tampered + b1, 8);
+  vl_put32(tampered + BLOSC2_CHUNK_NBYTES, total - 4);
+  mu_assert("ERROR: relabeled block (compensated nbytes) must fail closed",
+            blosc2_decompress_ctx(dctx, tampered, cbytes, buffer, total) < 0);
+
+  /* reorder: swap the bstarts of blocks 0 and 1 (regions cross blocks) */
+  memcpy(tampered, good, (size_t)cbytes);
+  vl_put32(tampered + BLOSC_EXTENDED_HEADER_LENGTH + 0, b1);
+  vl_put32(tampered + BLOSC_EXTENDED_HEADER_LENGTH + 4, b0);
+  mu_assert("ERROR: reordered block regions must fail closed on the nonce",
+            blosc2_decompress_ctx(dctx, tampered, cbytes, buffer, total) < 0);
+
+  /* truncate block 1's region down to the bare size field (bspan <= hdr) */
+  memcpy(tampered, good, (size_t)cbytes);
+  vl_put32(tampered + BLOSC_EXTENDED_HEADER_LENGTH + 8, b1 + 4);
+  mu_assert("ERROR: truncated block region (bspan <= hdr) must fail closed",
+            blosc2_decompress_ctx(dctx, tampered, cbytes, buffer, total) < 0);
+
+  /* non-monotonic bstarts */
+  memcpy(tampered, good, (size_t)cbytes);
+  vl_put32(tampered + BLOSC_EXTENDED_HEADER_LENGTH + 8, b1);
+  mu_assert("ERROR: non-monotonic bstarts must fail closed",
+            blosc2_decompress_ctx(dctx, tampered, cbytes, buffer, total) < 0);
+  vl_put32(tampered + BLOSC_EXTENDED_HEADER_LENGTH + 8, b0);
+  mu_assert("ERROR: non-monotonic bstarts must fail closed",
+            blosc2_decompress_ctx(dctx, tampered, cbytes, buffer, total) < 0);
+
+  /* nonce binding: right data under wrong coordinates must fail */
+  blosc2_schunk fake = {0};
+  fake.current_nchunk = 7;
+  uint8_t *bound = malloc((size_t)destsize);
+  mu_assert("ERROR: cannot allocate buffer", bound != NULL);
+  cctx->schunk = &fake;
+  fake.current_nchunk = 7;
+  int32_t bound_cbytes = blosc2_vlcompress_ctx(cctx, (const void* const*)srcs, srcsizes, 3, bound, destsize);
+  mu_assert("ERROR: cannot create coordinate-bound wrapped chunk", bound_cbytes > 0);
+  dctx->schunk = &fake;
+  fake.current_nchunk = 8;
+  mu_assert("ERROR: decode under wrong nchunk must fail closed",
+            blosc2_decompress_ctx(dctx, bound, bound_cbytes, buffer, total) < 0);
+  fake.current_nchunk = 7;
+  mu_assert("ERROR: decode under the right nchunk must succeed",
+            blosc2_decompress_ctx(dctx, bound, bound_cbytes, buffer, total) == total);
+  free(bound);
+
+  blosc2_free_ctx(cctx);
+  blosc2_free_ctx(dctx);
+  free(good);
+  free(tampered);
+  free(buffer);
+  return EXIT_SUCCESS;
 }
 
 static char *test_vlblocks_roundtrip(void) {
@@ -1385,6 +1642,8 @@ static char *all_tests(void) {
     mu_run_test(test_schunk_get_vlblock);
   }
   mu_run_test(test_vlblocks_mt_roundtrip);
+  mu_run_test(test_vlblocks_wrap_roundtrip);
+  mu_run_test(test_vlblocks_wrap_tampers);
   mu_run_test(test_lazy_vlchunk_get_nblocks);
   mu_run_test(test_lazy_vlchunk_rejects_huge_nblocks);
   mu_run_test(test_lazy_vlchunk_rejects_truncated_trailer);
@@ -1405,6 +1664,20 @@ static char *all_tests(void) {
 int main(void) {
   char *result;
   blosc2_init();
+
+  blosc2_codec vl_wrap = BLOSC2_CODEC_DEFAULTS;
+  vl_wrap.compcode = VL_WRAP_CODEC;
+  vl_wrap.compname = "vl-wrap-stand-in";
+  vl_wrap.version = 1;
+  vl_wrap.complib = VL_WRAP_CODEC;
+  vl_wrap.encoder2 = vl_wrap_encoder2;
+  vl_wrap.decoder2 = vl_wrap_decoder2;
+  vl_wrap.max_expansion = VL_WRAP_EXPANSION;
+  if (blosc2_register_codec(&vl_wrap) != BLOSC2_ERROR_SUCCESS) {
+    printf("cannot register the wrapped-VL stand-in\n");
+    return 1;
+  }
+
   result = all_tests();
   if (result != EXIT_SUCCESS) {
     printf(" (%s)\n", result);
