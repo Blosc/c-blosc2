@@ -176,6 +176,7 @@ static int s_walker_collect_children(blosc2_tree_store_walker* walker) {
 static void s_path_trie_free_value_dir(void* v) {
     b2_store_storage_value* value = v;
     if (value->f_dir.localpath != NULL) free(value->f_dir.localpath);
+    free(value);
 }
 static void s_path_trie_free_value_mem(void* v) { free(v); }
 
@@ -500,7 +501,8 @@ int blosc2_tree_store_set(blosc2_tree_store* tstore, const uint8_t* key, blosc2_
 
     const uint8_t* ext = s_schunk_is_ndarray(value->schunk) ? b2nd_extension : schunk_extension;
     uint8_t* relative_path = NULL;
-    int rc = string_append_extension(key, ext, &relative_path);
+    const uint8_t* relative_key = key[0] == '/' ? key + 1 : key;
+    int rc = string_append_extension(relative_key, ext, &relative_path);
     if (rc < 0) return rc;
     void* previous = NULL;
     (void)path_trie_get(&tstore->trie, key, &previous);
