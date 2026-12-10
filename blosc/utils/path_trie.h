@@ -114,9 +114,20 @@ void path_trie_destroy(path_trie* trie);
 
 path_trie_node* path_trie_find(const path_trie* trie, const uint8_t* key);
 int path_trie_get(const path_trie* trie, const uint8_t* key, void** value);
+int path_trie_get_prefix(const path_trie* trie, const uint8_t* prefix, const uint8_t* key, void** value);
 
 // The key is borrowed; the value is copied (value_size bytes) into the trie.
 int path_trie_set(path_trie* trie, const uint8_t* key, void* value);
+
+/*
+ * This is the same as set, with a difference, the prefix specifies the root of where to start.
+ * For example, this key '/some/key' used in the normal set function can be used in this function like this:
+ * prefix='/some' and key='key'.
+ *
+ * This, by itself does not seem very useful, but it really is when making views. A PathTrie view is just a pointer
+ * to a PathTrie and a segment (prefix). This also applies to get_prefix.
+ */
+int path_trie_set_prefix(path_trie* trie, const uint8_t* prefix, const uint8_t* key, void* value);
 int path_trie_remove(path_trie* trie, const uint8_t* key);
 
 /* Traversal helpers (visitor based) */

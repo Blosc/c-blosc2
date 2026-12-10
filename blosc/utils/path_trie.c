@@ -303,6 +303,88 @@ int path_trie_init(path_trie* trie, size_t value_size, path_trie_free_value free
     return BLOSC2_ERROR_SUCCESS;
 }
 
+static int dig_nodes_from_node(path_trie_node* root, const uint8_t* key, path_trie_node_type last_node_type, path_trie_node** last_node) {
+    assert(root != NULL); // Root must belong in the tree
+    assert(key != NULL);
+    assert(last_node != NULL);
+
+    if (key[0] == '\0') {
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+
+    path_trie_node* node = root;
+    const uint8_t* segment;
+    size_t pos = 0;
+    size_t length = 0;
+
+    while ( ( segment = next_segment(key, &pos, &length) ) != NULL ) {
+        bool is_last = is_last_segment(key, pos, length);
+        path_trie_node* child = node_get_child(node, segment, length);
+
+        if (child == NULL) {
+            child = node_new(
+                segment,
+                length,
+                node,
+                is_last ? last_node_type : NODE_STRUCTURAL
+            );
+            if (child == NULL) {
+                return BLOSC2_ERROR_MEMORY_ALLOC;
+            }
+            int rc = node_add_child(node, child);
+            if (rc < 0) {
+                /* The new node is not linked and only owns its segment. */
+                free(child->segment);
+                free(child);
+                return rc;
+            }
+        } else if (!is_last && (child->type == NODE_LEAF || child->type == NODE_OBJECT)) {
+            return BLOSC2_ERROR_INVALID_PARAM;
+        } else if (is_last && last_node_type != child->type) {
+            return BLOSC2_ERROR_INVALID_PARAM;
+        }
+        node = child;
+    }
+    if (node->type != last_node_type &&
+        !(node->type == NODE_ROOT && last_node_type == NODE_STRUCTURAL)) {
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    *last_node = node;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+static int dig_nodes(path_trie* trie, const uint8_t* key, path_trie_node_type last_node_type, path_trie_node** last_node) {
+    assert(trie != NULL);
+    assert(trie->root != NULL);
+    assert(key != NULL);
+    assert(last_node != NULL);
+
+    return dig_nodes_from_node(trie->root, key, last_node_type, last_node);
+}
+
+static int dig_nodes_prefix(path_trie* trie, const uint8_t* prefix, const uint8_t* key, path_trie_node_type last_node_type, path_trie_node** last_node) {
+    assert(trie != NULL);
+    assert(trie->root != NULL);
+    assert(prefix != NULL);
+    assert(key != NULL);
+    assert(last_node != NULL);
+
+    if (prefix[0] == '\0' || key[0] == '\0') {
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+
+    path_trie_node* node = NULL;
+    int rc = dig_nodes_from_node(trie->root, prefix, NODE_STRUCTURAL, &node);
+    if (rc < 0) {
+        return rc;
+    }
+    rc = dig_nodes_from_node(node, key, last_node_type, last_node);
+    if (rc < 0) {
+        return rc;
+    }
+    return BLOSC2_ERROR_SUCCESS;
+}
+
 int path_trie_set(path_trie* trie, const uint8_t* key, void* value) {
     assert(trie != NULL);
     assert(trie->root != NULL);
@@ -367,6 +449,37 @@ int path_trie_set(path_trie* trie, const uint8_t* key, void* value) {
     return BLOSC2_ERROR_SUCCESS;
 }
 
+int path_trie_set_prefix(path_trie* trie, const uint8_t* prefix, const uint8_t* key, void* value) {
+    assert(trie != NULL);
+    assert(trie->root != NULL);
+    assert(prefix != NULL);
+    assert(key != NULL);
+    assert(value != NULL);
+
+    if (prefix[0] == '\0' || key[0] == '\0') {
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+
+    void* value_copy = malloc(trie->value_size);
+    if (value_copy == NULL) return BLOSC2_ERROR_MEMORY_ALLOC;
+    memcpy(value_copy, value, trie->value_size);
+
+    path_trie_node* node = NULL;
+    int rc = dig_nodes_prefix(trie, prefix, key, NODE_LEAF, &node);
+    if (rc < 0) {
+        free(value_copy);
+        return rc;
+    }
+
+    if (node->leaf.value == NULL) {
+        trie->leaf_count += 1;
+    } else if (trie->free_value != NULL) {
+        trie->free_value(node->leaf.value);
+    }
+    node->leaf.value = value_copy;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
 path_trie_node* path_trie_find(const path_trie* trie, const uint8_t* key) {
     assert(trie != NULL);
     assert(trie->root != NULL);
@@ -405,6 +518,45 @@ int path_trie_get(const path_trie* trie, const uint8_t* key, void** value) {
         return BLOSC2_ERROR_SUCCESS;
     }
     /* A group (ROOT/STRUCTURAL) does not hold a value */
+    return BLOSC2_ERROR_NOT_FOUND;
+}
+
+int path_trie_get_prefix(const path_trie* trie, const uint8_t* prefix, const uint8_t* key, void** value) {
+    assert(trie != NULL);
+    assert(trie->root != NULL);
+    assert(prefix != NULL);
+    assert(key != NULL);
+    assert(value != NULL);
+    *value = NULL;
+
+    if (prefix[0] == '\0' || key[0] == '\0') {
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+
+    path_trie_node* node = path_trie_find(trie, prefix);
+    if (node == NULL) return BLOSC2_ERROR_NOT_FOUND;
+
+    const uint8_t* segment = NULL;
+    size_t pos = 0;
+    size_t length = 0;
+    while ( (segment = next_segment(key, &pos, &length)) != NULL) {
+        path_trie_node* child = node_get_child(node, segment, length);
+
+        if (child == NULL) {
+            return BLOSC2_ERROR_NOT_FOUND;
+        }
+
+        node = child;
+    }
+
+    if (node->type == NODE_LEAF) {
+        *value = node->leaf.value;
+        return BLOSC2_ERROR_SUCCESS;
+    }
+    if (node->type == NODE_OBJECT) {
+        *value = node->object.object;
+        return BLOSC2_ERROR_SUCCESS;
+    }
     return BLOSC2_ERROR_NOT_FOUND;
 }
 
