@@ -4,7 +4,8 @@ Stores
 C-Blosc2 general purpose data stores.  The ``EmbedStore`` is a compact key/value
 store built on top of a super-chunk; the ``DictStore`` is a dictionary that can
 live in memory or on disk (a ``.b2z`` archive or a ``.b2d`` directory) and can
-embed an ``EmbedStore``.
+embed an ``EmbedStore``.  The ``TreeStore`` provides hierarchical paths and
+borrowed subtree views over the same memory and disk backends.
 
 Values
 ------
@@ -100,6 +101,8 @@ DictStore
 
 .. doxygenfunction:: blosc2_dict_store_open
 
+.. doxygenfunction:: blosc2_dict_store_open_udio
+
 .. doxygenfunction:: blosc2_dict_store_close
 
 .. doxygenfunction:: blosc2_dict_store_free
@@ -113,8 +116,6 @@ DictStore
 .. doxygenfunction:: blosc2_dict_store_from_buffer
 
 .. doxygenfunction:: blosc2_dict_store_get_length
-
-.. doxygenfunction:: blosc2_dict_store_get_capacity
 
 .. doxygenfunction:: blosc2_dict_store_get_open_mode
 
@@ -139,3 +140,63 @@ DictStore
 .. doxygenfunction:: blosc2_dict_store_iter_get_key
 
 .. doxygenfunction:: blosc2_dict_store_iter_get_container
+
+
+TreeStore
+---------
+
+.. doxygentypedef:: blosc2_tree_store
+
+.. doxygentypedef:: blosc2_tree_store_walker
+
+.. doxygenfunction:: blosc2_tree_store_new
+
+.. doxygenfunction:: blosc2_tree_store_open
+
+.. doxygenfunction:: blosc2_tree_store_open_udio
+
+.. doxygenfunction:: blosc2_tree_store_close
+
+.. doxygenfunction:: blosc2_tree_store_free
+
+.. doxygenfunction:: blosc2_tree_store_to_b2z
+
+.. doxygenfunction:: blosc2_tree_store_to_b2d
+
+.. doxygenfunction:: blosc2_tree_store_to_buffer
+
+.. doxygenfunction:: blosc2_tree_store_from_buffer
+
+.. doxygenfunction:: blosc2_tree_store_get_length
+
+.. doxygenfunction:: blosc2_tree_store_contains_key
+
+.. doxygenfunction:: blosc2_tree_store_get
+
+.. doxygenfunction:: blosc2_tree_store_set
+
+.. doxygenfunction:: blosc2_tree_store_get_threshold
+
+.. doxygenfunction:: blosc2_tree_store_set_threshold
+
+.. doxygenfunction:: blosc2_tree_store_get_version
+
+.. doxygenfunction:: blosc2_tree_store_remove
+
+.. doxygenfunction:: blosc2_tree_store_get_children
+
+.. doxygenfunction:: blosc2_tree_store_get_descendants
+
+.. doxygenfunction:: blosc2_tree_store_get_subtree
+
+.. doxygenfunction:: blosc2_tree_store_walker_new
+
+.. doxygenfunction:: blosc2_tree_store_walker_free
+
+.. doxygenfunction:: blosc2_tree_store_walker_next
+
+.. doxygenfunction:: blosc2_tree_store_walker_get_current_path
+
+.. doxygenfunction:: blosc2_tree_store_walker_get_group_nodes
+
+.. doxygenfunction:: blosc2_tree_store_walker_get_leaf_nodes

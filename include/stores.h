@@ -678,8 +678,27 @@ BLOSC_EXPORT int blosc2_dict_store_iter_get_container( const blosc2_dict_store_i
   TreeStore.
 *********************************************************************/
 
+/**
+ * @brief Opaque handle to an owning hierarchical store or a borrowed subtree view.
+ *
+ * Owners manage the index and persistence resources. Views share an owner's
+ * data and interpret keys relative to their own root; the owner must outlive
+ * all its views. Release either kind of handle with blosc2_tree_store_free().
+ *
+ * @sa blosc2_tree_store_new, blosc2_tree_store_open, blosc2_tree_store_from_buffer
+ * @sa blosc2_tree_store_get_subtree
+ */
 typedef struct blosc2_tree_store blosc2_tree_store;
 
+/**
+ * @brief Opaque traversal handle for the indexed nodes of a TreeStore.
+ *
+ * A walker borrows trie nodes from the ultimate owner, which must outlive it.
+ * The trie must not be mutated during traversal. Release the handle with
+ * blosc2_tree_store_walker_free(); doing so does not free or close the owner.
+ *
+ * @sa blosc2_tree_store_walker_new, blosc2_tree_store_walker_next
+ */
 typedef struct blosc2_tree_store_walker blosc2_tree_store_walker;
 
 /**
@@ -740,7 +759,7 @@ BLOSC_EXPORT int blosc2_tree_store_close(blosc2_tree_store* tstore);
 BLOSC_EXPORT void blosc2_tree_store_free(blosc2_tree_store* tstore);
 
 /**
- * @brief Test whether key holds a value, rather than only a structural group.
+ * @brief Test whether key holds a value, rather than only a group node.
  *
  * View keys are relative to the view, including keys starting with '/'.
  * @return true if a value exists; false for missing keys, NULL arguments or
@@ -754,7 +773,7 @@ BLOSC_EXPORT bool blosc2_tree_store_contains_key(const blosc2_tree_store* tstore
  * @param value Output value. Release successful results with
  * blosc2_store_value_free(); needs_free distinguishes owned from borrowed data.
  * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND for a missing value or
- * structural group, or another negative error code. WRONLY is rejected.
+ * group node, or another negative error code. WRONLY is rejected.
  *
  * In a view, '/' addresses the view root itself. Keys must not be empty.
  */
@@ -763,7 +782,7 @@ BLOSC_EXPORT int blosc2_tree_store_get(const blosc2_tree_store* tstore, const ui
 /**
  * @brief Insert or replace a SChunk at a nonempty key.
  *
- * Intermediate structural nodes are created as needed. Sparse memory owners
+ * Intermediate group nodes are created as needed. Sparse memory owners
  * borrow the SChunk; disk owners serialize it. The input value is not consumed.
  * A view writes to its owner at the translated key. RDONLY and closed owners
  * reject writes. Only BLOSC2_STORE_VALUE_SCHUNK values are currently supported.
@@ -774,7 +793,7 @@ BLOSC_EXPORT int blosc2_tree_store_set(blosc2_tree_store* tstore, const uint8_t*
 /**
  * @brief Remove a value at key and prune empty indexed parent groups.
  *
- * This is a value operation, not recursive deletion of structural groups.
+ * This is a value operation, not recursive deletion of group nodes.
  * View keys address the shared owner. RDONLY and closed owners reject removal.
  * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND if no value exists,
  * or another negative error code.
@@ -782,7 +801,7 @@ BLOSC_EXPORT int blosc2_tree_store_set(blosc2_tree_store* tstore, const uint8_t*
 BLOSC_EXPORT int blosc2_tree_store_remove(blosc2_tree_store* tstore, const uint8_t* key);
 
 /**
- * @brief Count stored values, excluding structural groups.
+ * @brief Count stored values, excluding group nodes.
  *
  * A view counts only values under its prefix, including a value at its root.
  * @return Value count, or zero for NULL. For views, enumeration failures also
@@ -876,7 +895,7 @@ BLOSC_EXPORT int blosc2_tree_store_from_buffer(blosc2_tree_store** tstore, void*
 BLOSC_EXPORT int blosc2_tree_store_get_children(const blosc2_tree_store* tstore, const uint8_t* prefix, uint8_t*** node_names, size_t* size);
 
 /**
- * @brief List known paths under prefix, recursively, including structural nodes.
+ * @brief List known paths under prefix, recursively, including group nodes.
  *
  * The queried prefix itself is also returned when it is present in the trie.
  * Allocation, view-relative paths and ordering follow get_children().
@@ -937,7 +956,7 @@ BLOSC_EXPORT bool blosc2_tree_store_walker_next(blosc2_tree_store_walker* walker
 BLOSC_EXPORT const uint8_t* blosc2_tree_store_walker_get_current_path(const blosc2_tree_store_walker* walker);
 
 /**
- * @brief Get the current node's direct structural child names (not full paths).
+ * @brief Get the current node's direct child group names (not full paths).
  * @param size Output number of names; must be non-NULL.
  * @return Borrowed array of borrowed strings. NULL is valid when size is zero.
  * Valid after successful next(), until the next advance or walker destruction.
@@ -945,7 +964,7 @@ BLOSC_EXPORT const uint8_t* blosc2_tree_store_walker_get_current_path(const blos
 BLOSC_EXPORT const uint8_t* const* blosc2_tree_store_walker_get_group_nodes(const blosc2_tree_store_walker* walker, size_t* size);
 
 /**
- * @brief Get the current node's direct nonstructural child names.
+ * @brief Get the current node's direct leaf or object child names.
  * Ownership and validity are as in blosc2_tree_store_walker_get_group_nodes().
  */
 BLOSC_EXPORT const uint8_t* const* blosc2_tree_store_walker_get_leaf_nodes(const blosc2_tree_store_walker* walker, size_t* size);
