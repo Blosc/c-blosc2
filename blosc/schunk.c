@@ -93,6 +93,7 @@ int blosc2_schunk_get_cparams(blosc2_schunk *schunk, blosc2_cparams **cparams) {
   }
   else {
     (*cparams)->nthreads = (int16_t)schunk->cctx->nthreads;
+    (*cparams)->secondary_codec = schunk->cctx->secondary_codec;
   }
   return 0;
 }
@@ -299,6 +300,7 @@ static blosc2_schunk* schunk_copy_skeleton(blosc2_schunk *schunk, const blosc2_s
     cparams.compcode = schunk->cctx->compcode;
     cparams.compcode_meta = schunk->cctx->compcode_meta;
     cparams.compcode2 = schunk->cctx->compcode2;
+    cparams.secondary_codec = schunk->cctx->secondary_codec;
     cparams.splitmode = schunk->cctx->splitmode;
     cparams.use_dict = schunk->cctx->use_dict;
     cparams.blocksize = schunk->cctx->blocksize;
@@ -319,6 +321,7 @@ static blosc2_schunk* schunk_copy_skeleton(blosc2_schunk *schunk, const blosc2_s
   if (cparams.typesize != schunk->typesize ||
       cparams.clevel != schunk->cctx->clevel ||
       cparams.compcode != schunk->cctx->compcode ||
+      cparams.secondary_codec != schunk->cctx->secondary_codec ||
       cparams.compcode2 != schunk->cctx->compcode2 ||
       cparams.use_dict != schunk->cctx->use_dict ||
       cparams.blocksize != schunk->cctx->blocksize ||
@@ -343,6 +346,7 @@ static blosc2_schunk* schunk_copy_skeleton(blosc2_schunk *schunk, const blosc2_s
   // Set the chunksize for the schunk, as it cannot be derived from storage
   new_schunk->chunksize = schunk->chunksize;
   new_schunk->flags2 = schunk->flags2;
+  new_schunk->requires_frame_v4 = schunk->requires_frame_v4;
 
   // Copy metalayers
   for (int nmeta = 0; nmeta < schunk->nmetalayers; ++nmeta) {
@@ -1213,27 +1217,28 @@ static int64_t schunk_append_chunk_unlocked(blosc2_schunk *schunk, uint8_t *chun
   }
   // Saved, so that the super-chunk is left unchanged if appending to the frame fails
   uint8_t old_flags2 = schunk->flags2;
+  bool old_v4 = schunk->requires_frame_v4;
   int32_t old_chunksize = schunk->chunksize;
   int64_t old_current_nchunk = schunk->current_nchunk;
   int64_t old_nbytes = schunk->nbytes;
   int64_t old_cbytes = schunk->cbytes;
 
   uint8_t flags2 = get_chunk_flags2(chunk, chunk_cbytes);
-  uint8_t chunk_kind = flags2 & BLOSC2_FLAGS2_KNOWN;
+  uint8_t chunk_kind = flags2 & BLOSC2_CHUNK_LAYOUT;
   if (nchunks > 0) {
     uint8_t first_flags2;
     rc = schunk_get_chunk_flags2(schunk, 0, &first_flags2);
     if (rc < 0) {
       return rc;
     }
-    if ((first_flags2 & BLOSC2_FLAGS2_KNOWN) != chunk_kind) {
+    if ((first_flags2 & BLOSC2_CHUNK_LAYOUT) != chunk_kind) {
       BLOSC_TRACE_ERROR("schunks cannot mix chunks with different block layouts "
                         "(variable-length blocks and/or wrapped).");
       return BLOSC2_ERROR_CHUNK_APPEND;
     }
   }
   else {
-    schunk->flags2 = flags2;
+    schunk->flags2 = flags2 & BLOSC2_CHUNK_LAYOUT;
   }
 
   int32_t last_nbytes = 0;
@@ -1251,6 +1256,7 @@ static int64_t schunk_append_chunk_unlocked(blosc2_schunk *schunk, uint8_t *chun
   }
 
   /* Update counters */
+  schunk->requires_frame_v4 |= (flags2 & BLOSC2_SECONDARY_MASK) != 0;
   schunk->current_nchunk = nchunks;
   schunk->nchunks = nchunks + 1;
   schunk->nbytes += chunk_nbytes;
@@ -1289,6 +1295,7 @@ static int64_t schunk_append_chunk_unlocked(blosc2_schunk *schunk, uint8_t *chun
     if (!written) {
       BLOSC_TRACE_ERROR("Problems appending a chunk.");
       schunk->flags2 = old_flags2;
+      schunk->requires_frame_v4 = old_v4;
       schunk->chunksize = old_chunksize;
       schunk->current_nchunk = old_current_nchunk;
       schunk->nchunks = nchunks;
@@ -1345,26 +1352,27 @@ static int64_t schunk_insert_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
   }
   // Saved, so that the super-chunk is left unchanged if inserting into the frame fails
   uint8_t old_flags2 = schunk->flags2;
+  bool old_v4 = schunk->requires_frame_v4;
   int32_t old_chunksize = schunk->chunksize;
   int64_t old_current_nchunk = schunk->current_nchunk;
   int64_t old_nbytes = schunk->nbytes;
   int64_t old_cbytes = schunk->cbytes;
   uint8_t flags2 = get_chunk_flags2(chunk, chunk_cbytes);
-  uint8_t chunk_kind = flags2 & BLOSC2_FLAGS2_KNOWN;
+  uint8_t chunk_kind = flags2 & BLOSC2_CHUNK_LAYOUT;
   if (nchunks > 0) {
     uint8_t first_flags2;
     rc = schunk_get_chunk_flags2(schunk, 0, &first_flags2);
     if (rc < 0) {
       return rc;
     }
-    if ((first_flags2 & BLOSC2_FLAGS2_KNOWN) != chunk_kind) {
+    if ((first_flags2 & BLOSC2_CHUNK_LAYOUT) != chunk_kind) {
       BLOSC_TRACE_ERROR("schunks cannot mix chunks with different block layouts "
                         "(variable-length blocks and/or wrapped).");
       return BLOSC2_ERROR_CHUNK_INSERT;
     }
   }
   else {
-    schunk->flags2 = flags2;
+    schunk->flags2 = flags2 & BLOSC2_CHUNK_LAYOUT;
   }
 
   int32_t last_nbytes = 0;
@@ -1383,6 +1391,7 @@ static int64_t schunk_insert_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
   }
 
   /* Update counters */
+  schunk->requires_frame_v4 |= (flags2 & BLOSC2_SECONDARY_MASK) != 0;
   schunk->current_nchunk = nchunk;
   schunk->nchunks = nchunks + 1;
   schunk->nbytes += chunk_nbytes;
@@ -1427,6 +1436,7 @@ static int64_t schunk_insert_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
     if (!written) {
       BLOSC_TRACE_ERROR("Problems inserting a chunk in a frame.");
       schunk->flags2 = old_flags2;
+      schunk->requires_frame_v4 = old_v4;
       schunk->chunksize = old_chunksize;
       schunk->current_nchunk = old_current_nchunk;
       schunk->nchunks = nchunks;
@@ -1473,6 +1483,7 @@ static int64_t schunk_update_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
   }
 
   uint8_t old_flags2 = schunk->flags2;
+  bool old_v4 = schunk->requires_frame_v4;
   int32_t old_chunksize = schunk->chunksize;
   int64_t old_current_nchunk = schunk->current_nchunk;
   int64_t old_nbytes = schunk->nbytes;
@@ -1486,7 +1497,7 @@ static int64_t schunk_update_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
     return rc;
   }
   uint8_t flags2 = get_chunk_flags2(chunk, chunk_cbytes);
-  uint8_t chunk_kind = flags2 & BLOSC2_FLAGS2_KNOWN;
+  uint8_t chunk_kind = flags2 & BLOSC2_CHUNK_LAYOUT;
   if (schunk->nchunks > 1 || (schunk->nchunks == 1 && nchunk != 0)) {
     int64_t ref_nchunk = (nchunk == 0) ? 1 : 0;
     uint8_t ref_flags2;
@@ -1494,14 +1505,14 @@ static int64_t schunk_update_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
     if (rc < 0) {
       return rc;
     }
-    if ((ref_flags2 & BLOSC2_FLAGS2_KNOWN) != chunk_kind) {
+    if ((ref_flags2 & BLOSC2_CHUNK_LAYOUT) != chunk_kind) {
       BLOSC_TRACE_ERROR("schunks cannot mix chunks with different block layouts "
                         "(variable-length blocks and/or wrapped).");
       return BLOSC2_ERROR_CHUNK_UPDATE;
     }
   }
   else {
-    schunk->flags2 = flags2;
+    schunk->flags2 = flags2 & BLOSC2_CHUNK_LAYOUT;
   }
 
   int32_t chunksize = schunk->chunksize;
@@ -1530,6 +1541,7 @@ static int64_t schunk_update_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
     BLOSC_TRACE_ERROR("%" PRId64 " chunk can not be obtained from schunk.", nchunk);
     return rc;
   }
+  schunk->requires_frame_v4 |= (flags2 & BLOSC2_SECONDARY_MASK) != 0;
   schunk->current_nchunk = nchunk;
 
   blosc2_frame_s* frame = (blosc2_frame_s*)(schunk->frame);
@@ -1576,6 +1588,7 @@ static int64_t schunk_update_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
     if (!written) {
       BLOSC_TRACE_ERROR("Problems updating a chunk in a frame.");
       schunk->flags2 = old_flags2;
+      schunk->requires_frame_v4 = old_v4;
       schunk->chunksize = old_chunksize;
       schunk->current_nchunk = old_current_nchunk;
       schunk->nbytes = old_nbytes;

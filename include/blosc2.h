@@ -297,7 +297,12 @@ enum {
 enum {
   BLOSC2_VL_BLOCKS = 0x1,        //!< chunk uses variable-length blocks
   BLOSC2_WRAPPED = 0x2,          //!< chunk is wrapped (a second, outer codec processed every block)
-  BLOSC2_FLAGS2_KNOWN = BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED,  //!< all defined secondary-flags bits
+  BLOSC2_SECONDARY_NONE = 0,
+  BLOSC2_SECONDARY_BLOSCLZ = 0x04,
+  BLOSC2_SECONDARY_LZ4 = 0x08,
+  BLOSC2_SECONDARY_MASK = 0x0c,   //!< bits 2-3; the value 0x0c is reserved
+  BLOSC2_CHUNK_LAYOUT = BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED,
+  BLOSC2_FLAGS2_KNOWN = BLOSC2_CHUNK_LAYOUT | BLOSC2_SECONDARY_MASK,  //!< all defined secondary-flags bits
 };
 
 /**
@@ -1323,6 +1328,9 @@ typedef struct {
   //!< User defined parameters for the codec
   void *filter_params[BLOSC2_MAX_FILTERS];
   //!< User defined parameters for the filters
+  uint8_t secondary_codec;
+  //!< BLOSC2_SECONDARY_NONE (default), BLOSC2_SECONDARY_BLOSCLZ or BLOSC2_SECONDARY_LZ4.
+  //!< Uses clevel and applies to the whole chunk before optional encryption.
 } blosc2_cparams;
 
 /**
@@ -1334,7 +1342,7 @@ static const blosc2_cparams BLOSC2_CPARAMS_DEFAULTS = {
         {0, 0, 0, 0, 0, BLOSC_SHUFFLE},
         {0, 0, 0, 0, 0, 0},
         NULL, NULL, NULL, 0, 0,
-        NULL, {NULL, NULL, NULL, NULL, NULL, NULL}
+        NULL, {NULL, NULL, NULL, NULL, NULL, NULL}, BLOSC2_SECONDARY_NONE
         };
 
 
@@ -2040,6 +2048,8 @@ typedef struct blosc2_schunk {
   //!< The (sequence of) filters.  8-bit per filter.
   uint8_t filters_meta[BLOSC2_MAX_FILTERS];
   //!< Metadata for filters. 8-bit per meta-slot.
+  bool requires_frame_v4;
+  //!< Preserve frame version 4 after writing a chunk with secondary compression.
   int64_t nchunks;
   //!< Number of chunks in super-chunk.
   int64_t current_nchunk;

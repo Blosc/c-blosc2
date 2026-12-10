@@ -205,8 +205,12 @@ for encoding blocks with a filter pipeline::
     :bit 0 (``0x01``):
         Whether the chunk uses variable-length blocks or not.
     :bit 1 (``0x02``):
-        Whether the chunk is wrapped (a second, outer codec processed every block); see `Wrapped chunks`_.
-    :bits 2 to 7:
+        Whether every block is wrapped; see `Wrapped chunks`_.
+    :bits 2 to 3 (``0x0c``):
+        Secondary compression for every block: ``0x00`` none, ``0x04`` BloscLZ,
+        ``0x08`` LZ4. Readers must reject ``0x0c`` with ``BLOSC2_ERROR_VERSION_SUPPORT``.
+        A nonzero selector requires chunk version 7. See `Secondary compression`_.
+    :bits 4 to 7:
         Reserved for future optional features.  Readers must reject chunks that carry bits they
         do not implement (with ``BLOSC2_ERROR_VERSION_SUPPORT``).
 
@@ -311,13 +315,27 @@ In this variant:
 - the compressed size is derived from adjacent entries in `bstarts` and the end of the chunk
 - the special `csize == 0` and `csize < 0` encodings are not used
 
+.. _secondary compression:
+
+**Secondary compression**
+
+With a secondary codec, each block region contains an ``int32`` inner length followed
+by one independent BloscLZ or LZ4 block, without a dictionary. The secondary decoder
+must produce exactly that many bytes. For regular blocks these bytes include all primary
+stream headers and data. For variable-length blocks the original four-byte uncompressed
+size precedes the inner length, and only the primary stream data undergoes secondary
+compression. Each entry in ``bstarts`` points to the first byte of its block region.
+
+Writers keep the secondary codec only when all blocks encode and the complete chunk
+shrinks before encryption, including length fields. Otherwise they clear the selector for
+the whole chunk. Pure-memcpy, empty and special-value chunks have a zero selector.
+
 .. _wrapped chunks:
 
 **Wrapped chunks**
 
-When `blosc2_flags2` bit 1 is set, the chunk is *wrapped*, every block is processed by two codecs in
-sequence: the *inner* codec (the codec named in the chunk header) first, *outer* codec after it.
-Usually the inner codec is a compressor and the outer codec is an encryptor.
+When `blosc2_flags2` bit 1 is set, the chunk is *wrapped*. The outer codec processes
+each block after primary and optional secondary compression.
 
 Each block region then holds the outer codec's output for that block's complete inner bytes, with the
 full stream layout preserved inside the envelope.
@@ -335,7 +353,9 @@ chunks.  It is handed to the outer codec as *associated data*: the codec must au
 together with the enveloped bytes, so a forged `size` fails authentication.  The compressed span
 of the block is still derived from adjacent entries in `bstarts` and the end of the chunk
 (including the cleartext header).  The decoded output of the outer codec is the stream data
-alone, not a complete stream.
+alone. With secondary compression, the inner length and secondary data are inside the
+envelope. Append the single masked selector byte (``0x04`` or ``0x08``) to the associated
+data after the cleartext size, if present. A zero selector adds no associated data.
 
 - A wrapped chunk must not use the special values of `blosc2_flags` (bits 4-6) or the pure-memcpy flag
   (`flags` bit 1); readers reject such chunks with ``BLOSC2_ERROR_CODEC_EXPANSION``.

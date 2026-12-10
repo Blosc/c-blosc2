@@ -645,7 +645,7 @@ static char* test_version_flags_validation(void) {
                               BLOSC2_VERSION_FORMAT_FLAGS};
   for (int i = 0; i < 3; i++) {
     chunk[0] = versions[i];
-    chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] = 0x04;  /* first reserved bit */
+    chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] = 0x10;  /* first reserved bit */
     rc = blosc2_decompress(chunk, cbytes, dest, isize);
     mu_assert("an unknown blosc2_flags2 bit must be rejected",
               rc == BLOSC2_ERROR_VERSION_SUPPORT);
@@ -971,6 +971,116 @@ static char* test_schunk_wrapped_vl_reopen(void) {
 }
 
 
+/* A passthrough primary gives us complete control over the secondary's input. */
+static char* test_secondary_codecs(void) {
+  enum { bs = 4096, bytes = 3 * bs, capacity = bytes + 256 };
+  int32_t src[bytes / 4], out[bytes / 4];
+  uint8_t chunk[capacity];
+  const void* blocks[] = {src, src + bs / 4, src + bs / 2};
+  const int32_t sizes[] = {bs, bs, bs};
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  cp.compcode = INNER_LOGGER_CODEC;
+  cp.typesize = 4;
+  cp.blocksize = bs;
+  cp.nthreads = 2;
+  cp.filters[BLOSC2_MAX_FILTERS - 1] = BLOSC_NOFILTER;
+  cp.splitmode = BLOSC_NEVER_SPLIT;
+  inner_log_enabled = outer_log_enabled = false;
+  const uint8_t codecs[] = {BLOSC2_SECONDARY_BLOSCLZ, BLOSC2_SECONDARY_LZ4};
+  for (size_t c = 0; c < sizeof(codecs); c++) {
+    cp.secondary_codec = codecs[c];
+    for (int crypto = 0; crypto <= 1; crypto++) {
+      cp.compcode2 = crypto ? WRAP_CODEC : 0;
+      blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
+      dp.compcode2 = cp.compcode2;
+      blosc2_context* encoder = blosc2_create_cctx(cp);
+      blosc2_context* decoder = blosc2_create_dctx(dp);
+      mu_assert("create contexts", encoder && decoder);
+      mu_assert("short VL destination cannot hold the block table",
+                blosc2_vlcompress_ctx(encoder, blocks, sizes, 3, chunk, BLOSC_EXTENDED_HEADER_LENGTH) < 0);
+      for (int mixed = 0; mixed <= 1; mixed++) {
+        for (int i = 0; i < bytes / 4; i++) src[i] = i % 23;
+        if (mixed) fill_xorshift(src + bs / 2, bs / 4, 17);
+        int expected = mixed && !c ? 0 : codecs[c];
+        for (int vl = 0; vl <= 1; vl++) {
+          int n = vl ? blosc2_vlcompress_ctx(encoder, blocks, sizes, 3, chunk, capacity) :
+                       blosc2_compress_ctx(encoder, src, bytes, chunk, capacity);
+          mu_assert("secondary compression failed", n > 0);
+          mu_assert("chunk-wide fallback or selection", (chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_SECONDARY_MASK) == expected);
+          mu_assert("wrapped fallback still encrypted", !!(chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_WRAPPED) == crypto);
+          mu_assert("decode secondary chunk", blosc2_decompress_ctx(decoder, chunk, n, out, bytes) == bytes);
+          mu_assert("secondary round trip", memcmp(src, out, bytes) == 0);
+          if (vl) {
+            uint8_t* block = NULL;
+            int32_t len;
+            mu_assert("VL random read", blosc2_vldecompress_block_ctx(decoder, chunk, n, 2, &block, &len) == bs);
+            mu_assert("VL block mismatch", len == bs && memcmp(block, blocks[2], bs) == 0);
+            free(block);
+          } else {
+            mu_assert("partial random read", blosc2_getitem_ctx(decoder, chunk, n, bs / 2 + 1, 7, out, 28) == 28);
+            mu_assert("partial read mismatch", memcmp(out, src + bs / 2 + 1, 28) == 0);
+          }
+          if (expected) {
+            mu_assert("version 7", chunk[BLOSC2_CHUNK_VERSION] == BLOSC2_VERSION_FORMAT_FLAGS);
+            if (crypto) {
+              chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] &= (uint8_t)~BLOSC2_SECONDARY_MASK;
+              mu_assert("selector authenticated", blosc2_decompress_ctx(decoder, chunk, n, out, bytes) < 0);
+            } else {
+              chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] |= BLOSC2_SECONDARY_MASK;
+              mu_assert("reserved selector", blosc2_decompress_ctx(decoder, chunk, n, out, bytes) ==
+                        BLOSC2_ERROR_VERSION_SUPPORT);
+              chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] = (uint8_t)(expected | (vl ? BLOSC2_VL_BLOCKS : 0));
+              _sw32(chunk + sw32_(chunk + BLOSC_EXTENDED_HEADER_LENGTH) + (vl ? 4 : 0), INT32_MAX);
+              mu_assert("invalid inner length", blosc2_decompress_ctx(decoder, chunk, n, out, bytes) < 0);
+            }
+          }
+        }
+      }
+      blosc2_free_ctx(encoder);
+      blosc2_free_ctx(decoder);
+    }
+  }
+  inner_log_enabled = outer_log_enabled = true;
+  return EXIT_SUCCESS;
+}
+
+static char* test_mixed_secondary_frame(void) {
+  const char* path = "test_secondary.b2frame";
+  blosc2_remove_urlpath(path);
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  cp.compcode = INNER_LOGGER_CODEC;
+  cp.secondary_codec = BLOSC2_SECONDARY_LZ4;
+  cp.typesize = 4;
+  cp.blocksize = BLOCKSIZE;
+  cp.splitmode = BLOSC_ALWAYS_SPLIT;
+  blosc2_storage storage = {.urlpath = (char*)path, .contiguous = true, .cparams = &cp};
+  blosc2_schunk* sc = blosc2_schunk_new(&storage);
+  mu_assert("create frame", sc);
+  int32_t src[CHUNKSIZE], out[CHUNKSIZE];
+  int bytes = (int)sizeof(src);
+  fill_xorshift(src, CHUNKSIZE, 42);
+  mu_assert("append plain chunk", blosc2_schunk_append_buffer(sc, src, bytes) == 1);
+  for (int i = 0; i < CHUNKSIZE; i++) src[i] = i % 31;
+  mu_assert("append chained chunk", blosc2_schunk_append_buffer(sc, src, bytes) == 2);
+  blosc2_schunk_free(sc);
+  sc = blosc2_schunk_open(path);
+  mu_assert("reopen frame", sc && ((blosc2_frame_s*)sc->frame)->format_version == BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
+  for (int index = 1; index >= 0; index--) {
+    uint8_t* chunk;
+    bool release;
+    int n = blosc2_schunk_get_lazychunk(sc, index, &chunk, &release);
+    mu_assert("get lazy chunk", n > 0);
+    mu_assert("per-chunk selector", (chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_SECONDARY_MASK) == (index ? BLOSC2_SECONDARY_LZ4 : 0));
+    if (!index) fill_xorshift(src, CHUNKSIZE, 42);
+    mu_assert("read through lazy frame", blosc2_getitem_ctx(sc->dctx, chunk, n, 1000, 100, out, 400) == 400);
+    mu_assert("lazy read mismatch", memcmp(out, src + 1000, 400) == 0);
+    if (release) free(chunk);
+  }
+  blosc2_schunk_free(sc);
+  blosc2_remove_urlpath(path);
+  return EXIT_SUCCESS;
+}
+
 static char* all_tests(void) {
   mu_run_test(test_roundtrip_split_modes);
   mu_run_test(test_coordinates);
@@ -979,6 +1089,8 @@ static char* all_tests(void) {
   mu_run_test(test_write_refusals);
   mu_run_test(test_outer_codec_requires_extended_callbacks);
   mu_run_test(test_getitem);
+  mu_run_test(test_secondary_codecs);
+  mu_run_test(test_mixed_secondary_frame);
   mu_run_test(test_version_flags_validation);
   mu_run_test(test_schunk_wrapped_vl_roundtrip);
   mu_run_test(test_schunk_wrapped_vl_mixing);
