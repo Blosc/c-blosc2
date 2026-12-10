@@ -23,6 +23,7 @@ typedef blosc2_tree_store tree_store;
 
 /* == Static functions and some constants == */
 static const char object_registry[] = "_object_registry";
+static const uint8_t b2tree[] = "b2tree";
 
 static bool s_schunk_is_ndarray(blosc2_schunk* schunk) {
     return blosc2_meta_exists(schunk, "b2nd") >= 0;
@@ -70,13 +71,20 @@ static int s_tree_store_add_zip_value(const uint8_t* key, void* context) {
     return 0;
 }
 
-static int s_tree_store_add_version(blosc2_embed_store* estore) {
-    if (blosc2_meta_exists(estore->schunk, "b2dict") >= 0) return BLOSC2_ERROR_SUCCESS;
+static int s_tree_store_add_version(b2_store_storage* storage) {
+    assert(storage != NULL && storage->estore != NULL);
+    blosc2_embed_store* estore = storage->estore;
+    int rc = blosc2_meta_exists(estore->schunk, (const char*)b2tree);
+    if (rc >= 0) return BLOSC2_ERROR_SUCCESS;
+    if (rc != BLOSC2_ERROR_NOT_FOUND) return rc;
     uint8_t* packed = NULL;
     size_t packed_size = 0;
-    int rc = msgpack_container_serialize_version(2, &packed, &packed_size);
+    rc = msgpack_container_serialize_version(2, &packed, &packed_size);
     if (rc < 0) return rc;
-    rc = blosc2_meta_add(estore->schunk, "b2dict", packed, (int32_t)packed_size);
+    /* DictStore/TreeStore owns the policy and version; shared storage only
+       provides the checked EmbedStore metalayer operation. */
+    rc = b2_store_storage_set_embed_meta(storage, b2tree,
+                                         packed, packed_size);
     free(packed);
     return rc < 0 ? rc : BLOSC2_ERROR_SUCCESS;
 }
@@ -353,9 +361,9 @@ int blosc2_tree_store_new(blosc2_tree_store** tstore, const uint8_t* urlpath, bl
         free(ts);
         return rc;
     }
-    rc = s_tree_store_add_version(ts->store_storage.estore);
+    rc = s_tree_store_add_version(&ts->store_storage);
     if (rc < 0) {
-        b2_store_storage_destroy(&ts->store_storage);
+        (void)b2_store_storage_abort(&ts->store_storage, NULL);
         path_trie_destroy(&ts->trie);
         free(ts);
         return rc;
@@ -607,7 +615,8 @@ int blosc2_tree_store_get_version(const blosc2_tree_store* tstore) {
 
     uint8_t* packed = NULL;
     int32_t packed_size = 0;
-    int rc = blosc2_meta_get(tstore->store_storage.estore->schunk, "b2dict", &packed, &packed_size);
+    int rc = blosc2_meta_get(tstore->store_storage.estore->schunk, (const char*)b2tree,
+                             &packed, &packed_size);
     if (rc < 0) return rc;
     int version = msgpack_validate_and_return_version(packed, (size_t)packed_size);
     free(packed);

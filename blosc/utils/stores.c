@@ -65,6 +65,10 @@ int b2_store_storage_init(
 
     assert(urlpath != NULL && urlpath[0] != '\0');
     assert(string_has_extension(urlpath, type == BLOSC2_STORE_B2Z ? b2z_extension : b2d_extension));
+    if (estore != NULL && estore->schunk == NULL) {
+        BLOSC_TRACE_ERROR("Cannot initialize storage with an invalid EmbedStore");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
 
     /*
      * init() expects a fresh storage object. Reset it before acquiring
@@ -125,8 +129,43 @@ int b2_store_storage_set_embed_vlmeta(
     return rc < 0 ? rc : BLOSC2_ERROR_SUCCESS;
 }
 
+int b2_store_storage_set_embed_meta(
+    b2_store_storage* storage,
+    const uint8_t* meta_key,
+    const uint8_t* content,
+    size_t content_size) {
+
+    if (storage == NULL || storage->estore == NULL || meta_key == NULL) {
+        BLOSC_TRACE_ERROR("Storage, EmbedStore and metalayer name must be non-NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+    if (storage->estore->schunk == NULL) {
+        BLOSC_TRACE_ERROR("Cannot add a metalayer to an invalid EmbedStore");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    if (meta_key[0] == '\0' || content_size > INT32_MAX ||
+        (content_size > 0 && content == NULL)) {
+        BLOSC_TRACE_ERROR("Invalid metalayer name or content size");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    if (strcmp((const char*)meta_key, b2embed) == 0) {
+        BLOSC_TRACE_ERROR("The reserved '%s' metalayer cannot be modified", b2embed);
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+
+    int rc = blosc2_meta_exists(storage->estore->schunk, (const char*)meta_key);
+    if (rc == BLOSC2_ERROR_NOT_FOUND) {
+        rc = blosc2_meta_add(storage->estore->schunk, (const char*)meta_key,
+                             (uint8_t*)content, (int32_t)content_size);
+    } else if (rc >= 0) {
+        rc = blosc2_meta_update(storage->estore->schunk, (const char*)meta_key,
+                                (uint8_t*)content, (int32_t)content_size);
+    }
+    return rc < 0 ? rc : BLOSC2_ERROR_SUCCESS;
+}
+
 void b2_store_storage_destroy(b2_store_storage* storage) {
-    assert(storage != NULL);
+    if (storage == NULL) return;
 
     if (storage->urlpath != NULL) free(storage->urlpath);
     if (storage->tmpdir != NULL) {
@@ -137,6 +176,40 @@ void b2_store_storage_destroy(b2_store_storage* storage) {
     if (storage->estore != NULL) blosc2_embed_store_free(storage->estore);
 
     *storage = (b2_store_storage){0};
+}
+
+int b2_store_storage_abort(b2_store_storage* storage, blosc2_embed_store** out_estore) {
+    if (out_estore != NULL) *out_estore = NULL;
+    if (storage == NULL) return BLOSC2_ERROR_NULL_POINTER;
+
+    int rc = BLOSC2_ERROR_SUCCESS;
+    if (storage->tmpdir != NULL) {
+        int exists = fs_file_exists((const char*)storage->tmpdir);
+        if (exists == BLOSC2_ERROR_SUCCESS) {
+            int remove_rc = fs_remove_dir_recursive((const char*)storage->tmpdir);
+            if (remove_rc < 0) rc = remove_rc;
+        } else if (exists != BLOSC2_ERROR_NOT_FOUND) {
+            rc = exists;
+        }
+    }
+    if (storage->storage_type == BLOSC2_STORE_B2D &&
+        storage->mode == BLOSC2_STORE_OPEN_MODE_WRONLY &&
+        storage->urlpath != NULL) {
+        int exists = fs_file_exists((const char*)storage->urlpath);
+        if (exists == BLOSC2_ERROR_SUCCESS) {
+            int remove_rc = fs_remove_dir_recursive((const char*)storage->urlpath);
+            if (rc == BLOSC2_ERROR_SUCCESS && remove_rc < 0) rc = remove_rc;
+        } else if (rc == BLOSC2_ERROR_SUCCESS && exists != BLOSC2_ERROR_NOT_FOUND) {
+            rc = exists;
+        }
+    }
+
+    if (out_estore != NULL) {
+        *out_estore = storage->estore;
+        storage->estore = NULL;
+    }
+    b2_store_storage_destroy(storage);
+    return rc;
 }
 
 int b2_store_storage_remove_file(const b2_store_storage* storage, const uint8_t* relative_path) {

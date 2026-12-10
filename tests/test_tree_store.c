@@ -8,6 +8,7 @@ Copyright (c) 2026  Blosc Development Team <blosc@blosc.org>
 #include <blosc2.h>
 #include <stores.h>
 #include "utils/filesystem.h"
+#include "utils/stores.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -346,6 +347,47 @@ static char* test_tree_store_b2z(void) {
     return s_test_disk_store(false);
 }
 
+static char* test_store_storage_meta_abort(void) {
+    char path[128];
+    snprintf(path, sizeof(path), "tree_store_abort_%ld.b2d", (long)GETPID());
+    (void)fs_remove_dir_recursive(path);
+
+    b2_store_storage storage = {0};
+    mu_assert("ERROR: Could not initialize shared store storage",
+              b2_store_storage_init(&storage, BLOSC2_STORE_B2D,
+                                    BLOSC2_STORE_OPEN_MODE_WRONLY,
+                                    (const uint8_t*)path, NULL, -1) == BLOSC2_ERROR_SUCCESS);
+    const uint8_t content[] = {7, 8, 9};
+    mu_assert("ERROR: Could not add EmbedStore metalayer",
+              b2_store_storage_set_embed_meta(&storage, (const uint8_t*)"b2dict",
+                                              content, sizeof(content)) == BLOSC2_ERROR_SUCCESS);
+    mu_assert("ERROR: Reserved EmbedStore version metalayer should not be replaceable",
+              b2_store_storage_set_embed_meta(&storage, (const uint8_t*)"b2embed",
+                                              content, sizeof(content)) == BLOSC2_ERROR_INVALID_PARAM);
+    mu_assert("ERROR: Could not create the B2D directory for abort test", fs_mkdir(path) == 0);
+
+    blosc2_embed_store* recovered = NULL;
+    mu_assert("ERROR: Could not abort shared store initialization",
+              b2_store_storage_abort(&storage, &recovered) == BLOSC2_ERROR_SUCCESS);
+    mu_assert("ERROR: Abort should clear all owned storage fields",
+              storage.urlpath == NULL && storage.tmpdir == NULL && storage.estore == NULL);
+    mu_assert("ERROR: Abort did not remove the newly created B2D directory",
+              fs_file_exists(path) == BLOSC2_ERROR_NOT_FOUND);
+    mu_assert("ERROR: Abort did not return ownership of the EmbedStore", recovered != NULL);
+
+    uint8_t* recovered_content = NULL;
+    int32_t recovered_size = 0;
+    mu_assert("ERROR: Recovered EmbedStore lost the added metalayer",
+              blosc2_meta_get(recovered->schunk, "b2dict", &recovered_content,
+                              &recovered_size) >= 0);
+    mu_assert("ERROR: Recovered metalayer has incorrect contents",
+              recovered_size == (int32_t)sizeof(content) &&
+                  memcmp(recovered_content, content, sizeof(content)) == 0);
+    free(recovered_content);
+    blosc2_embed_store_free(recovered);
+    return EXIT_SUCCESS;
+}
+
 static char* test_tree_store_walk(void) {
     mu_assert("ERROR: Could not create a TreeStore", s_new_store() == NULL);
     mu_assert("ERROR: Could not set keys", s_set_keys() == 0);
@@ -395,6 +437,7 @@ static char* s_run_tests(void) {
     RUN_TEST(test_tree_store_get_descendants);
     RUN_TEST(test_tree_store_b2d);
     RUN_TEST(test_tree_store_b2z);
+    RUN_TEST(test_store_storage_meta_abort);
     RUN_TEST(test_tree_store_walk);
     return EXIT_SUCCESS;
 }

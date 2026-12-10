@@ -72,6 +72,18 @@ int b2_store_storage_init(
     blosc2_embed_store* estore,
     int64_t threshold);
 
+// Also accepts a zero-initialized object or one left by a failed init or open.
+void b2_store_storage_destroy(b2_store_storage* storage);
+
+/*
+ * Roll back a failed initialization: remove tmpdir and, for B2D WRONLY,
+ * urlpath; release the storage resources; and zero the struct.
+ *
+ * If out_estore is non-NULL, ownership of the EmbedStore is returned through
+ * it. Otherwise the EmbedStore is freed along with the other resources.
+ */
+int b2_store_storage_abort(b2_store_storage* storage, blosc2_embed_store** out_estore);
+
 /*
  * Adds or updates a user-defined vlmeta field in the EmbedStore's backing
  * SChunk. The reserved "b2embed" version metalayer and "estore_metadata"
@@ -88,8 +100,16 @@ int b2_store_storage_set_embed_vlmeta(
     const uint8_t* content,
     size_t content_size);
 
-// Also accepts a zero-initialized object or one left by a failed init or open.
-void b2_store_storage_destroy(b2_store_storage* storage);
+/*
+ * Adds or updates a user-defined metalayer in the EmbedStore's backing
+ * SChunk. The reserved "b2embed" version metalayer cannot be replaced here.
+ * The content buffer is borrowed; the metadata API stores its own copy.
+ */
+int b2_store_storage_set_embed_meta(
+    b2_store_storage* storage,
+    const uint8_t* meta_key,
+    const uint8_t* content,
+    size_t content_size);
 
 // If this function returns an error code, then target should be ignored
 int b2_store_storage_write(
