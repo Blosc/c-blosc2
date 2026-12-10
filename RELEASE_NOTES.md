@@ -4,7 +4,13 @@ Release notes for C-Blosc2
 Changes from 3.9.1 to 3.9.2
 ===========================
 
-#XXX version-specific blurb XXX#
+* **Portable prefetch tests**. Make the warm-cache read-count assertion in
+  `test_b2nd_prefetch` diagnostic by default: cache residency and cache-query
+  support are environment-dependent, and redundant prefetch reads are a valid
+  fallback. Set `BLOSC_TEST_PREFETCH_CACHE_EFFICIENCY=1` to enforce the check
+  on controlled runners. Data-correctness and concurrency checks remain
+  mandatory. This avoids spurious downstream build failures such as those
+  reported on Debian's Salsa CI (#896).
 
 Changes from 3.9.0 to 3.9.1
 ===========================
