@@ -352,23 +352,23 @@ static char* test_store_storage_meta_abort(void) {
     snprintf(path, sizeof(path), "tree_store_abort_%ld.b2d", (long)GETPID());
     (void)fs_remove_dir_recursive(path);
 
-    b2_store_storage storage = {0};
+    b2_store_persistence storage = {0};
     mu_assert("ERROR: Could not initialize shared store storage",
-              b2_store_storage_init(&storage, BLOSC2_STORE_B2D,
+              b2_store_persistence_init(&storage, BLOSC2_STORE_B2D,
                                     BLOSC2_STORE_OPEN_MODE_WRONLY,
                                     (const uint8_t*)path, NULL, -1) == BLOSC2_ERROR_SUCCESS);
     const uint8_t content[] = {7, 8, 9};
     mu_assert("ERROR: Could not add EmbedStore metalayer",
-              b2_store_storage_set_embed_meta(&storage, (const uint8_t*)"b2dict",
+              b2_store_persistence_set_embed_meta(&storage, (const uint8_t*)"b2dict",
                                               content, sizeof(content)) == BLOSC2_ERROR_SUCCESS);
     mu_assert("ERROR: Reserved EmbedStore version metalayer should not be replaceable",
-              b2_store_storage_set_embed_meta(&storage, (const uint8_t*)"b2embed",
+              b2_store_persistence_set_embed_meta(&storage, (const uint8_t*)"b2embed",
                                               content, sizeof(content)) == BLOSC2_ERROR_INVALID_PARAM);
     mu_assert("ERROR: Could not create the B2D directory for abort test", fs_mkdir(path) == 0);
 
     blosc2_embed_store* recovered = NULL;
     mu_assert("ERROR: Could not abort shared store initialization",
-              b2_store_storage_abort(&storage, &recovered) == BLOSC2_ERROR_SUCCESS);
+              b2_store_persistence_abort(&storage, &recovered) == BLOSC2_ERROR_SUCCESS);
     mu_assert("ERROR: Abort should clear all owned storage fields",
               storage.urlpath == NULL && storage.tmpdir == NULL && storage.estore == NULL);
     mu_assert("ERROR: Abort did not remove the newly created B2D directory",
@@ -405,7 +405,7 @@ static char* test_tree_store_walk(void) {
         mu_assert("ERROR: Could not get leaf nodes", leaf_size == 0 || leaf_nodes != NULL);
 
         size_t struct_size = 0;
-        const uint8_t* const* struct_nodes = blosc2_tree_store_walker_get_structural_nodes(walker, &struct_size);
+        const uint8_t* const* struct_nodes = blosc2_tree_store_walker_get_group_nodes(walker, &struct_size);
         mu_assert("ERROR: Could not get structural nodes", struct_size == 0 || struct_nodes != NULL);
 
         //printf("[ '%s', [", (char*)current_path);

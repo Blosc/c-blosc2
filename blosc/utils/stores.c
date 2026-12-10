@@ -49,8 +49,8 @@ void blosc2_store_value_free(blosc2_store_value* value) {
 
 /* == Store Storage API == */
 
-int b2_store_storage_init(
-    b2_store_storage* storage,
+int b2_store_persistence_init(
+    b2_store_persistence* storage,
     b2_storage_type type,
     blosc2_store_open_mode mode,
     const uint8_t* urlpath,
@@ -74,7 +74,7 @@ int b2_store_storage_init(
      * init() expects a fresh storage object. Reset it before acquiring
      * resources so that a failed urlpath copy leaves it safely destroyable.
      */
-    *storage = (b2_store_storage){0};
+    *storage = (b2_store_persistence){0};
     int rc = string_duplicate(urlpath, &storage->urlpath);
     if (rc < 0) {
         return rc;
@@ -85,7 +85,7 @@ int b2_store_storage_init(
                                     BLOSC2_EMBED_STORE_DEFAULT_CHUNKSIZE,
                                     BLOSC2_EMBED_STORE_DEFAULT_BLOCKSIZE);
         if (rc < 0) {
-            b2_store_storage_destroy(storage);
+            b2_store_persistence_destroy(storage);
             return rc;
         }
     } else {
@@ -98,8 +98,8 @@ int b2_store_storage_init(
     return BLOSC2_ERROR_SUCCESS;
 }
 
-int b2_store_storage_set_embed_vlmeta(
-    b2_store_storage* storage,
+int b2_store_persistence_set_embed_vlmeta(
+    b2_store_persistence* storage,
     const uint8_t* vlmeta_key,
     const uint8_t* content,
     size_t content_size) {
@@ -129,8 +129,8 @@ int b2_store_storage_set_embed_vlmeta(
     return rc < 0 ? rc : BLOSC2_ERROR_SUCCESS;
 }
 
-int b2_store_storage_set_embed_meta(
-    b2_store_storage* storage,
+int b2_store_persistence_set_embed_meta(
+    b2_store_persistence* storage,
     const uint8_t* meta_key,
     const uint8_t* content,
     size_t content_size) {
@@ -164,7 +164,7 @@ int b2_store_storage_set_embed_meta(
     return rc < 0 ? rc : BLOSC2_ERROR_SUCCESS;
 }
 
-void b2_store_storage_destroy(b2_store_storage* storage) {
+void b2_store_persistence_destroy(b2_store_persistence* storage) {
     if (storage == NULL) return;
 
     if (storage->urlpath != NULL) free(storage->urlpath);
@@ -175,10 +175,10 @@ void b2_store_storage_destroy(b2_store_storage* storage) {
     }
     if (storage->estore != NULL) blosc2_embed_store_free(storage->estore);
 
-    *storage = (b2_store_storage){0};
+    *storage = (b2_store_persistence){0};
 }
 
-int b2_store_storage_abort(b2_store_storage* storage, blosc2_embed_store** out_estore) {
+int b2_store_persistence_abort(b2_store_persistence* storage, blosc2_embed_store** out_estore) {
     if (out_estore != NULL) *out_estore = NULL;
     if (storage == NULL) return BLOSC2_ERROR_NULL_POINTER;
 
@@ -208,11 +208,11 @@ int b2_store_storage_abort(b2_store_storage* storage, blosc2_embed_store** out_e
         *out_estore = storage->estore;
         storage->estore = NULL;
     }
-    b2_store_storage_destroy(storage);
+    b2_store_persistence_destroy(storage);
     return rc;
 }
 
-int b2_store_storage_remove_file(const b2_store_storage* storage, const uint8_t* relative_path) {
+int b2_store_persistence_remove_file(const b2_store_persistence* storage, const uint8_t* relative_path) {
     assert(storage != NULL);
     assert(relative_path != NULL);
     assert(relative_path[0] != '\0');
@@ -259,12 +259,12 @@ int b2_store_storage_remove_file(const b2_store_storage* storage, const uint8_t*
     return rc;
 }
 
-int b2_store_storage_write(
-    const b2_store_storage* storage,
+int b2_store_persistence_write(
+    const b2_store_persistence* storage,
     const uint8_t* key,
     const uint8_t* relative_path,
     blosc2_store_value* value,
-    b2_store_storage_write_target* target) {
+    b2_store_persistence_write_target* target) {
 
     assert(storage != NULL);
     assert(storage->estore != NULL);
@@ -350,7 +350,7 @@ int b2_store_storage_write(
 }
 
 static int s_store_storage_persist_embed_store(
-    const b2_store_storage* storage,
+    const b2_store_persistence* storage,
     const uint8_t* directory) {
 
     assert(storage != NULL);
@@ -379,7 +379,7 @@ static int s_store_storage_persist_embed_store(
     return BLOSC2_ERROR_SUCCESS;
 }
 
-int b2_store_storage_flush(b2_store_storage* storage) {
+int b2_store_persistence_flush(b2_store_persistence* storage) {
     assert(storage != NULL);
     assert(storage->estore != NULL);
     assert(storage->storage_type == BLOSC2_STORE_B2Z ||
@@ -475,8 +475,8 @@ static int s_check_conversion_destination(const uint8_t* destination_urlpath,
     return rc == BLOSC2_ERROR_NOT_FOUND ? BLOSC2_ERROR_SUCCESS : rc;
 }
 
-int b2_store_storage_to_b2z(
-    b2_store_storage* storage,
+int b2_store_persistence_to_b2z(
+    b2_store_persistence* storage,
     const uint8_t* destination_urlpath) {
     assert(storage != NULL);
     assert(storage->storage_type == BLOSC2_STORE_B2D);
@@ -599,8 +599,8 @@ cleanup:
     return rc;
 }
 
-int b2_store_storage_to_b2d(
-    b2_store_storage* storage,
+int b2_store_persistence_to_b2d(
+    b2_store_persistence* storage,
     const uint8_t* destination_urlpath) {
     assert(storage != NULL);
     assert(storage->storage_type == BLOSC2_STORE_B2Z);
@@ -1152,7 +1152,7 @@ static int s_find_embed_offset(zip_archive* archive, void* ctx, zip_entry* entry
 }
 
 static int s_store_storage_open(
-    b2_store_storage* storage,
+    b2_store_persistence* storage,
     b2_storage_type storage_type,
     const uint8_t* urlpath,
     blosc2_store_open_mode mode,
@@ -1172,7 +1172,7 @@ static int s_store_storage_open(
            mode == BLOSC2_STORE_OPEN_MODE_RDWR);
     // ctx can be NULL
 
-    *storage = (b2_store_storage){0};
+    *storage = (b2_store_persistence){0};
 
     int path_status = fs_file_exists((const char*)urlpath);
     if (mode == BLOSC2_STORE_OPEN_MODE_WRONLY) {
@@ -1201,20 +1201,20 @@ static int s_store_storage_open(
                                     BLOSC2_EMBED_STORE_DEFAULT_CHUNKSIZE,
                                     BLOSC2_EMBED_STORE_DEFAULT_BLOCKSIZE);
         if (rc < 0) {
-            b2_store_storage_destroy(storage);
+            b2_store_persistence_destroy(storage);
             return rc;
         }
 
         if (storage_type == BLOSC2_STORE_B2D) {
             rc = fs_mkdir((const char*)urlpath);
             if (rc < 0) {
-                b2_store_storage_destroy(storage);
+                b2_store_persistence_destroy(storage);
                 return rc;
             }
         } else {
             rc = fs_create_tmp_dir((char**)&storage->tmpdir);
             if (rc < 0) {
-                b2_store_storage_destroy(storage);
+                b2_store_persistence_destroy(storage);
                 return rc;
             }
         }
@@ -1225,12 +1225,12 @@ static int s_store_storage_open(
     if (storage_type == BLOSC2_STORE_B2Z && mode == BLOSC2_STORE_OPEN_MODE_RDWR) {
         rc = fs_create_tmp_dir((char**)&storage->tmpdir);
         if (rc < 0) {
-            b2_store_storage_destroy(storage);
+            b2_store_persistence_destroy(storage);
             return rc;
         }
         rc = s_extract_b2z(urlpath, storage->tmpdir);
         if (rc < 0) {
-            b2_store_storage_destroy(storage);
+            b2_store_persistence_destroy(storage);
             return rc;
         }
     }
@@ -1240,7 +1240,7 @@ static int s_store_storage_open(
         char* embed_path = NULL;
         rc = fs_path_join((const char*)urlpath, (const char*)b2e_name, &embed_path);
         if (rc < 0) {
-            b2_store_storage_destroy(storage);
+            b2_store_persistence_destroy(storage);
             return rc;
         }
         rc = blosc2_embed_store_open_udio(&estore, (const uint8_t*)embed_path, mode, io);
@@ -1249,14 +1249,14 @@ static int s_store_storage_open(
             if (estore != NULL) {
                 blosc2_embed_store_free(estore);
             }
-            b2_store_storage_destroy(storage);
+            b2_store_persistence_destroy(storage);
             return rc;
         }
     } else if (mode == BLOSC2_STORE_OPEN_MODE_RDWR) {
         char* embed_path = NULL;
         rc = fs_path_join((const char*)storage->tmpdir, (const char*)b2e_name, &embed_path);
         if (rc < 0) {
-            b2_store_storage_destroy(storage);
+            b2_store_persistence_destroy(storage);
             return rc;
         }
         rc = blosc2_embed_store_open_udio(&estore, (const uint8_t*)embed_path, mode, io);
@@ -1265,7 +1265,7 @@ static int s_store_storage_open(
             if (estore != NULL) {
                 blosc2_embed_store_free(estore);
             }
-            b2_store_storage_destroy(storage);
+            b2_store_persistence_destroy(storage);
             return rc;
         }
     } else {
@@ -1273,12 +1273,12 @@ static int s_store_storage_open(
         s_embed_offset_context offset_ctx = {0, false};
         rc = ziputils_reader_file_foreach(urlpath, &offset_ctx, s_find_embed_offset);
         if (rc < 0) {
-            b2_store_storage_destroy(storage);
+            b2_store_persistence_destroy(storage);
             return rc;
         }
         if (!offset_ctx.found) {
             BLOSC_TRACE_ERROR("The B2Z archive does not contain '%s'", (const char*)b2e_name);
-            b2_store_storage_destroy(storage);
+            b2_store_persistence_destroy(storage);
             return BLOSC2_ERROR_NOT_FOUND;
         }
         rc = blosc2_embed_store_open_offset_udio(&estore, urlpath, mode, offset_ctx.offset, io);
@@ -1286,7 +1286,7 @@ static int s_store_storage_open(
             if (estore != NULL) {
                 blosc2_embed_store_free(estore);
             }
-            b2_store_storage_destroy(storage);
+            b2_store_persistence_destroy(storage);
             return rc;
         }
     }
@@ -1300,21 +1300,21 @@ static int s_store_storage_open(
         rc = s_open_b2d_flat(urlpath, on_entry, ctx, recursive);
     }
     if (rc < 0) {
-        b2_store_storage_destroy(storage);
+        b2_store_persistence_destroy(storage);
         return rc;
     }
     return BLOSC2_ERROR_SUCCESS;
 }
 
-int b2_store_storage_open(
-    b2_store_storage* storage, b2_storage_type storage_type,
+int b2_store_persistence_open(
+    b2_store_persistence* storage, b2_storage_type storage_type,
     const uint8_t* urlpath, blosc2_store_open_mode mode,
     blosc2_io* io, b2_store_open_entry_fn on_entry, void* ctx) {
     return s_store_storage_open(storage, storage_type, urlpath, mode, io, on_entry, ctx, false);
 }
 
-int b2_store_storage_open_recursive(
-    b2_store_storage* storage, b2_storage_type storage_type,
+int b2_store_persistence_open_recursive(
+    b2_store_persistence* storage, b2_storage_type storage_type,
     const uint8_t* urlpath, blosc2_store_open_mode mode,
     blosc2_io* io, b2_store_open_entry_fn on_entry, void* ctx) {
     return s_store_storage_open(storage, storage_type, urlpath, mode, io, on_entry, ctx, true);

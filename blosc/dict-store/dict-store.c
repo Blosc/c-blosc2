@@ -292,8 +292,8 @@ static int s_set_b2x(dict_store* ds, const uint8_t* key, blosc2_schunk* schunk) 
         .tag = BLOSC2_STORE_VALUE_SCHUNK,
         .schunk = schunk,
     };
-    b2_store_storage_write_target target;
-    rc = b2_store_storage_write(&ds->store_storage, key, localpath,
+    b2_store_persistence_write_target target;
+    rc = b2_store_persistence_write(&ds->store_storage, key, localpath,
                                 &store_value, &target);
     if (rc < 0) goto cleanup;
     assert(target == B2_STORE_WRITE_FILE);
@@ -664,7 +664,7 @@ static int s_remove_b2x(dict_store* ds, const uint8_t* key) {
     } else if (exists_rc < 0) {
         error_code = exists_rc;
     } else {
-        error_code = b2_store_storage_remove_file(&ds->store_storage, localpath);
+        error_code = b2_store_persistence_remove_file(&ds->store_storage, localpath);
     }
     free((void*)full_path);
     if (error_code == BLOSC2_ERROR_SUCCESS) {
@@ -788,7 +788,7 @@ static int s_dict_store_abort_new(dict_store* ds, bool caller_owns_estore, int e
     }
 
     blosc2_embed_store* recovered = NULL;
-    (void)b2_store_storage_abort(&ds->store_storage,
+    (void)b2_store_persistence_abort(&ds->store_storage,
                                  caller_owns_estore ? &recovered : NULL);
     hash_map_free_struct(&ds->map);
     free(ds);
@@ -849,7 +849,7 @@ int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, bl
         return BLOSC2_ERROR_INVALID_PARAM;
     }
 
-    rc = b2_store_storage_init(&ds->store_storage, storage_type, open_mode,
+    rc = b2_store_persistence_init(&ds->store_storage, storage_type, open_mode,
                                urlpath, estore, threshold);
     if (rc < 0) {
         blosc2_dict_store_free(ds);
@@ -909,18 +909,18 @@ int blosc2_dict_store_open_udio(blosc2_dict_store** dstore, const uint8_t* urlpa
         BLOSC_TRACE_ERROR("Could not allocate DictStore");
         return rc;
     }
-    rc = b2_store_storage_open(&tmp_dstore->store_storage, storage_type, urlpath,
+    rc = b2_store_persistence_open(&tmp_dstore->store_storage, storage_type, urlpath,
                                mode, io, s_dict_store_open_entry, tmp_dstore);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not open %s", (const char*)urlpath);
-        b2_store_storage_destroy(&tmp_dstore->store_storage);
+        b2_store_persistence_destroy(&tmp_dstore->store_storage);
         blosc2_dict_store_free(tmp_dstore);
         return rc;
     }
     if (mode == BLOSC2_STORE_OPEN_MODE_WRONLY) {
         rc = s_ensure_meta_in_estore(tmp_dstore->store_storage.estore, b2dict_meta);
         if (rc < 0) {
-            (void)b2_store_storage_abort(&tmp_dstore->store_storage, NULL);
+            (void)b2_store_persistence_abort(&tmp_dstore->store_storage, NULL);
             hash_map_free_struct(&tmp_dstore->map);
             free(tmp_dstore);
             return rc;
@@ -941,7 +941,7 @@ int blosc2_dict_store_close(blosc2_dict_store *dstore) {
 
     if (dstore->store_storage.storage_type == BLOSC2_STORE_B2D ||
         dstore->store_storage.storage_type == BLOSC2_STORE_B2Z) {
-        int rc = b2_store_storage_flush(&dstore->store_storage);
+        int rc = b2_store_persistence_flush(&dstore->store_storage);
         if (rc < 0) {
             BLOSC_TRACE_ERROR("Could not flush disk-backed DictStore");
         }
@@ -966,7 +966,7 @@ void blosc2_dict_store_free(blosc2_dict_store* dstore) {
     if (dstore->store_storage.storage_type == BLOSC2_STORE_CONTIGUOUS) {
         dstore->store_storage.urlpath = NULL; // Borrowed from the caller.
     }
-    b2_store_storage_destroy(&dstore->store_storage);
+    b2_store_persistence_destroy(&dstore->store_storage);
     free(dstore);
 }
 
@@ -995,7 +995,7 @@ int blosc2_dict_store_to_b2z(blosc2_dict_store *dstore, const uint8_t* destinati
         return BLOSC2_ERROR_INVALID_PARAM;
     }
     if (dstore->store_storage.storage_type == BLOSC2_STORE_B2D) {
-        return b2_store_storage_to_b2z(&dstore->store_storage, destination_urlpath);
+        return b2_store_persistence_to_b2z(&dstore->store_storage, destination_urlpath);
     }
     if (fs_file_exists((const char*)destination_urlpath) == 0) {
         BLOSC_TRACE_ERROR("%s already exists in the filesystem, aborting...", (const char*)destination_urlpath);
@@ -1040,7 +1040,7 @@ int blosc2_dict_store_to_b2d(blosc2_dict_store *dstore, const uint8_t* destinati
         return BLOSC2_ERROR_INVALID_PARAM;
     }
     if (dstore->store_storage.storage_type == BLOSC2_STORE_B2Z) {
-        return b2_store_storage_to_b2d(&dstore->store_storage, destination_urlpath);
+        return b2_store_persistence_to_b2d(&dstore->store_storage, destination_urlpath);
     }
     if (fs_file_exists((const char*)destination_urlpath) == 0) {
         BLOSC_TRACE_ERROR("%s already exists in the filesystem, aborting...", (const char*)destination_urlpath);

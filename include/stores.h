@@ -724,7 +724,7 @@ BLOSC_EXPORT bool blosc2_tree_store_walker_next(blosc2_tree_store_walker* walker
 
 BLOSC_EXPORT const uint8_t* blosc2_tree_store_walker_get_current_path(const blosc2_tree_store_walker* walker);
 
-BLOSC_EXPORT const uint8_t* const* blosc2_tree_store_walker_get_structural_nodes(const blosc2_tree_store_walker* walker, size_t* size);
+BLOSC_EXPORT const uint8_t* const* blosc2_tree_store_walker_get_group_nodes(const blosc2_tree_store_walker* walker, size_t* size);
 
 BLOSC_EXPORT const uint8_t* const* blosc2_tree_store_walker_get_leaf_nodes(const blosc2_tree_store_walker* walker, size_t* size);
 

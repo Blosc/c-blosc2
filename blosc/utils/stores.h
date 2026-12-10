@@ -42,7 +42,7 @@ typedef union {
         uint8_t* localpath;
         size_t localpath_length;
     }f_dir;
-}b2_store_storage_value;
+}b2_store_persistence_value;
 
 /**
  * Shared disk persistence for DictStore and TreeStore, independent of their indexes.
@@ -57,15 +57,15 @@ typedef struct {
     int64_t threshold;
     blosc2_store_open_mode mode;
     b2_storage_type storage_type;
-}b2_store_storage;
+}b2_store_persistence;
 
 typedef enum {
     B2_STORE_WRITE_EMBEDDED,
     B2_STORE_WRITE_FILE,
-}b2_store_storage_write_target;
+}b2_store_persistence_write_target;
 
-int b2_store_storage_init(
-    b2_store_storage* storage,
+int b2_store_persistence_init(
+    b2_store_persistence* storage,
     b2_storage_type type,
     blosc2_store_open_mode mode,
     const uint8_t* urlpath,
@@ -73,7 +73,7 @@ int b2_store_storage_init(
     int64_t threshold);
 
 // Also accepts a zero-initialized object or one left by a failed init or open.
-void b2_store_storage_destroy(b2_store_storage* storage);
+void b2_store_persistence_destroy(b2_store_persistence* storage);
 
 /*
  * Roll back a failed initialization: remove tmpdir and, for B2D WRONLY,
@@ -82,7 +82,7 @@ void b2_store_storage_destroy(b2_store_storage* storage);
  * If out_estore is non-NULL, ownership of the EmbedStore is returned through
  * it. Otherwise the EmbedStore is freed along with the other resources.
  */
-int b2_store_storage_abort(b2_store_storage* storage, blosc2_embed_store** out_estore);
+int b2_store_persistence_abort(b2_store_persistence* storage, blosc2_embed_store** out_estore);
 
 /*
  * Adds or updates a user-defined vlmeta field in the EmbedStore's backing
@@ -94,8 +94,8 @@ int b2_store_storage_abort(b2_store_storage* storage, blosc2_embed_store** out_e
  *
  * @return BLOSC2_ERROR_SUCCESS on success, or a negative error code.
  */
-int b2_store_storage_set_embed_vlmeta(
-    b2_store_storage* storage,
+int b2_store_persistence_set_embed_vlmeta(
+    b2_store_persistence* storage,
     const uint8_t* vlmeta_key,
     const uint8_t* content,
     size_t content_size);
@@ -105,33 +105,33 @@ int b2_store_storage_set_embed_vlmeta(
  * SChunk. The reserved "b2embed" version metalayer cannot be replaced here.
  * The content buffer is borrowed; the metadata API stores its own copy.
  */
-int b2_store_storage_set_embed_meta(
-    b2_store_storage* storage,
+int b2_store_persistence_set_embed_meta(
+    b2_store_persistence* storage,
     const uint8_t* meta_key,
     const uint8_t* content,
     size_t content_size);
 
 // If this function returns an error code, then target should be ignored
-int b2_store_storage_write(
-    const b2_store_storage* storage,
+int b2_store_persistence_write(
+    const b2_store_persistence* storage,
     const uint8_t* key, // This is needed in case the value is stored in the EmbedStore
     const uint8_t* relative_path,
     blosc2_store_value* value,
-    b2_store_storage_write_target* target); // The last parameter returns where the value was stored, either in disk or the EmbedStore
+    b2_store_persistence_write_target* target); // The last parameter returns where the value was stored, either in disk or the EmbedStore
 
 // In case the file is not found it successfully returns, in case it finds the file but can't remove it, returns an error
-int b2_store_storage_remove_file(const b2_store_storage* storage, const uint8_t* relative_path);
+int b2_store_persistence_remove_file(const b2_store_persistence* storage, const uint8_t* relative_path);
 
-int b2_store_storage_flush(b2_store_storage* storage);
+int b2_store_persistence_flush(b2_store_persistence* storage);
 
 /* Convert an opened B2Z storage to a new B2D directory. */
-int b2_store_storage_to_b2d(
-    b2_store_storage* storage,
+int b2_store_persistence_to_b2d(
+    b2_store_persistence* storage,
     const uint8_t* destination_urlpath);
 
 /* Convert an opened B2D storage to a new B2Z archive. */
-int b2_store_storage_to_b2z(
-    b2_store_storage* storage,
+int b2_store_persistence_to_b2z(
+    b2_store_persistence* storage,
     const uint8_t* destination_urlpath);
 
 /*
@@ -158,8 +158,8 @@ typedef int (*b2_store_open_entry_fn)(void* ctx, b2_store_disk_entry* entry);
 /*
  * It does not follow subdirectories, in other words, it just takes into account the first level of a B2D store
  */
-int b2_store_storage_open(
-    b2_store_storage* storage,
+int b2_store_persistence_open(
+    b2_store_persistence* storage,
     b2_storage_type storage_type,
     const uint8_t* urlpath,
     blosc2_store_open_mode mode,
@@ -171,8 +171,8 @@ int b2_store_storage_open(
  * This does exactly the same as the previous function but, if it sees a directory in the urlpath, it will recursively
  * descend to it. This is ideal if some store wants to take into account de different subdirectories in a B2D
  */
-int b2_store_storage_open_recursive(
-    b2_store_storage* storage,
+int b2_store_persistence_open_recursive(
+    b2_store_persistence* storage,
     b2_storage_type storage_type,
     const uint8_t* urlpath,
     blosc2_store_open_mode mode,

@@ -20,7 +20,7 @@ struct blosc2_tree_store {
     path_trie trie;           // Hierarchical index of the leaves (replaces DictStore's flat hash map)
     // TODO: Consider creating a map to store the object_registry
     //hash_map object_registry;
-    b2_store_storage store_storage; // Used to manage persistence
+    b2_store_persistence store_storage; // Used to manage persistence
     bool closed; // To make blosc2_tree_store_close be a function that can be called multiple times, like DictStore
 };
 

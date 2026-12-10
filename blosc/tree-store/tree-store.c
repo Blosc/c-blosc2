@@ -44,7 +44,7 @@ static int s_tree_store_add_zip_value(const uint8_t* key, void* context) {
         ctx->error = rc;
         return 1;
     }
-    b2_store_storage_value* stored = opaque;
+    b2_store_persistence_value* stored = opaque;
     blosc2_schunk* schunk = stored->f_mem.schunk;
     uint8_t* name = NULL;
     rc = string_append_extension(key, s_schunk_is_ndarray(schunk) ? b2nd_extension : schunk_extension,
@@ -71,7 +71,7 @@ static int s_tree_store_add_zip_value(const uint8_t* key, void* context) {
     return 0;
 }
 
-static int s_tree_store_add_version(b2_store_storage* storage) {
+static int s_tree_store_add_version(b2_store_persistence* storage) {
     assert(storage != NULL && storage->estore != NULL);
     blosc2_embed_store* estore = storage->estore;
     int rc = blosc2_meta_exists(estore->schunk, (const char*)b2tree);
@@ -83,13 +83,13 @@ static int s_tree_store_add_version(b2_store_storage* storage) {
     if (rc < 0) return rc;
     /* DictStore/TreeStore owns the policy and version; shared storage only
        provides the checked EmbedStore metalayer operation. */
-    rc = b2_store_storage_set_embed_meta(storage, b2tree,
+    rc = b2_store_persistence_set_embed_meta(storage, b2tree,
                                          packed, packed_size);
     free(packed);
     return rc < 0 ? rc : BLOSC2_ERROR_SUCCESS;
 }
 
-static int s_tree_store_get_disk_value(const tree_store* tstore, b2_store_storage_value* stored,
+static int s_tree_store_get_disk_value(const tree_store* tstore, b2_store_persistence_value* stored,
                                        blosc2_store_value* value) {
     if (tstore->store_storage.storage_type == BLOSC2_STORE_CONTIGUOUS) {
         blosc2_schunk* schunk = blosc2_schunk_from_buffer(
@@ -182,7 +182,7 @@ static int s_walker_collect_children(blosc2_tree_store_walker* walker) {
 }
 
 static void s_path_trie_free_value_dir(void* v) {
-    b2_store_storage_value* value = v;
+    b2_store_persistence_value* value = v;
     if (value->f_dir.localpath != NULL) free(value->f_dir.localpath);
     free(value);
 }
@@ -202,7 +202,7 @@ static int s_open_callback_dir(void* ctx, b2_store_disk_entry* entry) {
         free(filename);
         return rc;
     }
-    b2_store_storage_value value = {0};
+    b2_store_persistence_value value = {0};
     value.f_dir.localpath = filename;
     value.f_dir.localpath_length = strlen((char*)filename);
     rc = path_trie_set(&tstore->trie, key, &value);
@@ -227,7 +227,7 @@ static int s_open_callback_zip(void* ctx, b2_store_disk_entry* entry) {
         free(filename);
         return rc;
     }
-    b2_store_storage_value value = {0};
+    b2_store_persistence_value value = {0};
     value.f_zip.offset = entry->offset;
     value.f_zip.length = entry->length;
     rc = path_trie_set(&tstore->trie, key, &value);
@@ -279,7 +279,7 @@ static int s_tree_store_new(tree_store** tstore, path_trie_free_value free_value
         BLOSC_TRACE_ERROR("Could not allocate memory for a blosc2_tree_store");
         return BLOSC2_ERROR_MEMORY_ALLOC;
     }
-    int rc = path_trie_init(&ts->trie, sizeof(b2_store_storage_value), free_value);
+    int rc = path_trie_init(&ts->trie, sizeof(b2_store_persistence_value), free_value);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not init PathTrie in blosc2_tree_store");
         free(ts);
@@ -346,7 +346,7 @@ int blosc2_tree_store_new(blosc2_tree_store** tstore, const uint8_t* urlpath, bl
                                         BLOSC2_EMBED_STORE_DEFAULT_BLOCKSIZE);
         }
     } else {
-    rc = b2_store_storage_init(
+    rc = b2_store_persistence_init(
         &ts->store_storage,
         storage_type,
         mode,
@@ -363,7 +363,7 @@ int blosc2_tree_store_new(blosc2_tree_store** tstore, const uint8_t* urlpath, bl
     }
     rc = s_tree_store_add_version(&ts->store_storage);
     if (rc < 0) {
-        (void)b2_store_storage_abort(&ts->store_storage, NULL);
+        (void)b2_store_persistence_abort(&ts->store_storage, NULL);
         path_trie_destroy(&ts->trie);
         free(ts);
         return rc;
@@ -408,7 +408,7 @@ int blosc2_tree_store_open_udio(blosc2_tree_store** tstore, const uint8_t* urlpa
     }
 
     b2_store_open_entry_fn open_entry = s_b2_store_storage_get_open_callback(storage_type, mode);
-    rc = b2_store_storage_open_recursive(
+    rc = b2_store_persistence_open_recursive(
         &ts->store_storage,
         storage_type,
         urlpath,
@@ -437,7 +437,7 @@ int blosc2_tree_store_close(blosc2_tree_store* tstore) {
     int rc = BLOSC2_ERROR_SUCCESS;
     if (tstore->store_storage.storage_type == BLOSC2_STORE_B2D ||
         tstore->store_storage.storage_type == BLOSC2_STORE_B2Z) {
-        rc = b2_store_storage_flush(&tstore->store_storage);
+        rc = b2_store_persistence_flush(&tstore->store_storage);
     }
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not close the TreeStore");
@@ -450,7 +450,7 @@ void blosc2_tree_store_free(blosc2_tree_store* tstore) {
     /* A contiguous TreeStore borrows its ZIP buffer, as DictStore does. */
     if (tstore->store_storage.storage_type == BLOSC2_STORE_CONTIGUOUS)
         tstore->store_storage.urlpath = NULL;
-    b2_store_storage_destroy(&tstore->store_storage);
+    b2_store_persistence_destroy(&tstore->store_storage);
     path_trie_destroy(&tstore->trie);
     free(tstore);
 }
@@ -475,7 +475,7 @@ int blosc2_tree_store_get(const blosc2_tree_store* tstore, const uint8_t* key, b
     if (rc < 0) return rc;
     if (stored == NULL) return BLOSC2_ERROR_NOT_FOUND;
     if (tstore->store_storage.storage_type == BLOSC2_STORE_SPARSE) {
-        value->schunk = ((b2_store_storage_value*)stored)->f_mem.schunk;
+        value->schunk = ((b2_store_persistence_value*)stored)->f_mem.schunk;
         value->tag = BLOSC2_STORE_VALUE_SCHUNK;
         value->needs_free = false;
         return BLOSC2_ERROR_SUCCESS;
@@ -502,7 +502,7 @@ int blosc2_tree_store_set(blosc2_tree_store* tstore, const uint8_t* key, blosc2_
         return BLOSC2_ERROR_INVALID_PARAM;
 
     if (tstore->store_storage.storage_type == BLOSC2_STORE_SPARSE) {
-        b2_store_storage_value stored = {0};
+        b2_store_persistence_value stored = {0};
         stored.f_mem.schunk = value->schunk;
         return path_trie_set(&tstore->trie, key, &stored);
     }
@@ -514,16 +514,16 @@ int blosc2_tree_store_set(blosc2_tree_store* tstore, const uint8_t* key, blosc2_
     if (rc < 0) return rc;
     void* previous = NULL;
     (void)path_trie_get(&tstore->trie, key, &previous);
-    b2_store_storage_write_target target;
-    rc = b2_store_storage_write(&tstore->store_storage, key, relative_path, value, &target);
+    b2_store_persistence_write_target target;
+    rc = b2_store_persistence_write(&tstore->store_storage, key, relative_path, value, &target);
     if (rc < 0) {
         free(relative_path);
         return rc;
     }
     if (target == B2_STORE_WRITE_EMBEDDED) {
         if (previous != NULL && tstore->store_storage.storage_type != BLOSC2_STORE_SPARSE) {
-            b2_store_storage_value* old = previous;
-            rc = b2_store_storage_remove_file(&tstore->store_storage, old->f_dir.localpath);
+            b2_store_persistence_value* old = previous;
+            rc = b2_store_persistence_remove_file(&tstore->store_storage, old->f_dir.localpath);
             if (rc < 0) {
                 free(relative_path);
                 return rc;
@@ -539,7 +539,7 @@ int blosc2_tree_store_set(blosc2_tree_store* tstore, const uint8_t* key, blosc2_
                 return rc;
             }
         }
-        b2_store_storage_value stored = {0};
+        b2_store_persistence_value stored = {0};
         stored.f_dir.localpath = relative_path;
         stored.f_dir.localpath_length = strlen((const char*)relative_path);
         rc = path_trie_set(&tstore->trie, key, &stored);
@@ -569,8 +569,8 @@ int blosc2_tree_store_remove(blosc2_tree_store* tstore, const uint8_t* key) {
     if (tstore->store_storage.storage_type == BLOSC2_STORE_B2D ||
         (tstore->store_storage.storage_type == BLOSC2_STORE_B2Z &&
          tstore->store_storage.mode != BLOSC2_STORE_OPEN_MODE_RDONLY)) {
-        b2_store_storage_value* disk_value = stored;
-        rc = b2_store_storage_remove_file(&tstore->store_storage, disk_value->f_dir.localpath);
+        b2_store_persistence_value* disk_value = stored;
+        rc = b2_store_persistence_remove_file(&tstore->store_storage, disk_value->f_dir.localpath);
         if (rc < 0) return rc;
     }
     return path_trie_remove(&tstore->trie, key);
@@ -709,7 +709,7 @@ int blosc2_tree_store_from_buffer(blosc2_tree_store** tstore, void* buffer, size
         } else {
             uint8_t* key = NULL;
             rc = string_remove_extension(name, &key);
-            b2_store_storage_value stored = {0};
+            b2_store_persistence_value stored = {0};
             if (rc == BLOSC2_ERROR_SUCCESS) {
                 stored.f_zip.offset = offset;
                 stored.f_zip.length = length;
@@ -1025,7 +1025,7 @@ const uint8_t* blosc2_tree_store_walker_get_current_path(const blosc2_tree_store
     return path_trie_walker_get_current_path(&walker->walker, NULL);
 }
 
-const uint8_t* const* blosc2_tree_store_walker_get_structural_nodes(const blosc2_tree_store_walker* walker, size_t* size) {
+const uint8_t* const* blosc2_tree_store_walker_get_group_nodes(const blosc2_tree_store_walker* walker, size_t* size) {
     if (walker == NULL || size == NULL) {
         BLOSC_TRACE_ERROR("All parameters must be different from NULL");
         return NULL;
