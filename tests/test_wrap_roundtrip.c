@@ -645,7 +645,7 @@ static char* test_version_flags_validation(void) {
                               BLOSC2_VERSION_FORMAT_FLAGS};
   for (int i = 0; i < 3; i++) {
     chunk[0] = versions[i];
-    chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] = 0x10;  /* first reserved bit */
+    chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] = 0x20;  /* first reserved bit */
     rc = blosc2_decompress(chunk, cbytes, dest, isize);
     mu_assert("an unknown blosc2_flags2 bit must be rejected",
               rc == BLOSC2_ERROR_VERSION_SUPPORT);
@@ -971,6 +971,18 @@ static char* test_schunk_wrapped_vl_reopen(void) {
 }
 
 
+static const struct {
+  uint8_t encoder;
+  uint8_t header_bits;
+  int codec;
+} secondary_cases[] = {
+    {BLOSC2_SECONDARY_BLOSCLZ, 0x04, BLOSC_BLOSCLZ},
+    {BLOSC2_SECONDARY_LZ4,     0x08, BLOSC_LZ4},
+    {BLOSC2_SECONDARY_LZ4HC,   0x08, BLOSC_LZ4HC},
+    {BLOSC2_SECONDARY_ZLIB,    0x10, BLOSC_ZLIB},
+    {BLOSC2_SECONDARY_ZSTD,    0x14, BLOSC_ZSTD},
+};
+
 /* A passthrough primary gives us complete control over the secondary's input. */
 static char* test_secondary_codecs(void) {
   enum { bs = 4096, bytes = 3 * bs, capacity = bytes + 256 };
@@ -986,9 +998,24 @@ static char* test_secondary_codecs(void) {
   cp.filters[BLOSC2_MAX_FILTERS - 1] = BLOSC_NOFILTER;
   cp.splitmode = BLOSC_NEVER_SPLIT;
   inner_log_enabled = outer_log_enabled = false;
-  const uint8_t codecs[] = {BLOSC2_SECONDARY_BLOSCLZ, BLOSC2_SECONDARY_LZ4};
-  for (size_t c = 0; c < sizeof(codecs); c++) {
-    cp.secondary_codec = codecs[c];
+  const uint8_t reserved[] = {0x0c, 0x18, 0x1c};
+  for (size_t i = 0; i < sizeof(reserved); i++) {
+    cp.secondary_codec = reserved[i];
+    mu_assert("reserved secondary encoder", blosc2_create_cctx(cp) == NULL);
+  }
+  for (size_t c = 0; c < sizeof(secondary_cases) / sizeof(secondary_cases[0]); c++) {
+    cp.secondary_codec = secondary_cases[c].encoder;
+    const char* name;
+    if (blosc2_compcode_to_compname(secondary_cases[c].codec, &name) < 0) {
+      mu_assert("unavailable secondary encoder", blosc2_create_cctx(cp) == NULL);
+      for (int i = 0; i < bytes / 4; i++) src[i] = i % 23;
+      int n = blosc2_compress(5, BLOSC_NOSHUFFLE, 4, src, bytes, chunk, capacity);
+      mu_assert("create a regular chunk for the header check", n > 0 && !(chunk[BLOSC2_CHUNK_FLAGS] & BLOSC_MEMCPYED));
+      chunk[BLOSC2_CHUNK_VERSION] = BLOSC2_VERSION_FORMAT_FLAGS;
+      chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] = secondary_cases[c].header_bits;
+      mu_assert("unavailable secondary decoder", blosc2_decompress(chunk, n, out, bytes) == BLOSC2_ERROR_CODEC_SUPPORT);
+      continue;
+    }
     for (int crypto = 0; crypto <= 1; crypto++) {
       cp.compcode2 = crypto ? WRAP_CODEC : 0;
       blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
@@ -998,10 +1025,15 @@ static char* test_secondary_codecs(void) {
       mu_assert("create contexts", encoder && decoder);
       mu_assert("short VL destination cannot hold the block table",
                 blosc2_vlcompress_ctx(encoder, blocks, sizes, 3, chunk, BLOSC_EXTENDED_HEADER_LENGTH) < 0);
-      for (int mixed = 0; mixed <= 1; mixed++) {
+      blosc2_cparams requested;
+      mu_assert("encoder choice retained", blosc2_ctx_get_cparams(encoder, &requested) == 0 &&
+                requested.secondary_codec == cp.secondary_codec);
+      for (int pattern = 0; pattern <= 2; pattern++) {
         for (int i = 0; i < bytes / 4; i++) src[i] = i % 23;
-        if (mixed) fill_xorshift(src + bs / 2, bs / 4, 17);
-        int expected = mixed && !c ? 0 : codecs[c];
+        if (pattern == 1) fill_xorshift(src + bs / 2, bs / 4, 17);
+        if (pattern == 2) fill_xorshift(src, bytes / 4, 17);
+        bool fallback = pattern == 2 || (pattern == 1 && cp.secondary_codec == BLOSC2_SECONDARY_BLOSCLZ);
+        int expected = fallback ? 0 : secondary_cases[c].header_bits;
         for (int vl = 0; vl <= 1; vl++) {
           int n = vl ? blosc2_vlcompress_ctx(encoder, blocks, sizes, 3, chunk, capacity) :
                        blosc2_compress_ctx(encoder, src, bytes, chunk, capacity);
@@ -1023,12 +1055,26 @@ static char* test_secondary_codecs(void) {
           if (expected) {
             mu_assert("version 7", chunk[BLOSC2_CHUNK_VERSION] == BLOSC2_VERSION_FORMAT_FLAGS);
             if (crypto) {
+              /* Inspect the mock wrapper's tag for block 0, including the on-disk selector. */
+              int start = sw32_(chunk + BLOSC_EXTENDED_HEADER_LENGTH);
+              int end = sw32_(chunk + BLOSC_EXTENDED_HEADER_LENGTH + sizeof(int32_t));
+              int prefix = vl ? (int)sizeof(int32_t) : 0;
+              uint8_t aad[5];
+              memcpy(aad, chunk + start, (size_t)prefix);
+              aad[prefix] = (uint8_t)expected;
+              const uint8_t* wrapped = chunk + start + prefix;
+              uint32_t tag;
+              memcpy(&tag, wrapped + sizeof(uint32_t), sizeof(tag));
+              mu_assert("masked selector in associated data", tag == fnv1a_aad_payload(
+                  aad, prefix + 1, wrapped + EXPANSION, end - start - prefix - EXPANSION));
               chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] &= (uint8_t)~BLOSC2_SECONDARY_MASK;
               mu_assert("selector authenticated", blosc2_decompress_ctx(decoder, chunk, n, out, bytes) < 0);
             } else {
-              chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] |= BLOSC2_SECONDARY_MASK;
-              mu_assert("reserved selector", blosc2_decompress_ctx(decoder, chunk, n, out, bytes) ==
-                        BLOSC2_ERROR_VERSION_SUPPORT);
+              for (size_t i = 0; i < sizeof(reserved); i++) {
+                chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] = reserved[i] | (vl ? BLOSC2_VL_BLOCKS : 0);
+                mu_assert("reserved selector", blosc2_decompress_ctx(decoder, chunk, n, out, bytes) ==
+                          BLOSC2_ERROR_VERSION_SUPPORT);
+              }
               chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] = (uint8_t)(expected | (vl ? BLOSC2_VL_BLOCKS : 0));
               _sw32(chunk + sw32_(chunk + BLOSC_EXTENDED_HEADER_LENGTH) + (vl ? 4 : 0), INT32_MAX);
               mu_assert("invalid inner length", blosc2_decompress_ctx(decoder, chunk, n, out, bytes) < 0);
@@ -1061,16 +1107,29 @@ static char* test_mixed_secondary_frame(void) {
   fill_xorshift(src, CHUNKSIZE, 42);
   mu_assert("append plain chunk", blosc2_schunk_append_buffer(sc, src, bytes) == 1);
   for (int i = 0; i < CHUNKSIZE; i++) src[i] = i % 31;
-  mu_assert("append chained chunk", blosc2_schunk_append_buffer(sc, src, bytes) == 2);
+  uint8_t selectors[1 + sizeof(secondary_cases) / sizeof(secondary_cases[0])] = {0};
+  uint8_t encoded[sizeof(src) + BLOSC2_MAX_OVERHEAD];
+  int nchunks = 1;
+  for (size_t c = 0; c < sizeof(secondary_cases) / sizeof(secondary_cases[0]); c++) {
+    const char* name;
+    if (blosc2_compcode_to_compname(secondary_cases[c].codec, &name) < 0) continue;
+    cp.secondary_codec = secondary_cases[c].encoder;
+    blosc2_context* encoder = blosc2_create_cctx(cp);
+    mu_assert("create secondary encoder", encoder);
+    mu_assert("compress chained chunk", blosc2_compress_ctx(encoder, src, bytes, encoded, sizeof(encoded)) > 0);
+    blosc2_free_ctx(encoder);
+    selectors[nchunks++] = secondary_cases[c].header_bits;
+    mu_assert("append chained chunk", blosc2_schunk_append_chunk(sc, encoded, true) == nchunks);
+  }
   blosc2_schunk_free(sc);
   sc = blosc2_schunk_open(path);
   mu_assert("reopen frame", sc && ((blosc2_frame_s*)sc->frame)->format_version == BLOSC2_VERSION_FRAME_FORMAT_FLAGS);
-  for (int index = 1; index >= 0; index--) {
+  for (int index = nchunks - 1; index >= 0; index--) {
     uint8_t* chunk;
     bool release;
     int n = blosc2_schunk_get_lazychunk(sc, index, &chunk, &release);
     mu_assert("get lazy chunk", n > 0);
-    mu_assert("per-chunk selector", (chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_SECONDARY_MASK) == (index ? BLOSC2_SECONDARY_LZ4 : 0));
+    mu_assert("per-chunk selector", (chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_SECONDARY_MASK) == selectors[index]);
     if (!index) fill_xorshift(src, CHUNKSIZE, 42);
     mu_assert("read through lazy frame", blosc2_getitem_ctx(sc->dctx, chunk, n, 1000, 100, out, 400) == 400);
     mu_assert("lazy read mismatch", memcmp(out, src + 1000, 400) == 0);

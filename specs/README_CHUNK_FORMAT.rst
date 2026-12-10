@@ -206,11 +206,13 @@ for encoding blocks with a filter pipeline::
         Whether the chunk uses variable-length blocks or not.
     :bit 1 (``0x02``):
         Whether every block is wrapped; see `Wrapped chunks`_.
-    :bits 2 to 3 (``0x0c``):
-        Secondary compression for every block: ``0x00`` none, ``0x04`` BloscLZ,
-        ``0x08`` LZ4. Readers must reject ``0x0c`` with ``BLOSC2_ERROR_VERSION_SUPPORT``.
-        A nonzero selector requires chunk version 7. See `Secondary compression`_.
-    :bits 4 to 7:
+    :bits 2 to 4 (``0x1c``):
+        Secondary compression for every block. The three-bit value is zero for none,
+        or one plus the selected codec's format code: 1 BloscLZ, 2 LZ4, 4 ZLIB,
+        5 ZSTD. LZ4HC writes 2. Readers must reject reserved values 3, 6 and 7
+        with ``BLOSC2_ERROR_VERSION_SUPPORT``. A nonzero selector requires chunk
+        version 7. See `Secondary compression`_.
+    :bits 5 to 7:
         Reserved for future optional features.  Readers must reject chunks that carry bits they
         do not implement (with ``BLOSC2_ERROR_VERSION_SUPPORT``).
 
@@ -320,11 +322,15 @@ In this variant:
 **Secondary compression**
 
 With a secondary codec, each block region contains an ``int32`` inner length followed
-by one independent BloscLZ or LZ4 block, without a dictionary. The secondary decoder
-must produce exactly that many bytes. For regular blocks these bytes include all primary
-stream headers and data. For variable-length blocks the original four-byte uncompressed
-size precedes the inner length, and only the primary stream data undergoes secondary
+by one independent BloscLZ block, LZ4 block, zlib stream or Zstandard frame,
+without a dictionary. A reader built without the selected codec reports
+``BLOSC2_ERROR_CODEC_SUPPORT``. The secondary decoder must produce exactly the inner
+length. For regular blocks these bytes include all primary stream headers and data.
+For variable-length blocks the original four-byte uncompressed size precedes the
+inner length, and only the primary stream data undergoes secondary
 compression. Each entry in ``bstarts`` points to the first byte of its block region.
+For an inner length ``n``, writers must limit the zlib stream or Zstandard frame
+to ``n + floor(n / 8) + 64`` bytes.
 
 Writers keep the secondary codec only when all blocks encode and the complete chunk
 shrinks before encryption, including length fields. Otherwise they clear the selector for
@@ -354,7 +360,7 @@ together with the enveloped bytes, so a forged `size` fails authentication.  The
 of the block is still derived from adjacent entries in `bstarts` and the end of the chunk
 (including the cleartext header).  The decoded output of the outer codec is the stream data
 alone. With secondary compression, the inner length and secondary data are inside the
-envelope. Append the single masked selector byte (``0x04`` or ``0x08``) to the associated
+envelope. Append the single masked selector byte (``blosc2_flags2 & 0x1c``) to the associated
 data after the cleartext size, if present. A zero selector adds no associated data.
 
 - A wrapped chunk must not use the special values of `blosc2_flags` (bits 4-6) or the pure-memcpy flag

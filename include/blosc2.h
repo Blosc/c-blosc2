@@ -300,10 +300,15 @@ enum {
   BLOSC2_SECONDARY_NONE = 0,
   BLOSC2_SECONDARY_BLOSCLZ = 0x04,
   BLOSC2_SECONDARY_LZ4 = 0x08,
-  BLOSC2_SECONDARY_MASK = 0x0c,   //!< bits 2-3; the value 0x0c is reserved
+  BLOSC2_SECONDARY_ZLIB = 0x10,
+  BLOSC2_SECONDARY_ZSTD = 0x14,
+  BLOSC2_SECONDARY_MASK = 0x1c,   //!< bits 2-4; 0x0c, 0x18 and 0x1c are reserved
   BLOSC2_CHUNK_LAYOUT = BLOSC2_VL_BLOCKS | BLOSC2_WRAPPED,
   BLOSC2_FLAGS2_KNOWN = BLOSC2_CHUNK_LAYOUT | BLOSC2_SECONDARY_MASK,  //!< all defined secondary-flags bits
 };
+
+/** Writer option for secondary_codec. LZ4HC writes the LZ4 selector on disk. */
+enum { BLOSC2_SECONDARY_LZ4HC = 0x80 | BLOSC2_SECONDARY_LZ4 };
 
 /**
  * @brief Values for different Blosc2 capabilities
@@ -1329,7 +1334,7 @@ typedef struct {
   void *filter_params[BLOSC2_MAX_FILTERS];
   //!< User defined parameters for the filters
   uint8_t secondary_codec;
-  //!< BLOSC2_SECONDARY_NONE (default), BLOSC2_SECONDARY_BLOSCLZ or BLOSC2_SECONDARY_LZ4.
+  //!< BLOSC2_SECONDARY_NONE (default), BLOSCLZ, LZ4, LZ4HC, ZLIB or ZSTD (BLOSC2_SECONDARY_*).
   //!< Uses clevel and applies to the whole chunk before optional encryption.
 } blosc2_cparams;
 
