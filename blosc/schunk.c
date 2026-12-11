@@ -3135,6 +3135,15 @@ int blosc2_vlmeta_get(blosc2_schunk *schunk, const char *name, uint8_t **content
     return nvlmetalayer;
   }
   blosc2_metalayer *meta = schunk->vlmetalayers[nvlmetalayer];
+  // A vlmetalayer content is a Blosc2 chunk, and blosc2_cbuffer_sizes() reads a whole
+  // BLOSC_MIN_HEADER_LENGTH header out of it without being told how long it is.  For a
+  // frame-backed schunk the length comes from the trailer, which can declare any value
+  // (get_vlmeta_from_trailer() allocates exactly that many bytes), so a content buffer
+  // too short to hold a header has to be rejected before it is parsed.
+  if (meta->content == NULL || meta->content_len < BLOSC_MIN_HEADER_LENGTH) {
+    BLOSC_TRACE_ERROR("User metalayer \"%s\" is too short to hold a chunk header.", meta->name);
+    return BLOSC2_ERROR_DATA;
+  }
   int32_t nbytes, cbytes;
   blosc2_cbuffer_sizes(meta->content, &nbytes, &cbytes, NULL);
   if (cbytes != meta->content_len) {
