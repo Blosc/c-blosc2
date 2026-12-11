@@ -2052,6 +2052,26 @@ static inline void wild_copy(uint8_t *out, const uint8_t* from, uint8_t* end) {
 }
 #endif
 
+/* Keep this loop out of the hot decoder. Each memcpy reads only previously
+ * decoded bytes, so its source and destination are disjoint. */
+BLOSCLZ_NOINLINE uint8_t *blosclz_copy_match_grow(
+    uint8_t *op, const uint8_t *ref, int32_t len) {
+  uint8_t *end = op + len;
+  size_t left = (size_t)len;
+  while (left > (size_t)(op - ref)) {
+    size_t available = (size_t)(op - ref);
+    memcpy(op, ref, available);
+    op += available;
+    left -= available;
+    /* Below 2 KiB, keep ref fixed so the copy distance doubles. */
+    if (available >= 2 * 1024) {
+      ref += available;
+    }
+  }
+  memcpy(op, ref, left);
+  return end;
+}
+
 BLOSCLZ_ALWAYS_INLINE uint8_t *blosclz_copy_match_dispatch(
     uint8_t *op, const uint8_t *ref, int32_t len, uint8_t *op_limit) {
 #if defined(__AVX2__)
@@ -2066,7 +2086,6 @@ BLOSCLZ_ALWAYS_INLINE uint8_t *blosclz_copy_match_dispatch(
     }
     return op + len;
   }
-  return blosclz_copy_match_avx2(op, ref, len, op_limit);
 #elif defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64)
 #if defined(__SSSE3__)
   if (len <= 32 && op_limit - op >= 32) {
@@ -2074,12 +2093,27 @@ BLOSCLZ_ALWAYS_INLINE uint8_t *blosclz_copy_match_dispatch(
     return op + len;
   }
 #endif
-  return blosclz_copy_match_sse2(op, ref, len, op_limit);
 #elif defined(__aarch64__) || defined(_M_ARM64)
   if (len <= 32 && op_limit - op >= 32) {
     blosclz_copy_short_match(op, ref, len);
     return op + len;
   }
+#endif
+
+  /* Growing the distance avoids repeatedly loading just-written bytes on long,
+   * nearby matches. The SIMD paths already fill 1-, 2-, and 4-byte patterns. */
+  if (DECODE_UNLIKELY(len > 4 * 1024)) {
+    ptrdiff_t dist = op - ref;
+    if (dist <= 128 && dist != 1 && dist != 2 && dist != 4) {
+      return blosclz_copy_match_grow(op, ref, len);
+    }
+  }
+
+#if defined(__AVX2__)
+  return blosclz_copy_match_avx2(op, ref, len, op_limit);
+#elif defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64)
+  return blosclz_copy_match_sse2(op, ref, len, op_limit);
+#elif defined(__aarch64__) || defined(_M_ARM64)
   return blosclz_copy_match_neon(op, ref, len, op_limit);
 #else
   if (ref == op - 1) {
