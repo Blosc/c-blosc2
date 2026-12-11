@@ -307,8 +307,8 @@ enum {
   BLOSC2_FLAGS2_KNOWN = BLOSC2_CHUNK_LAYOUT | BLOSC2_SECONDARY_MASK,  //!< all defined secondary-flags bits
 };
 
-/** Writer option for secondary_codec. LZ4HC writes the LZ4 selector on disk. */
-enum { BLOSC2_SECONDARY_LZ4HC = 0x80 | BLOSC2_SECONDARY_LZ4 };
+/** Disable the optional secondary compressor in blosc2_cparams. */
+enum { BLOSC2_NO_CODEC = -1 };
 
 /**
  * @brief Values for different Blosc2 capabilities
@@ -1333,8 +1333,9 @@ typedef struct {
   //!< User defined parameters for the codec
   void *filter_params[BLOSC2_MAX_FILTERS];
   //!< User defined parameters for the filters
-  uint8_t secondary_codec;
-  //!< BLOSC2_SECONDARY_NONE (default), BLOSCLZ, LZ4, LZ4HC, ZLIB or ZSTD (BLOSC2_SECONDARY_*).
+  int16_t secondary_compcode;
+  //!< BLOSC2_NO_CODEC (default), BLOSC_BLOSCLZ (0), BLOSC_LZ4, BLOSC_LZ4HC, BLOSC_ZLIB or BLOSC_ZSTD.
+  //!< Initialize with BLOSC2_CPARAMS_DEFAULTS to disable this stage. Zero selects BloscLZ.
   //!< Uses clevel and applies to the whole chunk before optional encryption.
 } blosc2_cparams;
 
@@ -1347,7 +1348,7 @@ static const blosc2_cparams BLOSC2_CPARAMS_DEFAULTS = {
         {0, 0, 0, 0, 0, BLOSC_SHUFFLE},
         {0, 0, 0, 0, 0, 0},
         NULL, NULL, NULL, 0, 0,
-        NULL, {NULL, NULL, NULL, NULL, NULL, NULL}, BLOSC2_SECONDARY_NONE
+        NULL, {NULL, NULL, NULL, NULL, NULL, NULL}, BLOSC2_NO_CODEC
         };
 
 

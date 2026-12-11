@@ -90,10 +90,11 @@ int blosc2_schunk_get_cparams(blosc2_schunk *schunk, blosc2_cparams **cparams) {
   (*cparams)->use_dict = schunk->use_dict;
   if (schunk->cctx == NULL) {
     (*cparams)->nthreads = blosc2_get_nthreads();
+    (*cparams)->secondary_compcode = BLOSC2_NO_CODEC;
   }
   else {
     (*cparams)->nthreads = (int16_t)schunk->cctx->nthreads;
-    (*cparams)->secondary_codec = schunk->cctx->secondary_codec;
+    (*cparams)->secondary_compcode = schunk->cctx->secondary_compcode;
   }
   return 0;
 }
@@ -300,7 +301,7 @@ static blosc2_schunk* schunk_copy_skeleton(blosc2_schunk *schunk, const blosc2_s
     cparams.compcode = schunk->cctx->compcode;
     cparams.compcode_meta = schunk->cctx->compcode_meta;
     cparams.compcode2 = schunk->cctx->compcode2;
-    cparams.secondary_codec = schunk->cctx->secondary_codec;
+    cparams.secondary_compcode = schunk->cctx->secondary_compcode;
     cparams.splitmode = schunk->cctx->splitmode;
     cparams.use_dict = schunk->cctx->use_dict;
     cparams.blocksize = schunk->cctx->blocksize;
@@ -321,7 +322,7 @@ static blosc2_schunk* schunk_copy_skeleton(blosc2_schunk *schunk, const blosc2_s
   if (cparams.typesize != schunk->typesize ||
       cparams.clevel != schunk->cctx->clevel ||
       cparams.compcode != schunk->cctx->compcode ||
-      cparams.secondary_codec != schunk->cctx->secondary_codec ||
+      cparams.secondary_compcode != schunk->cctx->secondary_compcode ||
       cparams.compcode2 != schunk->cctx->compcode2 ||
       cparams.use_dict != schunk->cctx->use_dict ||
       cparams.blocksize != schunk->cctx->blocksize ||
