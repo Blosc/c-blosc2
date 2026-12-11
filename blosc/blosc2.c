@@ -952,15 +952,15 @@ typedef struct blosc_header_s {
 } blosc_header;
 
 
-/* Writers select an encoder by codec ID. The header identifies its decoder. */
-static int secondary_selector(int compcode) {
-  switch (compcode) {
-    case BLOSC2_NO_CODEC: return BLOSC2_SECONDARY_NONE;
-    case BLOSC_BLOSCLZ: return BLOSC2_SECONDARY_BLOSCLZ;
-    case BLOSC_LZ4:
-    case BLOSC_LZ4HC: return BLOSC2_SECONDARY_LZ4;
-    case BLOSC_ZLIB: return BLOSC2_SECONDARY_ZLIB;
-    case BLOSC_ZSTD: return BLOSC2_SECONDARY_ZSTD;
+/* LZ4 and LZ4HC share a decoder and therefore a chunk selector. */
+static int secondary_selector(blosc2_second_codec codec) {
+  switch (codec) {
+    case BLOSC2_SECOND_CODEC_NONE: return BLOSC2_SECONDARY_NONE;
+    case BLOSC2_SECOND_CODEC_BLOSCLZ: return BLOSC2_SECONDARY_BLOSCLZ;
+    case BLOSC2_SECOND_CODEC_LZ4:
+    case BLOSC2_SECOND_CODEC_LZ4HC: return BLOSC2_SECONDARY_LZ4;
+    case BLOSC2_SECOND_CODEC_ZLIB: return BLOSC2_SECONDARY_ZLIB;
+    case BLOSC2_SECOND_CODEC_ZSTD: return BLOSC2_SECONDARY_ZSTD;
     default: return BLOSC2_ERROR_CODEC_PARAM;
   }
 }
@@ -2141,7 +2141,7 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
     ctbytes += cbytes;
   }  /* Closes j < nstreams */
 
-  if (wrap_active && context->secondary_compcode == BLOSC2_NO_CODEC) {
+  if (wrap_active && context->second_codec == BLOSC2_SECOND_CODEC_NONE) {
     /* Feed the block's inner bytes through the outer codec.  For VL blocks the stream size
        header stays cleartext (hdr) and only the cdata is enveloped, handed to the codec as
        AAD.  The outer output may exceed the inner size, so it lands in scratch first. */
@@ -4077,7 +4077,7 @@ static int compress_primary(blosc2_context* context) {
     // Check whether we have a run for the whole chunk
     int dict_training = context->use_dict && (context->dict_cdict == NULL);
     int start_csizes = context->header_overhead + 4 * context->nblocks;
-    if ((!context->compcode2 || context->secondary_compcode == BLOSC2_NO_CODEC) &&
+    if ((!context->compcode2 || context->second_codec == BLOSC2_SECOND_CODEC_NONE) &&
         !dict_training && ntbytes == (int)(start_csizes + nstreams * sizeof(int32_t))) {
       if (context->compcode2 != 0) {
         /* Whole-chunk zero runs would become a codec-free special value, bypassing the outer codec; refuse. */
@@ -4141,7 +4141,7 @@ static int reorder_blocks_output(blosc2_context* context);
  * every block has succeeded and the complete candidate is strictly smaller. */
 static int secondary_candidate(blosc2_context* ctx, const uint8_t* src, int32_t size,
                                uint8_t* dst, int32_t capacity) {
-  const uint8_t selector = (uint8_t)secondary_selector(ctx->secondary_compcode);
+  const uint8_t selector = (uint8_t)secondary_selector(ctx->second_codec);
   const bool vl = (ctx->blosc2_flags2 & BLOSC2_VL_BLOCKS) != 0;
   const int hdr = vl ? 4 : 0;
   const uint8_t* starts = src + BLOSC_EXTENDED_HEADER_LENGTH;
@@ -4164,23 +4164,23 @@ static int secondary_candidate(blosc2_context* ctx, const uint8_t* src, int32_t 
     const char* input = (const char*)src + start + hdr;
     char* output = (char*)dst + pos;
     int n;
-    switch (ctx->secondary_compcode) {
-      case BLOSC_BLOSCLZ:
+    switch (ctx->second_codec) {
+      case BLOSC2_SECOND_CODEC_BLOSCLZ:
         n = blosclz_compress(ctx->clevel, input, len, output, cap < len ? cap : len, ctx);
         break;
-      case BLOSC_LZ4:
+      case BLOSC2_SECOND_CODEC_LZ4:
         n = LZ4_compress_fast(input, output, len, cap, 10 - ctx->clevel);
         break;
-      case BLOSC_LZ4HC:
+      case BLOSC2_SECOND_CODEC_LZ4HC:
         n = LZ4_compress_HC(input, output, len, cap, ctx->clevel);
         break;
 #if defined(HAVE_ZLIB)
-      case BLOSC_ZLIB:
+      case BLOSC2_SECOND_CODEC_ZLIB:
         n = zlib_wrap_compress(input, len, output, cap, ctx->clevel);
         break;
 #endif
 #if defined(HAVE_ZSTD)
-      case BLOSC_ZSTD: {
+      case BLOSC2_SECOND_CODEC_ZSTD: {
         size_t written = ZSTD_compress(output, cap, input, len, zstd_level(ctx->clevel));
         n = ZSTD_isError(written) ? 0 : (int)written;
         break;
@@ -4226,7 +4226,7 @@ static int wrap_selected_chunk(blosc2_context* ctx, const uint8_t* src, int32_t 
 }
 
 static int blosc_compress_context(blosc2_context* ctx) {
-  if (ctx->secondary_compcode == BLOSC2_NO_CODEC || (ctx->header_flags & BLOSC_MEMCPYED) ||
+  if (ctx->second_codec == BLOSC2_SECOND_CODEC_NONE || (ctx->header_flags & BLOSC_MEMCPYED) ||
       (ctx->use_dict && !ctx->dict_cdict) || (ctx->blosc2_flags & BLOSC2_INSTR_CODEC)) {
     return compress_primary(ctx);
   }
@@ -4354,7 +4354,7 @@ static int blosc1_format_check(const blosc2_context* context) {
       return BLOSC2_ERROR_FILTER_PIPELINE;
     }
   }
-  if (context->secondary_compcode != BLOSC2_NO_CODEC || context->use_dict || (context->blosc2_flags2 & BLOSC2_VL_BLOCKS)) {
+  if (context->second_codec != BLOSC2_SECOND_CODEC_NONE || context->use_dict || (context->blosc2_flags2 & BLOSC2_VL_BLOCKS)) {
     BLOSC_TRACE_ERROR("Secondary compression, dictionaries and variable-length blocks require Blosc2 chunks.");
     return BLOSC2_ERROR_INVALID_PARAM;
   }
@@ -7518,7 +7518,6 @@ static void blosc2_init_locked(void) {
   /* Create a global context */
   g_global_context = (blosc2_context*)my_malloc(sizeof(blosc2_context));
   memset(g_global_context, 0, sizeof(blosc2_context));
-  g_global_context->secondary_compcode = BLOSC2_NO_CODEC;
   g_global_context->nthreads = g_nthreads;
   g_global_context->new_nthreads = g_nthreads;
   blosc2_pthread_mutex_init(&g_global_context->nchunk_mutex, NULL);
@@ -7876,11 +7875,11 @@ blosc2_context* blosc2_create_cctx(blosc2_cparams cparams) {
   /* Early, so that the cleanup at `failed` can always destroy it */
   blosc2_pthread_mutex_init(&context->nchunk_mutex, NULL);
   context->do_compress = 1;   /* meant for compression */
-  int selector = secondary_selector(cparams.secondary_compcode);
+  int selector = secondary_selector(cparams.second_codec);
   if (selector < 0 || check_secondary_format((uint8_t)selector) < 0) {
     goto failed;
   }
-  context->secondary_compcode = cparams.secondary_compcode;
+  context->second_codec = cparams.second_codec;
   context->use_dict = cparams.use_dict;
   if (cparams.instr_codec) {
     context->blosc2_flags = BLOSC2_INSTR_CODEC;
@@ -8109,7 +8108,6 @@ blosc2_context* blosc2_create_dctx(blosc2_dparams dparams) {
 
   /* Populate the context, using zeros as default values */
   memset(context, 0, sizeof(blosc2_context));
-  context->secondary_compcode = BLOSC2_NO_CODEC;
   context->do_compress = 0;   /* Meant for decompression */
 
   context->nthreads = dparams.nthreads;
@@ -8260,7 +8258,7 @@ int blosc2_ctx_get_cparams(blosc2_context *ctx, blosc2_cparams *cparams) {
   cparams->compcode = ctx->compcode;
   cparams->compcode_meta = ctx->compcode_meta;
   cparams->compcode2 = ctx->compcode2;
-  cparams->secondary_compcode = ctx->secondary_compcode;
+  cparams->second_codec = ctx->second_codec;
   cparams->clevel = ctx->clevel;
   cparams->use_dict = ctx->use_dict;
   cparams->instr_codec = ctx->blosc2_flags & BLOSC2_INSTR_CODEC;

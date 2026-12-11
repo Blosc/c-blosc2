@@ -307,8 +307,15 @@ enum {
   BLOSC2_FLAGS2_KNOWN = BLOSC2_CHUNK_LAYOUT | BLOSC2_SECONDARY_MASK,  //!< all defined secondary-flags bits
 };
 
-/** Disable the optional secondary compressor in blosc2_cparams. */
-enum { BLOSC2_NO_CODEC = -1 };
+/** Optional encoder applied after the primary codec. Enabled values are outside the 8-bit codec ID range. */
+typedef enum {
+  BLOSC2_SECOND_CODEC_NONE = 0,
+  BLOSC2_SECOND_CODEC_BLOSCLZ = 256,
+  BLOSC2_SECOND_CODEC_LZ4,
+  BLOSC2_SECOND_CODEC_LZ4HC,
+  BLOSC2_SECOND_CODEC_ZLIB,
+  BLOSC2_SECOND_CODEC_ZSTD,
+} blosc2_second_codec;
 
 /**
  * @brief Values for different Blosc2 capabilities
@@ -1333,10 +1340,9 @@ typedef struct {
   //!< User defined parameters for the codec
   void *filter_params[BLOSC2_MAX_FILTERS];
   //!< User defined parameters for the filters
-  int16_t secondary_compcode;
-  //!< BLOSC2_NO_CODEC (default), BLOSC_BLOSCLZ (0), BLOSC_LZ4, BLOSC_LZ4HC, BLOSC_ZLIB or BLOSC_ZSTD.
-  //!< Initialize with BLOSC2_CPARAMS_DEFAULTS to disable this stage. Zero selects BloscLZ.
-  //!< Uses clevel and applies to the whole chunk before optional encryption.
+  blosc2_second_codec second_codec;
+  //!< Optional codec applied to the primary codec's output before encryption (0 = disabled).
+  //!< Uses the same clevel. The writer keeps the result only if the whole chunk shrinks.
 } blosc2_cparams;
 
 /**
@@ -1348,7 +1354,7 @@ static const blosc2_cparams BLOSC2_CPARAMS_DEFAULTS = {
         {0, 0, 0, 0, 0, BLOSC_SHUFFLE},
         {0, 0, 0, 0, 0, 0},
         NULL, NULL, NULL, 0, 0,
-        NULL, {NULL, NULL, NULL, NULL, NULL, NULL}, BLOSC2_NO_CODEC
+        NULL, {NULL, NULL, NULL, NULL, NULL, NULL}, BLOSC2_SECOND_CODEC_NONE
         };
 
 
