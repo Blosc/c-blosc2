@@ -112,7 +112,7 @@ static int segment_cmp(const uint8_t* a, size_t alen, const uint8_t* b, size_t b
     return 0;
 }
 
-static path_trie_node* node_get_child(path_trie_node* node, const uint8_t* segment, size_t segment_length) {
+static path_trie_node* node_get_child(const path_trie_node* node, const uint8_t* segment, size_t segment_length) {
     assert(node != NULL);
     assert(segment != NULL);
     assert(segment_length > 0);
@@ -490,14 +490,10 @@ path_trie_node* path_trie_find(const path_trie* trie, const uint8_t* key) {
     return node;
 }
 
-int path_trie_get(const path_trie* trie, const uint8_t* key, void** value) {
-    assert(trie != NULL);
-    assert(trie->root != NULL);
-    assert(key != NULL);
+int path_trie_get_from_node(const path_trie_node* node, void** value) {
     assert(value != NULL);
     *value = NULL;
 
-    path_trie_node* node = path_trie_find(trie, key);
     if (node == NULL) return BLOSC2_ERROR_NOT_FOUND;
 
     if (node->type == NODE_LEAF) {
@@ -510,6 +506,41 @@ int path_trie_get(const path_trie* trie, const uint8_t* key, void** value) {
     }
     /* A group (ROOT/STRUCTURAL) does not hold a value */
     return BLOSC2_ERROR_NOT_FOUND;
+}
+
+int path_trie_get_from_node_relative(const path_trie_node* node,
+                                     const uint8_t* relative_path, void** value) {
+    if (value == NULL) return BLOSC2_ERROR_NULL_POINTER;
+    *value = NULL;
+    if (relative_path == NULL) return BLOSC2_ERROR_NULL_POINTER;
+    if (relative_path[0] == '\0') return BLOSC2_ERROR_INVALID_PARAM;
+
+    size_t pos = 0, length = 0;
+    const uint8_t* segment = NULL;
+    /* Validate the entire path, even if an earlier segment does not exist. */
+    while ((segment = next_segment(relative_path, &pos, &length)) != NULL) {
+        if ((length == 1 && segment[0] == '.') ||
+            (length == 2 && segment[0] == '.' && segment[1] == '.'))
+            return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    if (node == NULL) return BLOSC2_ERROR_NOT_FOUND;
+    pos = length = 0;
+    while ((segment = next_segment(relative_path, &pos, &length)) != NULL) {
+        node = node_get_child(node, segment, length);
+        if (node == NULL) return BLOSC2_ERROR_NOT_FOUND;
+    }
+    return path_trie_get_from_node(node, value);
+}
+
+int path_trie_get(const path_trie* trie, const uint8_t* key, void** value) {
+    assert(trie != NULL);
+    assert(trie->root != NULL);
+    assert(key != NULL);
+    assert(value != NULL);
+    *value = NULL;
+
+    path_trie_node* node = path_trie_find(trie, key);
+    return path_trie_get_from_node(node, value);
 }
 
 int path_trie_get_prefix(const path_trie* trie, const uint8_t* prefix, const uint8_t* key, void** value) {

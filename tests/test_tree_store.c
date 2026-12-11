@@ -102,6 +102,48 @@ static char* test_tree_store_new(void) {
     mu_assert("ERROR: New TreeStore should be empty", blosc2_tree_store_get_length(ts) == 0);
     mu_assert("ERROR: New TreeStore should report the current container version",
               blosc2_tree_store_get_version(ts) == 2);
+    blosc2_tree_store* view = NULL;
+    mu_assert("ERROR: Could not create validation view",
+              blosc2_tree_store_get_subtree(ts, (const uint8_t*)"/", &view) == 0);
+    blosc2_tree_store* handles[] = {ts, view};
+    for (size_t i = 0; i < 2; i++) {
+        blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]};
+        blosc2_store_value result = {0};
+        mu_assert("ERROR: Empty get key was accepted",
+                  blosc2_tree_store_get(handles[i], (const uint8_t*)"", &result) == BLOSC2_ERROR_INVALID_PARAM);
+        mu_assert("ERROR: Empty set key was accepted",
+                  blosc2_tree_store_set(handles[i], (const uint8_t*)"", &value) == BLOSC2_ERROR_INVALID_PARAM);
+        mu_assert("ERROR: Empty remove key was accepted",
+                  blosc2_tree_store_remove(handles[i], (const uint8_t*)"") == BLOSC2_ERROR_INVALID_PARAM);
+        mu_assert("ERROR: Empty contains key was accepted",
+                  !blosc2_tree_store_contains_key(handles[i], (const uint8_t*)""));
+        value.schunk = NULL;
+        mu_assert("ERROR: NULL SChunk was accepted",
+                  blosc2_tree_store_set(handles[i], (const uint8_t*)"/data", &value) == BLOSC2_ERROR_INVALID_PARAM);
+        value.tag = BLOSC2_STORE_VALUE_REMOTE;
+        mu_assert("ERROR: Unsupported value type was accepted",
+                  blosc2_tree_store_set(handles[i], (const uint8_t*)"/data", &value) == BLOSC2_ERROR_INVALID_PARAM);
+        uint8_t** names = NULL;
+        size_t count = 0;
+        mu_assert("ERROR: Empty children prefix was accepted",
+                  blosc2_tree_store_get_children(handles[i], (const uint8_t*)"", &names, &count) == BLOSC2_ERROR_INVALID_PARAM);
+        mu_assert("ERROR: Empty descendants prefix was accepted",
+                  blosc2_tree_store_get_descendants(handles[i], (const uint8_t*)"", &names, &count) == BLOSC2_ERROR_INVALID_PARAM);
+        mu_assert("ERROR: NULL list output was accepted",
+                  blosc2_tree_store_get_children(handles[i], (const uint8_t*)"/", NULL, &count) == BLOSC2_ERROR_NULL_POINTER);
+        mu_assert("ERROR: NULL descendants prefix was accepted",
+                  blosc2_tree_store_get_descendants(handles[i], NULL, &names, &count) == BLOSC2_ERROR_NULL_POINTER);
+        mu_assert("ERROR: Empty export path was accepted",
+                  blosc2_tree_store_to_b2z(handles[i], (const uint8_t*)"") == BLOSC2_ERROR_INVALID_PARAM);
+        mu_assert("ERROR: NULL export path was accepted",
+                  blosc2_tree_store_to_b2d(handles[i], NULL) == BLOSC2_ERROR_NULL_POINTER);
+        mu_assert("ERROR: Empty walker root was accepted",
+                  blosc2_tree_store_walker_new(handles[i], (const uint8_t*)"", true) == NULL);
+        blosc2_tree_store_walker* walker = blosc2_tree_store_walker_new(handles[i], NULL, true);
+        mu_assert("ERROR: NULL walker root did not default to root", walker != NULL);
+        blosc2_tree_store_walker_free(walker);
+    }
+    blosc2_tree_store_free(view);
     return EXIT_SUCCESS;
 }
 
@@ -388,6 +430,108 @@ static char* test_store_storage_meta_abort(void) {
     return EXIT_SUCCESS;
 }
 
+static char* s_check_walker_container(blosc2_tree_store* store,
+                                      blosc2_tree_store_walker* walker, const uint8_t* relative, bool owned,
+                                      size_t* values) {
+    blosc2_store_value actual = {0}, expected = {0};
+    const uint8_t* key = blosc2_tree_store_walker_get_current_path(walker);
+    char full[256];
+    const uint8_t* suffix = relative;
+    while (*suffix == '/') suffix++;
+    snprintf(full, sizeof(full), "%s%s%s", (const char*)key,
+             *suffix != '\0' && strcmp((const char*)key, "/") != 0 ? "/" : "",
+             (const char*)suffix);
+    int expected_rc = blosc2_tree_store_get(store, (const uint8_t*)full, &expected);
+    int rc = blosc2_tree_store_walker_get_container(walker, relative, &actual);
+    mu_assert("ERROR: Walker result differs from get()", rc == expected_rc);
+    if (rc == BLOSC2_ERROR_NOT_FOUND) {
+        mu_assert("ERROR: Group node returned a container",
+                  actual.schunk == NULL && !actual.needs_free);
+        size_t count = 0;
+        const uint8_t* const* leaves = blosc2_tree_store_walker_get_leaf_nodes(walker, &count);
+        for (size_t i = 0; i < count; i++) {
+            char* error = s_check_walker_container(store, walker, leaves[i], owned, values);
+            if (error != NULL) return error;
+        }
+        return EXIT_SUCCESS;
+    }
+    mu_assert("ERROR: Could not retrieve walker container", rc == 0);
+    mu_assert("ERROR: Walker container has wrong type",
+              actual.tag == BLOSC2_STORE_VALUE_SCHUNK && actual.schunk != NULL);
+    mu_assert("ERROR: Walker container has wrong ownership", actual.needs_free == owned);
+    if (!owned)
+        mu_assert("ERROR: Sparse walker did not return borrowed SChunk",
+                  actual.schunk == expected.schunk);
+    uint8_t actual_bytes[4], expected_bytes[4];
+    mu_assert("ERROR: Could not decompress walker container",
+              blosc2_schunk_decompress_chunk(actual.schunk, 0, actual_bytes, sizeof(actual_bytes)) == 4);
+    mu_assert("ERROR: Could not decompress expected container",
+              blosc2_schunk_decompress_chunk(expected.schunk, 0, expected_bytes, sizeof(expected_bytes)) == 4);
+    mu_assert("ERROR: Walker returned wrong contents",
+              memcmp(actual_bytes, expected_bytes, sizeof(actual_bytes)) == 0);
+    blosc2_store_value_free(&actual);
+    blosc2_store_value_free(&expected);
+    (*values)++;
+    return EXIT_SUCCESS;
+}
+
+static char* s_check_walk(blosc2_tree_store* store, const uint8_t* root,
+                          size_t expected_values, bool owned, bool topdown) {
+    blosc2_tree_store_walker* walker = blosc2_tree_store_walker_new(store, root, topdown);
+    mu_assert("ERROR: Could not create container walker", walker != NULL);
+    blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]};
+    mu_assert("ERROR: Walker returned value before first next",
+              blosc2_tree_store_walker_get_container(walker, (const uint8_t*)"/", &value) == BLOSC2_ERROR_NOT_FOUND);
+    mu_assert("ERROR: Walker did not clear output", value.schunk == NULL);
+    mu_assert("ERROR: Walker accepted NULL value",
+              blosc2_tree_store_walker_get_container(walker, (const uint8_t*)"/", NULL) == BLOSC2_ERROR_NULL_POINTER);
+    mu_assert("ERROR: Walker accepted NULL relative path",
+              blosc2_tree_store_walker_get_container(walker, NULL, &value) == BLOSC2_ERROR_NULL_POINTER);
+    mu_assert("ERROR: Walker accepted empty relative path",
+              blosc2_tree_store_walker_get_container(walker, (const uint8_t*)"", &value) == BLOSC2_ERROR_INVALID_PARAM);
+    size_t values = 0;
+    while (blosc2_tree_store_walker_next(walker)) {
+        const uint8_t* current = blosc2_tree_store_walker_get_current_path(walker);
+        if (topdown && strcmp((const char*)current, "/") == 0) {
+            size_t extra = 0;
+            const uint8_t* descendant = root == NULL
+                                           ? (const uint8_t*)"key0/data1"
+                                           : (const uint8_t*)"data1";
+            mu_assert("ERROR: Relative descendant lookup failed",
+                      s_check_walker_container(store, walker, descendant, owned, &extra) == NULL);
+            const uint8_t* slashed = root == NULL
+                                        ? (const uint8_t*)"/key0//data1/"
+                                        : (const uint8_t*)"///data1/";
+            mu_assert("ERROR: Slash-prefixed descendant lookup failed",
+                      s_check_walker_container(store, walker, slashed, owned, &extra) == NULL);
+            mu_assert("ERROR: Relative descendant lookups returned no values", extra == 2);
+            if (root == NULL) {
+                mu_assert("ERROR: Embedded or indexed descendant lookup failed",
+                          s_check_walker_container(store, walker,
+                              (const uint8_t*)"key0/data0", owned, &extra) == NULL);
+            }
+            mu_assert("ERROR: Missing descendant did not return NOT_FOUND",
+                      blosc2_tree_store_walker_get_container(walker,
+                          (const uint8_t*)"missing/data", &value) == BLOSC2_ERROR_NOT_FOUND);
+            mu_assert("ERROR: Walker allowed parent navigation",
+                      blosc2_tree_store_walker_get_container(walker,
+                          (const uint8_t*)"../data1", &value) == BLOSC2_ERROR_INVALID_PARAM);
+        }
+        char* error = s_check_walker_container(store, walker, (const uint8_t*)"/", owned, &values);
+        if (error != NULL) {
+            blosc2_tree_store_walker_free(walker);
+            return error;
+        }
+    }
+    mu_assert("ERROR: Walker visited wrong number of values", values == expected_values);
+    mu_assert("ERROR: Exhausted walker returned value",
+              blosc2_tree_store_walker_get_container(walker, (const uint8_t*)"/", &value) == BLOSC2_ERROR_NOT_FOUND);
+    mu_assert("ERROR: Exhausted walker did not clear output",
+              value.schunk == NULL && !value.needs_free);
+    blosc2_tree_store_walker_free(walker);
+    return EXIT_SUCCESS;
+}
+
 static char* test_tree_store_walk(void) {
     mu_assert("ERROR: Could not create a TreeStore", s_new_store() == NULL);
     mu_assert("ERROR: Could not set keys", s_set_keys() == 0);
@@ -395,6 +539,10 @@ static char* test_tree_store_walk(void) {
     blosc2_tree_store_walker* walker = blosc2_tree_store_walker_new(ts, NULL, true);
     mu_assert("ERROR: Could not create blosc2_tree_store_walker", walker != NULL);
 
+    blosc2_store_value value = {0};
+    mu_assert("ERROR: NULL walker accepted",
+              blosc2_tree_store_walker_get_container(NULL, (const uint8_t*)"/", &value) == BLOSC2_ERROR_NULL_POINTER);
+    size_t values = 0;
     while (blosc2_tree_store_walker_next(walker)) {
 
         const uint8_t* current_path = blosc2_tree_store_walker_get_current_path(walker);
@@ -407,6 +555,11 @@ static char* test_tree_store_walk(void) {
         size_t struct_size = 0;
         const uint8_t* const* struct_nodes = blosc2_tree_store_walker_get_group_nodes(walker, &struct_size);
         mu_assert("ERROR: Could not get structural nodes", struct_size == 0 || struct_nodes != NULL);
+        char* error = s_check_walker_container(ts, walker, (const uint8_t*)"/", false, &values);
+        if (error != NULL) {
+            blosc2_tree_store_walker_free(walker);
+            return error;
+        }
 
         //printf("[ '%s', [", (char*)current_path);
         //for (size_t i = 0; i < struct_size; i+=1) {
@@ -419,9 +572,75 @@ static char* test_tree_store_walk(void) {
         //printf("] ]\n");
     }
     blosc2_tree_store_walker_free(walker);
+    mu_assert("ERROR: Memory walk missed values", values == KEYS_LENGTH);
+    mu_assert("ERROR: Post-order memory walk failed",
+              s_check_walk(ts, NULL, KEYS_LENGTH, false, false) == NULL);
+
+    void* buffer = NULL;
+    size_t size = 0;
+    mu_assert("ERROR: Could not serialize walker source",
+              blosc2_tree_store_to_buffer(ts, &buffer, &size) == 0);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    mu_assert("ERROR: Could not open walker buffer",
+              blosc2_tree_store_from_buffer(&ts, buffer, size) == 0);
+    char* error = s_check_walk(ts, NULL, KEYS_LENGTH, true, true);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    free(buffer);
+    if (error != NULL) return error;
 
     return EXIT_SUCCESS;
 }
+
+static char* s_test_tree_store_walk_disk(bool b2d) {
+    disk_store_is_b2d = b2d;
+    snprintf(disk_store_path, sizeof(disk_store_path), "tree_walk_%ld.%s",
+             (long)GETPID(), b2d ? "b2d" : "b2z");
+    mu_assert("ERROR: Could not create disk walker source",
+              blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path,
+                                     BLOSC2_STORE_OPEN_MODE_WRONLY) == 0);
+    mu_assert("ERROR: Could not disable embedding", blosc2_tree_store_set_threshold(ts, -1) == 0);
+    mu_assert("ERROR: Could not populate disk walker source", s_set_keys() == 0);
+    blosc2_tree_store_walker* writer = blosc2_tree_store_walker_new(ts, hierarchical_keys[0], true);
+    mu_assert("ERROR: Could not create WRONLY walker", writer != NULL);
+    mu_assert("ERROR: Could not advance WRONLY walker", blosc2_tree_store_walker_next(writer));
+    blosc2_store_value value = {0};
+    mu_assert("ERROR: Walker bypassed WRONLY restriction",
+              blosc2_tree_store_walker_get_container(writer, (const uint8_t*)"/", &value) == BLOSC2_ERROR_INVALID_PARAM);
+    mu_assert("ERROR: WRONLY walker returned a container", value.schunk == NULL);
+    blosc2_tree_store_walker_free(writer);
+    mu_assert("ERROR: Could not enable embedding", blosc2_tree_store_set_threshold(ts, INT64_MAX) == 0);
+    value = (blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]};
+    mu_assert("ERROR: Could not embed walker-excluded value",
+              blosc2_tree_store_set(ts, hierarchical_keys[0], &value) == 0);
+    mu_assert("ERROR: Could not close disk walker source", blosc2_tree_store_close(ts) == 0);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    const blosc2_store_open_mode modes[] = {BLOSC2_STORE_OPEN_MODE_RDONLY, BLOSC2_STORE_OPEN_MODE_RDWR};
+    for (size_t m = 0; m < 2; m++) {
+        mu_assert("ERROR: Could not reopen walker source",
+                  blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, modes[m]) == 0);
+        for (int topdown = 0; topdown < 2; topdown++) {
+            mu_assert("ERROR: Disk walk failed",
+                      s_check_walk(ts, NULL, KEYS_LENGTH - 1, true, topdown != 0) == NULL);
+            blosc2_tree_store* view = NULL;
+            mu_assert("ERROR: Could not create disk walker view",
+                      blosc2_tree_store_get_subtree(ts, (const uint8_t*)"/key2", &view) == 0);
+            char* error = s_check_walk(view, (const uint8_t*)"/", 10, true, topdown != 0);
+            blosc2_tree_store_free(view);
+            if (error != NULL) return error;
+        }
+        mu_assert("ERROR: Leaf-rooted disk walk failed",
+                  s_check_walk(ts, hierarchical_keys[1], 1, true, true) == NULL);
+        blosc2_tree_store_free(ts);
+        ts = NULL;
+    }
+    return EXIT_SUCCESS;
+}
+
+static char* test_tree_store_walk_b2d(void) { return s_test_tree_store_walk_disk(true); }
+static char* test_tree_store_walk_b2z(void) { return s_test_tree_store_walk_disk(false); }
 
 static char* s_test_tree_store_views(int backend) {
     if (backend == 0) {
@@ -757,6 +976,8 @@ static char* s_run_tests(void) {
     RUN_TEST(test_tree_store_b2z);
     RUN_TEST(test_store_storage_meta_abort);
     RUN_TEST(test_tree_store_walk);
+    RUN_TEST(test_tree_store_walk_b2d);
+    RUN_TEST(test_tree_store_walk_b2z);
     return EXIT_SUCCESS;
 }
 

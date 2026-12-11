@@ -11,6 +11,7 @@
 #include "embed-store-private.h"
 #include "string_manipulation.h"
 #include <utils/msgpack.h>
+#include <utils/stores.h>
 #include <inttypes.h>
 
 #include <sys/stat.h>
@@ -125,15 +126,11 @@ static int s_embed_load_value(const embed_store_private* es, b2_es_value* value,
             BLOSC_TRACE_ERROR("Could not load local SChunk");
             return rc;
         }
-        item->tag = BLOSC2_STORE_VALUE_SCHUNK;
-        item->schunk = schunk;
-        item->needs_free = true;
+        blosc2_store_value_set_schunk(item, schunk, true);
         break;
     case BLOSC2_STORE_VALUE_REMOTE:
-        item->tag = BLOSC2_STORE_VALUE_REMOTE;
-        item->remote.urlbase = value->f_remote.urlbase;
-        item->remote.path = value->f_remote.path;
-        item->needs_free = false;  // borrowed from the store
+        blosc2_store_value_set_remote(item,
+            value->f_remote.urlbase, value->f_remote.path, false);
         break;
     default:
         BLOSC_TRACE_ERROR("Invalid value tag found");

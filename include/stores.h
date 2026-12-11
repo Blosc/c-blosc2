@@ -20,6 +20,16 @@
 #define BLOSC_STORES_H
 
 #include "blosc2.h"
+#include <assert.h>
+
+#if defined(_MSC_VER)
+#define BLOSC2_ALWAYS_INLINE static __forceinline
+#elif defined(__clang__) || defined(__GNUC__)
+/* Includes MinGW, which uses GCC or Clang. */
+#define BLOSC2_ALWAYS_INLINE static inline __attribute__((__always_inline__))
+#else
+#define BLOSC2_ALWAYS_INLINE static inline
+#endif
 
 typedef enum {
     BLOSC2_STORE_VALUE_SCHUNK,
@@ -45,6 +55,28 @@ typedef struct {
                       //!< and is responsible for releasing them with blosc2_store_value_free();
                       //!< if false, the store owns them.
 }blosc2_store_value;
+
+BLOSC2_ALWAYS_INLINE
+void blosc2_store_value_set_schunk(blosc2_store_value* value, blosc2_schunk* schunk, bool needs_free) {
+    assert(value != NULL);
+    assert(schunk != NULL);
+
+    value->tag  = BLOSC2_STORE_VALUE_SCHUNK;
+    value->schunk = schunk;
+    value->needs_free = needs_free;
+}
+
+BLOSC2_ALWAYS_INLINE
+void blosc2_store_value_set_remote(blosc2_store_value* value, uint8_t* urlbase, uint8_t* path, bool needs_free) {
+    assert(value != NULL);
+    assert(urlbase != NULL);
+    assert(path != NULL);
+
+    value->tag = BLOSC2_STORE_VALUE_REMOTE;
+    value->remote.urlbase = urlbase;
+    value->remote.path = path;
+    value->needs_free = needs_free;
+}
 
 /**
  * @brief Releases a value produced by any get()/iterator.
@@ -831,6 +863,8 @@ BLOSC_EXPORT int64_t blosc2_tree_store_get_threshold(const blosc2_tree_store* ts
  */
 BLOSC_EXPORT int blosc2_tree_store_get_version(const blosc2_tree_store* tstore);
 
+BLOSC_EXPORT blosc2_store_open_mode blosc2_tree_store_get_open_mode(const blosc2_tree_store* tstore);
+
 /**
  * @brief Serialize a sparse memory owner to a newly allocated ZIP buffer.
  *
@@ -968,5 +1002,26 @@ BLOSC_EXPORT const uint8_t* const* blosc2_tree_store_walker_get_group_nodes(cons
  * Ownership and validity are as in blosc2_tree_store_walker_get_group_nodes().
  */
 BLOSC_EXPORT const uint8_t* const* blosc2_tree_store_walker_get_leaf_nodes(const blosc2_tree_store_walker* walker, size_t* size);
+
+/**
+ * @brief Retrieve a descendant's value starting at the walker's current node.
+ *
+ * @param walker Walker positioned by a successful next().
+ * @param relative_leaf Nonempty path relative to the current node, not to the
+ * owner's root. Leading and repeated '/' separators are ignored. A slash-only
+ * path addresses the current node itself. NULL, empty paths and '.'/'..' segments
+ * are rejected; parent navigation is not supported.
+ * @param value Output value, cleared on failure. Release successful results with
+ * blosc2_store_value_free(); sparse SChunks are borrowed, disk/buffer reads owned.
+ * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND for a group node or when
+ * no node is current, or another negative error code. WRONLY owners are rejected.
+ *
+ * Names from walker_get_leaf_nodes() may be passed directly; paths such as
+ * "subgroup/data" are also accepted. Trie lookup starts at the current node,
+ * without traversing from the root. This also applies to walkers over views.
+ * Embedded-only descendants can be retrieved by path but are not enumerated
+ * by the indexed walker.
+ */
+BLOSC_EXPORT int blosc2_tree_store_walker_get_container(const blosc2_tree_store_walker* walker, const uint8_t* relative_leaf, blosc2_store_value* value);
 
 #endif //BLOSC_STORES_H

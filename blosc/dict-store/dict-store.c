@@ -129,11 +129,6 @@ static int s_get_key_from_disk_inplace(uint8_t* filename) {
     return rc;
 }
 
-static void s_blosc2_store_value_set_schunk(blosc2_store_value* item, blosc2_schunk* schunk) {
-    item->tag = BLOSC2_STORE_VALUE_SCHUNK;
-    item->schunk = schunk;
-}
-
 static int s_ensure_meta_in_estore(blosc2_embed_store* estore, const char* name);
 
 static int s_estore_new(dict_store* dstore) {
@@ -189,8 +184,7 @@ static int s_get_mem_contiguous(const dict_store *ds, b2_ds_value* value, blosc2
     if (schunk == NULL) {
         return BLOSC2_ERROR_MEMORY_ALLOC;
     }
-    s_blosc2_store_value_set_schunk(item, schunk);
-    item->needs_free = true;
+    blosc2_store_value_set_schunk(item, schunk, true);
     return BLOSC2_ERROR_SUCCESS;
 }
 
@@ -234,8 +228,7 @@ static int s_get_b2x(const dict_store *ds, b2_ds_value* value, blosc2_store_valu
         BLOSC_TRACE_ERROR("Could not open schunk at file %s with offset %" PRId64 "", (const char*)path, offset);
         error_code = BLOSC2_ERROR_FILE_OPEN;
     } else {
-        s_blosc2_store_value_set_schunk(item, schunk);
-        item->needs_free = true;
+        blosc2_store_value_set_schunk(item, schunk, true);
     }
     if (free_path) free((void*)path);
     return error_code;
@@ -248,8 +241,7 @@ static int s_get_from_value(const dict_store* ds, b2_ds_value* value, blosc2_sto
     int rc = BLOSC2_ERROR_SUCCESS;
     switch (ds->store_storage.storage_type) {
     case BLOSC2_STORE_SPARSE:
-        s_blosc2_store_value_set_schunk(item, value->f_mem.schunk);
-        item->needs_free = false;  // borrowed from the caller
+        blosc2_store_value_set_schunk(item, value->f_mem.schunk, false);
         break;
     case BLOSC2_STORE_CONTIGUOUS:
         rc = s_get_mem_contiguous(ds, value, item);
@@ -288,10 +280,8 @@ static int s_set_b2x(dict_store* ds, const uint8_t* key, blosc2_schunk* schunk) 
         }
     }
 
-    blosc2_store_value store_value = {
-        .tag = BLOSC2_STORE_VALUE_SCHUNK,
-        .schunk = schunk,
-    };
+    blosc2_store_value store_value = {0};
+    blosc2_store_value_set_schunk(&store_value, schunk, false);
     b2_store_persistence_write_target target;
     rc = b2_store_persistence_write(&ds->store_storage, key, localpath,
                                 &store_value, &target);

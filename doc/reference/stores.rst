@@ -200,3 +200,5 @@ TreeStore
 .. doxygenfunction:: blosc2_tree_store_walker_get_group_nodes
 
 .. doxygenfunction:: blosc2_tree_store_walker_get_leaf_nodes
+
+.. doxygenfunction:: blosc2_tree_store_walker_get_container

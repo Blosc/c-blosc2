@@ -114,6 +114,13 @@ void path_trie_destroy(path_trie* trie);
 
 path_trie_node* path_trie_find(const path_trie* trie, const uint8_t* key);
 int path_trie_get(const path_trie* trie, const uint8_t* key, void** value);
+/* Borrow the node's value; NULL nodes and group nodes return NOT_FOUND. */
+int path_trie_get_from_node(const path_trie_node* node, void** value);
+/* Resolve relative_path from node, never from the trie root. Leading/repeated
+ * slashes are ignored; slash-only paths address node itself. Reject NULL,
+ * empty paths and '.'/'..' segments. The returned value is borrowed. */
+int path_trie_get_from_node_relative(const path_trie_node* node,
+                                     const uint8_t* relative_path, void** value);
 int path_trie_get_prefix(const path_trie* trie, const uint8_t* prefix, const uint8_t* key, void** value);
 
 // The key is borrowed; the value is copied (value_size bytes) into the trie.
