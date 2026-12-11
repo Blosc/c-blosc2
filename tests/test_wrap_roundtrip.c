@@ -972,14 +972,15 @@ static char* test_schunk_wrapped_vl_reopen(void) {
 
 
 static const struct {
-  int16_t codec;
+  blosc2_second_codec second_codec;
+  int codec;
   uint8_t header_bits;
 } secondary_cases[] = {
-    {BLOSC_BLOSCLZ, 0x04},
-    {BLOSC_LZ4,     0x08},
-    {BLOSC_LZ4HC,   0x08},
-    {BLOSC_ZLIB,    0x10},
-    {BLOSC_ZSTD,    0x14},
+    {BLOSC2_SECOND_CODEC_BLOSCLZ,BLOSC_BLOSCLZ, 0x04},
+    {BLOSC2_SECOND_CODEC_LZ4,    BLOSC_LZ4,     0x08},
+    {BLOSC2_SECOND_CODEC_LZ4HC,  BLOSC_LZ4HC,   0x08},
+    {BLOSC2_SECOND_CODEC_ZLIB,   BLOSC_ZLIB,    0x10},
+    {BLOSC2_SECOND_CODEC_ZSTD,   BLOSC_ZSTD,    0x14},
 };
 
 /* A passthrough primary gives us complete control over the secondary's input. */
@@ -989,23 +990,26 @@ static char* test_secondary_codecs(void) {
   uint8_t chunk[capacity];
   const void* blocks[] = {src, src + bs / 4, src + bs / 2};
   const int32_t sizes[] = {bs, bs, bs};
-  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
-  cp.compcode = INNER_LOGGER_CODEC;
-  cp.typesize = 4;
-  cp.blocksize = bs;
-  cp.nthreads = 2;
-  cp.filters[BLOSC2_MAX_FILTERS - 1] = BLOSC_NOFILTER;
-  cp.splitmode = BLOSC_NEVER_SPLIT;
+  blosc2_cparams cp = {.compcode = INNER_LOGGER_CODEC, .clevel = 5, .typesize = 4,
+                      .blocksize = bs, .nthreads = 2, .splitmode = BLOSC_NEVER_SPLIT};
   inner_log_enabled = outer_log_enabled = false;
   const uint8_t reserved[] = {0x0c, 0x18, 0x1c};
-  mu_assert("secondary compression disabled by default", cp.secondary_compcode == BLOSC2_NO_CODEC);
-  const int16_t invalid[] = {-2, 3, 8, 255};
+  mu_assert("second codec disabled by default", BLOSC2_CPARAMS_DEFAULTS.second_codec == BLOSC2_SECOND_CODEC_NONE);
+  mu_assert("omitted second codec disabled", cp.second_codec == BLOSC2_SECOND_CODEC_NONE);
+  for (int i = 0; i < bytes / 4; i++) src[i] = i % 23;
+  blosc2_context* plain = blosc2_create_cctx(cp);
+  mu_assert("create context with omitted second codec", plain != NULL);
+  int plain_size = blosc2_compress_ctx(plain, src, bytes, chunk, capacity);
+  blosc2_free_ctx(plain);
+  mu_assert("omitted second codec writes a plain chunk",
+            plain_size > 0 && (chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_SECONDARY_MASK) == 0);
+  const int invalid[] = {-2, BLOSC_LZ4, BLOSC_ZLIB, 255};
   for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
-    cp.secondary_compcode = invalid[i];
+    cp.second_codec = (blosc2_second_codec)invalid[i];
     mu_assert("reserved secondary encoder", blosc2_create_cctx(cp) == NULL);
   }
   for (size_t c = 0; c < sizeof(secondary_cases) / sizeof(secondary_cases[0]); c++) {
-    cp.secondary_compcode = secondary_cases[c].codec;
+    cp.second_codec = secondary_cases[c].second_codec;
     const char* name;
     if (blosc2_compcode_to_compname(secondary_cases[c].codec, &name) < 0) {
       mu_assert("unavailable secondary encoder", blosc2_create_cctx(cp) == NULL);
@@ -1028,12 +1032,12 @@ static char* test_secondary_codecs(void) {
                 blosc2_vlcompress_ctx(encoder, blocks, sizes, 3, chunk, BLOSC_EXTENDED_HEADER_LENGTH) < 0);
       blosc2_cparams requested;
       mu_assert("encoder choice retained", blosc2_ctx_get_cparams(encoder, &requested) == 0 &&
-                requested.secondary_compcode == cp.secondary_compcode);
+                requested.second_codec == cp.second_codec);
       for (int pattern = 0; pattern <= 2; pattern++) {
         for (int i = 0; i < bytes / 4; i++) src[i] = i % 23;
         if (pattern == 1) fill_xorshift(src + bs / 2, bs / 4, 17);
         if (pattern == 2) fill_xorshift(src, bytes / 4, 17);
-        bool fallback = pattern == 2 || (pattern == 1 && cp.secondary_compcode == BLOSC_BLOSCLZ);
+        bool fallback = pattern == 2 || (pattern == 1 && cp.second_codec == BLOSC2_SECOND_CODEC_BLOSCLZ);
         int expected = fallback ? 0 : secondary_cases[c].header_bits;
         for (int vl = 0; vl <= 1; vl++) {
           int n = vl ? blosc2_vlcompress_ctx(encoder, blocks, sizes, 3, chunk, capacity) :
@@ -1096,7 +1100,7 @@ static char* test_mixed_secondary_frame(void) {
   blosc2_remove_urlpath(path);
   blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
   cp.compcode = INNER_LOGGER_CODEC;
-  cp.secondary_compcode = BLOSC_LZ4;
+  cp.second_codec = BLOSC2_SECOND_CODEC_LZ4;
   cp.typesize = 4;
   cp.blocksize = BLOCKSIZE;
   cp.splitmode = BLOSC_ALWAYS_SPLIT;
@@ -1114,7 +1118,7 @@ static char* test_mixed_secondary_frame(void) {
   for (size_t c = 0; c < sizeof(secondary_cases) / sizeof(secondary_cases[0]); c++) {
     const char* name;
     if (blosc2_compcode_to_compname(secondary_cases[c].codec, &name) < 0) continue;
-    cp.secondary_compcode = secondary_cases[c].codec;
+    cp.second_codec = secondary_cases[c].second_codec;
     blosc2_context* encoder = blosc2_create_cctx(cp);
     mu_assert("create secondary encoder", encoder);
     mu_assert("compress chained chunk", blosc2_compress_ctx(encoder, src, bytes, encoded, sizeof(encoded)) > 0);
