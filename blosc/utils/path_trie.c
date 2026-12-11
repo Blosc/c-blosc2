@@ -353,15 +353,6 @@ static int dig_nodes_from_node(path_trie_node* root, const uint8_t* key, path_tr
     return BLOSC2_ERROR_SUCCESS;
 }
 
-static int dig_nodes(path_trie* trie, const uint8_t* key, path_trie_node_type last_node_type, path_trie_node** last_node) {
-    assert(trie != NULL);
-    assert(trie->root != NULL);
-    assert(key != NULL);
-    assert(last_node != NULL);
-
-    return dig_nodes_from_node(trie->root, key, last_node_type, last_node);
-}
-
 static int dig_nodes_prefix(path_trie* trie, const uint8_t* prefix, const uint8_t* key, path_trie_node_type last_node_type, path_trie_node** last_node) {
     assert(trie != NULL);
     assert(trie->root != NULL);
