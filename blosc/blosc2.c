@@ -5415,7 +5415,8 @@ static void t_blosc_do_job(void *ctxt)
     memcpyed = true;
   }
 
-  bool static_schedule = (!compress || memcpyed) && context->block_maskout == NULL;
+  /* Let faster workers claim more blocks when decode costs or core speeds differ. */
+  bool static_schedule = memcpyed && context->block_maskout == NULL;
   if (static_schedule) {
     tblocks = nblocks / context->nthreads;
     leftover2 = nblocks % context->nthreads;
@@ -5754,7 +5755,8 @@ static void job_group_init(struct blosc_job_group *job, blosc2_context *context)
   if (!compress && context->special_type) {
     memcpyed = true;
   }
-  job->static_schedule = (!compress || memcpyed) && context->block_maskout == NULL;
+  /* Let faster workers claim more blocks when decode costs or core speeds differ. */
+  job->static_schedule = memcpyed && context->block_maskout == NULL;
   job->has_delta_sync = !compress;
   blosc2_pthread_mutex_init(&job->mutex, NULL);
   if (job->has_delta_sync) {
