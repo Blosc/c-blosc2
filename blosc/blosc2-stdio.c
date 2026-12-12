@@ -411,6 +411,16 @@ void *blosc2_stdio_mmap_open(const char *urlpath, const char *mode, void* params
   }
 #endif
 
+#if defined(__CYGWIN__)
+  /* Cygwin leaves pages beyond EOF inaccessible unless the mapping grows the file. */
+  if (mmap_file->is_memory_only) {
+    use_initial_mapping_size = false;
+  }
+  else if (use_initial_mapping_size) {
+    mmap_file->map_flags |= MAP_AUTOGROW;
+  }
+#endif
+
   mmap_file->file = fopen(urlpath, open_mode);
   if (mmap_file->file == NULL) {
     BLOSC_TRACE_ERROR("Cannot open the file %s with mode %s.", urlpath, open_mode);
@@ -636,34 +646,32 @@ int64_t blosc2_stdio_mmap_write(const void *ptr, int64_t size, int64_t nitems, i
     mmap_file->addr = new_address;
   }
 #else
-  if (mmap_file->file_size < new_size) {
-    mmap_file->file_size = new_size;
-
-    if (!mmap_file->is_memory_only) {
-      int64_t ftruncate_size;
-      if (!blosc2_checked_size_to_i64(new_size, &ftruncate_size)) {
-        BLOSC_TRACE_ERROR("Cannot extend the file size to %zu bytes: value exceeds int64_t.", new_size);
-        return 0;
-      }
-      int rc = ftruncate(mmap_file->fd, ftruncate_size);
-      if (rc < 0) {
-        BLOSC_TRACE_ERROR("Cannot extend the file size to %zu bytes (error: %s).", new_size, strerror(errno));
-        return 0;
-      }
+#if !defined(__CYGWIN__)
+  if (mmap_file->file_size < new_size && !mmap_file->is_memory_only) {
+    int64_t ftruncate_size;
+    if (!blosc2_checked_size_to_i64(new_size, &ftruncate_size)) {
+      BLOSC_TRACE_ERROR("Cannot extend the file size to %zu bytes: value exceeds int64_t.", new_size);
+      return 0;
+    }
+    int rc = ftruncate(mmap_file->fd, ftruncate_size);
+    if (rc < 0) {
+      BLOSC_TRACE_ERROR("Cannot extend the file size to %zu bytes (error: %s).", new_size, strerror(errno));
+      return 0;
     }
   }
+#endif
 
-  if (mmap_file->mapping_size < mmap_file->file_size) {
+  if (mmap_file->mapping_size < new_size) {
     size_t new_mapping_size;
-    if (!blosc2_checked_mul_size(mmap_file->file_size, 2, &new_mapping_size)) {
-      BLOSC_TRACE_WARNING("mmap remap growth fallback: cannot double mapping_size near SIZE_MAX; using file_size (%zu).", mmap_file->file_size);
-      new_mapping_size = mmap_file->file_size;
+    if (!blosc2_checked_mul_size(new_size, 2, &new_mapping_size)) {
+      BLOSC_TRACE_WARNING("mmap remap growth fallback: cannot double mapping_size near SIZE_MAX; using file_size (%zu).", new_size);
+      new_mapping_size = new_size;
     }
 
 #if defined(__linux__)
     /* mremap is the best option as it also ensures that the old data is still available in c mode. Unfortunately, it
     is no POSIX standard and only available on Linux */
-  size_t old_mapping_size = mmap_file->mapping_size;
+    size_t old_mapping_size = mmap_file->mapping_size;
     char* new_address = mremap(mmap_file->addr, old_mapping_size, new_mapping_size, MREMAP_MAYMOVE);
 #else
     if (mmap_file->is_memory_only) {
@@ -693,6 +701,7 @@ int64_t blosc2_stdio_mmap_write(const void *ptr, int64_t size, int64_t nitems, i
     mmap_file->mapping_size = new_mapping_size;
     mmap_file->addr = new_address;
   }
+  mmap_file->file_size = new_size;
 #endif
 
   memcpy(mmap_file->addr + position_size, ptr, n_bytes);
@@ -770,7 +779,7 @@ int blosc2_stdio_mmap_truncate(void *stream, int64_t size) {
     return 0;
   }
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__CYGWIN__)
   /* On Windows, we can truncate the file only at the end after we released the mapping */
   return 0;
 #else
@@ -863,8 +872,18 @@ int blosc2_stdio_mmap_destroy(void* params) {
     err = -1;
   }
 
-  /* POSIX mappings do not pad the file. Writes and explicit truncation already
-     set its physical size; the cached file_size may be stale after external writes. */
+#if defined(__CYGWIN__)
+  /* Trim MAP_AUTOGROW padding after unmapping, preserving any external append. */
+  if (err == 0 && (mmap_file->map_flags & MAP_AUTOGROW)) {
+    int64_t physical_size = stdio_file_size(mmap_file->file);
+    if (physical_size < 0 ||
+        ((uint64_t)physical_size == mmap_file->mapping_size &&
+         ftruncate(mmap_file->fd, (off_t)mmap_file->file_size) < 0)) {
+      BLOSC_TRACE_ERROR("Cannot trim the memory-mapped file (error: %s).", strerror(errno));
+      err = -1;
+    }
+  }
+#endif
 #endif
 cleanup:
   /* Also closes the HANDLE on Windows */

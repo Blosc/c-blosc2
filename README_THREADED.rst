@@ -54,6 +54,13 @@ The `blosc2_set_threads_callback` function should be called before any Blosc fun
 Read-ahead threads
 ------------------
 
+The ``test_b2nd_prefetch`` test always checks read correctness. Its warm-cache
+read-count check is diagnostic by default, since cache residency and cache-query
+support vary across filesystems and CI environments. To enforce this efficiency
+check on a controlled Linux runner, run::
+
+  BLOSC_TEST_PREFETCH_CACHE_EFFICIENCY=1 ctest -R '^test_b2nd_prefetch$' --output-on-failure
+
 The threads above compress and decompress: they split the blocks of one chunk between them, and each chunk is done
 before the next one starts.  Reading a slice of a frame on disk is a different job.  Each block that is not in the
 page cache yet has to wait for the storage, and on a network file system every such wait is a round trip to the

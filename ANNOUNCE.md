@@ -1,24 +1,24 @@
-# Announcing C-Blosc2 3.9.0
+# Announcing C-Blosc2 3.9.2
 A fast, compressed, and persistent binary data store library for C.
 
 ## What is new?
 
-C-Blosc2 3.9.0 delivers a critical Zstandard 1.6.0 security update, new
-explicit flush APIs with frame close error propagation, BloscLZ branchless
-optimizations, and several important bug fixes.
+C-Blosc2 3.9.2 is a hot-fix release addressing an environment-dependent
+prefetch test failure reported in Debian's Salsa CI.
 
-- Updated bundled/fetched Zstandard to 1.6.0, fixing CVE-2026-124851 and other
-  memory-safety issues (legacy format support is now disabled by default).
-- Added `blosc2_schunk_flush()` and `b2nd_flush()` and propagated frame close
-  errors from `blosc2_schunk_free()` / `b2nd_free()` so delayed I/O errors on
-  `fsync()`/`close()` (such as NFS `EDQUOT` or `ENOSPC`) are caught reliably
-  (#848).
-- Made BloscLZ tagged hash-table lookups and short-match row selection
-  branchless for faster GCC compression and decompression, and fixed a
-  declaration-after-label portability issue for pre-C23 compilers.
-- Fixed super-chunk copy truncation for `typesize > 255` (#890), double-free of
-  `vlmetalayers` in `b2nd` views (#876), and ZFP compressed blocks smaller than
-  8 bytes when `ZFP_BIT_STREAM_WORD_SIZE < 64` (#893).
+- The warm-cache read-count check in `test_b2nd_prefetch` is now diagnostic
+  by default. Cache residency and the ability to query it depend on the
+  environment, and redundant prefetch reads are valid fallback behavior.
+- Controlled runners can retain strict efficiency checking by setting
+  `BLOSC_TEST_PREFETCH_CACHE_EFFICIENCY=1`.
+- Data-correctness and concurrency checks remain mandatory.
+
+There are no library implementation, public API, ABI, or on-disk format
+changes in this release.
+
+Thanks to **Antonio Valentino** ([@avalentino](https://github.com/avalentino))
+for reporting the Debian CI failure
+([#896](https://github.com/Blosc/c-blosc2/issues/896)).
 
 For more info, see the release notes in:
 

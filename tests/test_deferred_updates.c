@@ -297,7 +297,7 @@ static char* random_sequences(const char* urlpath, int io_kind) {
     mu_assert("ERROR: end_updates failed", blosc2_schunk_end_updates(schunk) == 0);
     mu_assert("ERROR: wrong data after the bracket", check_data(schunk, model, nchunks));
     mu_assert("ERROR: payload not as long as without brackets", schunk->cbytes == twin->cbytes);
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__CYGWIN__)
     bool check_file_len = io_kind != 2;
 #else
     bool check_file_len = true;
