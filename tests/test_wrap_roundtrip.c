@@ -1095,6 +1095,47 @@ static char* test_secondary_codecs(void) {
   return EXIT_SUCCESS;
 }
 
+static char* test_parallel_secondary_blocks(void) {
+  enum { bs = 4096, bytes = 5 * bs + 1000, capacity = bytes + BLOSC2_MAX_OVERHEAD };
+  int32_t src[bytes / 4], out[bytes / 4];
+  uint8_t reference[capacity], chunk[capacity];
+  blosc2_cparams cp = {.compcode = INNER_LOGGER_CODEC, .clevel = 1, .typesize = 4,
+                      .blocksize = bs, .splitmode = BLOSC_ALWAYS_SPLIT};
+  const blosc2_second_codec codecs[] = {BLOSC2_SECOND_CODEC_BLOSCLZ, BLOSC2_SECOND_CODEC_LZ4};
+  inner_log_enabled = false;
+  for (size_t i = 0; i < sizeof(codecs) / sizeof(codecs[0]); ++i) {
+    for (int j = 0; j < bytes / 4; ++j) src[j] = (j % 23) + j / (bs / 4);
+    cp.second_codec = codecs[i];
+    cp.nthreads = 1;
+    blosc2_context* serial = blosc2_create_cctx(cp);
+    cp.nthreads = 3;
+    blosc2_context* parallel = blosc2_create_cctx(cp);
+    mu_assert("create secondary contexts", serial && parallel);
+    int n = blosc2_compress_ctx(serial, src, bytes, reference, capacity);
+    mu_assert("serial secondary selected", n > 0 && (reference[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_SECONDARY_MASK));
+    memset(chunk, 0xa5, capacity);
+    mu_assert("reject short destination", blosc2_compress_ctx(parallel, src, bytes, chunk, n - 1) <= 0);
+    mu_assert("respect short destination", chunk[n - 1] == 0xa5);
+    mu_assert("reuse with exact capacity", blosc2_compress_ctx(parallel, src, bytes, chunk, n) == n);
+    mu_assert("same logical block order", memcmp(chunk, reference, n) == 0 && chunk[n] == 0xa5);
+    mu_assert("decode partial last block", blosc2_decompress(chunk, n, out, bytes) == bytes &&
+              memcmp(src, out, bytes) == 0);
+
+    /* A zero block makes the primary smaller than raw. The random blocks
+     * make the secondary lose, so gather the original blocks in order. */
+    fill_xorshift(src, bytes / 4, 17);
+    memset(src + bs / 4, 0, bs);
+    n = blosc2_compress_ctx(serial, src, bytes, reference, capacity);
+    mu_assert("retain primary", n > 0 && n < bytes && !(reference[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_SECONDARY_MASK));
+    mu_assert("same primary on fallback", blosc2_compress_ctx(parallel, src, bytes, chunk, n) == n &&
+              memcmp(chunk, reference, n) == 0);
+    blosc2_free_ctx(serial);
+    blosc2_free_ctx(parallel);
+  }
+  inner_log_enabled = true;
+  return EXIT_SUCCESS;
+}
+
 static char* test_mixed_secondary_frame(void) {
   const char* path = "test_secondary.b2frame";
   blosc2_remove_urlpath(path);
@@ -1154,6 +1195,7 @@ static char* all_tests(void) {
   mu_run_test(test_outer_codec_requires_extended_callbacks);
   mu_run_test(test_getitem);
   mu_run_test(test_secondary_codecs);
+  mu_run_test(test_parallel_secondary_blocks);
   mu_run_test(test_mixed_secondary_frame);
   mu_run_test(test_version_flags_validation);
   mu_run_test(test_schunk_wrapped_vl_roundtrip);
