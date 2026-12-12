@@ -1828,6 +1828,31 @@ static int32_t blosc2_wrap_decode(blosc2_context* context, const uint8_t* input,
 }
 
 
+static int compress_secondary_block(blosc2_context* ctx, const char* input, int32_t len,
+                                    char* output, int32_t cap) {
+  switch (ctx->second_codec) {
+    case BLOSC2_SECOND_CODEC_BLOSCLZ:
+      return blosclz_compress(ctx->clevel, input, len, output, cap < len ? cap : len, ctx);
+    case BLOSC2_SECOND_CODEC_LZ4:
+      return LZ4_compress_fast(input, output, len, cap, 10 - ctx->clevel);
+    case BLOSC2_SECOND_CODEC_LZ4HC:
+      return LZ4_compress_HC(input, output, len, cap, ctx->clevel);
+#if defined(HAVE_ZLIB)
+    case BLOSC2_SECOND_CODEC_ZLIB:
+      return zlib_wrap_compress(input, len, output, cap, ctx->clevel);
+#endif
+#if defined(HAVE_ZSTD)
+    case BLOSC2_SECOND_CODEC_ZSTD: {
+      size_t written = ZSTD_compress(output, cap, input, len, zstd_level(ctx->clevel));
+      return ZSTD_isError(written) ? 0 : (int)written;
+    }
+#endif
+    default:
+      return BLOSC2_ERROR_CODEC_SUPPORT;
+  }
+}
+
+
 /* Shuffle & compress a single block */
 static int blosc_c(struct thread_context* thread_context, int32_t bsize,
                    int32_t leftoverblock, int32_t nblock, int32_t ntbytes, int32_t destsize,
@@ -2145,6 +2170,17 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
     return hdr + outer_cbytes;
   }
 
+  if (context->secondary_blocks != NULL) {
+    /* Each block has a private slot: secondary size, primary size, payload.
+     * The last two fields can be copied directly to the selected chunk. */
+    uint8_t* slot = context->secondary_blocks + nblock * context->secondary_stride;
+    int32_t cap = (int32_t)(context->secondary_stride - 8);
+    int n = compress_secondary_block(context, (const char*)block_dest, ctbytes,
+                                     (char*)slot + 8, cap);
+    if (n < 0) return n;
+    _sw32(slot, n);
+    _sw32(slot + 4, ctbytes);
+  }
   return ctbytes;
 }
 
@@ -4139,32 +4175,8 @@ static int secondary_candidate(blosc2_context* ctx, const uint8_t* src, int32_t 
     if (cap > bound) cap = bound;
     const char* input = (const char*)src + start + hdr;
     char* output = (char*)dst + pos;
-    int n;
-    switch (ctx->second_codec) {
-      case BLOSC2_SECOND_CODEC_BLOSCLZ:
-        n = blosclz_compress(ctx->clevel, input, len, output, cap < len ? cap : len, ctx);
-        break;
-      case BLOSC2_SECOND_CODEC_LZ4:
-        n = LZ4_compress_fast(input, output, len, cap, 10 - ctx->clevel);
-        break;
-      case BLOSC2_SECOND_CODEC_LZ4HC:
-        n = LZ4_compress_HC(input, output, len, cap, ctx->clevel);
-        break;
-#if defined(HAVE_ZLIB)
-      case BLOSC2_SECOND_CODEC_ZLIB:
-        n = zlib_wrap_compress(input, len, output, cap, ctx->clevel);
-        break;
-#endif
-#if defined(HAVE_ZSTD)
-      case BLOSC2_SECOND_CODEC_ZSTD: {
-        size_t written = ZSTD_compress(output, cap, input, len, zstd_level(ctx->clevel));
-        n = ZSTD_isError(written) ? 0 : (int)written;
-        break;
-      }
-#endif
-      default:
-        return BLOSC2_ERROR_CODEC_SUPPORT;
-    }
+    int n = compress_secondary_block(ctx, input, len, output, cap);
+    if (n < 0) return n;
     if (!n) return 0;
     pos += n;
   }
@@ -4201,6 +4213,40 @@ static int wrap_selected_chunk(blosc2_context* ctx, const uint8_t* src, int32_t 
   return pos;
 }
 
+/* Primary blocks finish out of order. Use their saved lengths to gather just
+ * the winning representation in logical order, without reordering the input. */
+static int gather_secondary_blocks(blosc2_context* ctx, uint8_t* dest, int32_t start,
+                                   int32_t limit, bool keep_primary) {
+  int64_t total = start;
+  bool selected = true;
+  for (int32_t i = 0; i < ctx->nblocks; ++i) {
+    int32_t n = sw32_(ctx->secondary_blocks + i * ctx->secondary_stride);
+    total += 4 + n;
+    if (!n || total > limit) {
+      selected = false;
+      break;
+    }
+  }
+  if (!selected && !keep_primary) return 0;
+
+  memcpy(dest, ctx->dest, (size_t)start);
+  int32_t pos = start;
+  for (int32_t i = 0; i < ctx->nblocks; ++i) {
+    const uint8_t* slot = ctx->secondary_blocks + i * ctx->secondary_stride;
+    const uint8_t* src = selected ? slot + 4 : ctx->dest + sw32_(ctx->bstarts + i);
+    int32_t len = selected ? 4 + sw32_(slot) : sw32_(slot + 4);
+    _sw32(dest + BLOSC_EXTENDED_HEADER_LENGTH + 4 * i, pos);
+    memcpy(dest + pos, src, (size_t)len);
+    pos += len;
+  }
+  if (selected) {
+    dest[BLOSC2_CHUNK_VERSION] = BLOSC2_VERSION_FORMAT_FLAGS;
+    dest[BLOSC2_CHUNK_BLOSC2_FLAGS2] |= (uint8_t)secondary_selector(ctx->second_codec);
+    _sw32(dest + BLOSC2_CHUNK_CBYTES, pos);
+  }
+  return pos;
+}
+
 static int blosc_compress_context(blosc2_context* ctx) {
   if (ctx->second_codec == BLOSC2_SECOND_CODEC_NONE || (ctx->header_flags & BLOSC_MEMCPYED) ||
       (ctx->use_dict && !ctx->dict_cdict) || (ctx->blosc2_flags & BLOSC2_INSTR_CODEC)) {
@@ -4226,6 +4272,20 @@ static int blosc_compress_context(blosc2_context* ctx) {
   ctx->destsize = primary_cap;
   ctx->dest = primary;
   ctx->bstarts = (int32_t*)(primary + BLOSC_EXTENDED_HEADER_LENGTH);
+  int32_t start = ctx->output_bytes;
+  /* Try the fast secondary codecs while each primary block is still hot.
+   * If scratch is unavailable, the serial second pass remains valid. */
+  if (!vl && !ctx->compcode2 && ctx->new_nthreads > 1 && ctx->sourcesize / ctx->blocksize > 1 &&
+      (ctx->second_codec == BLOSC2_SECOND_CODEC_BLOSCLZ || ctx->second_codec == BLOSC2_SECOND_CODEC_LZ4)) {
+    int32_t maxlen = ctx->blocksize + 4 * splits;
+    int32_t max_payload = ctx->second_codec == BLOSC2_SECOND_CODEC_BLOSCLZ ? maxlen : LZ4_compressBound(maxlen);
+    /* Two size fields per slot, aligned even for odd block sizes. */
+    ctx->secondary_stride = ((size_t)max_payload + 8 + 3) & ~(size_t)3;
+    size_t bytes;
+    if (max_payload > 0 && blosc2_checked_mul_size(ctx->secondary_stride, (size_t)ctx->nblocks, &bytes)) {
+      ctx->secondary_blocks = malloc(bytes);
+    }
+  }
   int size = compress_primary(ctx);
   uint8_t* candidate = NULL;
   if (size <= 0) goto done;
@@ -4237,19 +4297,24 @@ static int blosc_compress_context(blosc2_context* ctx) {
     goto done;
   }
 
-  ctx->output_bytes = size;
-  int rc = reorder_blocks_output(ctx);
-  if (rc < 0) { size = rc; goto done; }
-
-  /* Encryption is performed once, after selection, even on fallback. */
-  candidate = ctx->compcode2 ? malloc((size_t)size) : dest;
-  if (!candidate) { size = BLOSC2_ERROR_MEMORY_ALLOC; goto done; }
   int32_t limit = size - 1;
   int32_t raw_size = ctx->sourcesize + BLOSC_EXTENDED_HEADER_LENGTH;
   if (raw_fallback && raw_size < size) limit = raw_size - 1;
   if (limit > cap) limit = cap;
-  int n = secondary_candidate(ctx, primary, size, candidate, limit);
+  int n;
+  if (ctx->secondary_blocks != NULL) {
+    bool keep_primary = size <= cap && !(raw_fallback && raw_size < size);
+    n = gather_secondary_blocks(ctx, dest, start, limit, keep_primary);
+  } else {
+    ctx->output_bytes = size;
+    int rc = reorder_blocks_output(ctx);
+    if (rc < 0) { size = rc; goto done; }
+    candidate = ctx->compcode2 ? malloc((size_t)size) : dest;
+    if (!candidate) { size = BLOSC2_ERROR_MEMORY_ALLOC; goto done; }
+    n = secondary_candidate(ctx, primary, size, candidate, limit);
+  }
   if (n < 0) { size = n; goto done; }
+  /* Encryption is performed once, after selection, even on fallback. */
   if (ctx->compcode2) {
     size = wrap_selected_chunk(ctx, n ? candidate : primary, n ? n : size, dest, cap);
   } else if (n) {
@@ -4267,6 +4332,8 @@ static int blosc_compress_context(blosc2_context* ctx) {
     size = 0;
   }
 done:
+  free(ctx->secondary_blocks);
+  ctx->secondary_blocks = NULL;
   if (candidate != dest) free(candidate);
   free(primary);
   ctx->dest = dest;

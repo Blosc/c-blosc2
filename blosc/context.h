@@ -120,6 +120,8 @@ struct blosc2_context_s {
   int32_t codec2_max_expansion;  /* Worst-case bytes the outer codec of a wrapped chunk may add
                                   * to a block (0 = no wrapping) */
   // Add new fields here to avoid breaking the ABI.
+  uint8_t* secondary_blocks;  /* Per-block candidates during parallel compression. */
+  size_t secondary_stride;
 };
 
 struct b2nd_context_s {
