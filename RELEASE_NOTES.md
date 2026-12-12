@@ -1,10 +1,60 @@
 Release notes for C-Blosc2
 ==========================
 
-Changes from 3.9.0 to 3.9.1
+Changes from 3.9.2 to 3.9.3
 ===========================
 
 #XXX version-specific blurb XXX#
+
+Changes from 3.9.1 to 3.9.2
+===========================
+
+This hot-fix release addresses an environment-dependent test failure in
+downstream builds. There are no library implementation, public API, ABI,
+or on-disk format changes.
+
+* **Portable prefetch tests**. Make the warm-cache read-count assertion in
+  `test_b2nd_prefetch` diagnostic by default: cache residency and cache-query
+  support are environment-dependent, and redundant prefetch reads are a valid
+  fallback. Set `BLOSC_TEST_PREFETCH_CACHE_EFFICIENCY=1` to enforce the check
+  on controlled runners. Data-correctness and concurrency checks remain
+  mandatory. This avoids spurious downstream build failures such as those
+  reported on Debian's Salsa CI (#896).
+
+Thanks to **Antonio Valentino** ([@avalentino](https://github.com/avalentino))
+for reporting the Debian CI failure
+([#896](https://github.com/Blosc/c-blosc2/issues/896)).
+
+Changes from 3.9.0 to 3.9.1
+===========================
+
+This is a performance, robustness, and portability release. There are no
+public API, ABI, or on-disk format changes.
+
+* **BloscLZ 2.7.1 performance improvements**. Speed up compression with
+  32 KiB hash tables at levels 7-9, fused loads, faster short-match handling,
+  bounded literal copies at all compression levels, and improved entropy
+  probing (skipped at level 9). Accelerate decompression with a fused
+  literal-match fast loop.
+* **Stricter frame-size validation**. Reject negative compressed sizes and
+  sizes that would overflow when added to a contiguous frame's header length.
+  Validate these fields when parsing headers, including empty and
+  variable-length frames, to prevent malformed frames from bypassing bounds
+  checks or overflowing later operations.
+* **Cygwin and parent-project build fixes**. Avoid calling the unavailable
+  `mincore()` on Cygwin; cache residency is treated as unknown instead.
+  Always build fetched zlib-ng statically, even when a parent project sets
+  `BUILD_SHARED_LIBS=ON`, and disable its tests without forcing the parent's
+  `BUILD_TESTING` cache setting off (#895).
+* **Cygwin CI coverage**. Add a dedicated Cygwin GCC job that builds with
+  Cygwin's CMake and Ninja and runs the test suite.
+
+Thanks to our external contributors:
+
+* **Farkhalit Rida** ([@fr-manvi](https://github.com/fr-manvi)) for the
+  frame-size validation fixes ([#889](https://github.com/Blosc/c-blosc2/pull/889)).
+* **H. Joe Lee** ([@hyoklee](https://github.com/hyoklee)) for the Cygwin and
+  parent-project build fixes ([#895](https://github.com/Blosc/c-blosc2/pull/895)).
 
 Changes from 3.8.0 to 3.9.0
 ===========================

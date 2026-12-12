@@ -84,8 +84,10 @@
 
 #if defined(_MSC_VER)
 #define BLOSCLZ_ALWAYS_INLINE static __forceinline
+#define BLOSCLZ_NOINLINE static __declspec(noinline)
 #else
 #define BLOSCLZ_ALWAYS_INLINE static inline __attribute__((always_inline))
+#define BLOSCLZ_NOINLINE static __attribute__((noinline))
 #endif
 
 BLOSCLZ_ALWAYS_INLINE uint64_t blosclz_readu64(const uint8_t *p) {
@@ -94,12 +96,16 @@ BLOSCLZ_ALWAYS_INLINE uint64_t blosclz_readu64(const uint8_t *p) {
   return v;
 }
 
+BLOSCLZ_ALWAYS_INLINE uint32_t blosclz_hash6_u64(uint64_t seq, uint8_t hashlog) {
+  uint64_t s = seq & BLOSCLZ_PREFIX6_MASK;
+  return (uint32_t)((s * 11400714819323198485ULL) >> (64U - hashlog));
+}
+
 /* Hash 6 bytes to match minlen == 4 (6-byte minimum match). On low-cardinality
  * shuffled streams (e.g. 2-symbol byte planes), a 6-byte hash avoids collapsing
  * the table to 16 buckets and eliminates short-match rejection thrashing. */
 BLOSCLZ_ALWAYS_INLINE uint32_t blosclz_hash6(const uint8_t *p, uint8_t hashlog) {
-  uint64_t s = blosclz_readu64(p) & BLOSCLZ_PREFIX6_MASK;
-  return (uint32_t)((s * 11400714819323198485ULL) >> (64U - hashlog));
+  return blosclz_hash6_u64(blosclz_readu64(p), hashlog);
 }
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -143,25 +149,8 @@ int blosclz_decompress_avx2(const void* input, int length, void* output, int max
 #endif
 
 #if defined(__AVX2__)
-BLOSCLZ_ALWAYS_INLINE uint8_t *get_run_32(uint8_t *ip, const uint8_t *ip_bound, const uint8_t *ref) {
-  uint8_t x = ip[-1];
-  /* Most runs in shuffled floating-point streams are short; check 8 bytes in a
-   * GPR before broadcasting into YMM registers and loading 128 bytes. */
-  if (ip_bound - ip >= 8) {
-    uint64_t val = (uint64_t)x * 0x0101010101010101ULL;
-    uint64_t r = blosclz_readu64(ref);
-    uint64_t diff = val ^ r;
-    if (diff) {
-#if defined(BLOSCLZ_HAVE_CTZ64)
-      return ip + (blosclz_ctz64(diff) >> 3);
-#else
-      while (*ref++ == x) ip++;
-      return ip;
-#endif
-    }
-    ip += 8;
-    ref += 8;
-  }
+/* Keep the short word comparison inline and share the longer AVX2 scan. */
+BLOSCLZ_NOINLINE uint8_t *get_run_long(uint8_t *ip, const uint8_t *ip_bound, const uint8_t *ref, uint8_t x) {
   /* Broadcast the run byte across all 32 lanes once outside the loop */
   const __m256i value = _mm256_set1_epi8((char)x);
   /* Scan long runs in 128-byte (4x32B) groups with a single reduction */
@@ -254,26 +243,29 @@ BLOSCLZ_ALWAYS_INLINE uint8_t *get_run_32(uint8_t *ip, const uint8_t *ip_bound, 
   return ip;
 }
 
-BLOSCLZ_ALWAYS_INLINE uint8_t *get_match_32(uint8_t *ip, const uint8_t *ip_bound, const uint8_t *ref) {
-  /* Most matches in floating-point byte deltas are short. Avoid wide vector
-   * comparisons for these; a little-endian 64-bit scan locates a mismatch
-   * without a byte-at-a-time loop. */
+BLOSCLZ_ALWAYS_INLINE uint8_t *get_run_32(uint8_t *ip, const uint8_t *ip_bound, const uint8_t *ref) {
+  uint8_t x = ip[-1];
+  /* Most runs in shuffled floating-point streams are short; check 8 bytes in a
+   * GPR before broadcasting into YMM registers and loading 128 bytes. */
   if (ip_bound - ip >= 8) {
-    uint64_t a, b;
-    memcpy(&a, ip, sizeof(a));
-    memcpy(&b, ref, sizeof(b));
-    uint64_t diff = a ^ b;
+    uint64_t val = (uint64_t)x * 0x0101010101010101ULL;
+    uint64_t r = blosclz_readu64(ref);
+    uint64_t diff = val ^ r;
     if (diff) {
 #if defined(BLOSCLZ_HAVE_CTZ64)
-      return ip + (blosclz_ctz64(diff) >> 3) + 1;
+      return ip + (blosclz_ctz64(diff) >> 3);
 #else
-      while (*ref++ == *ip++) {}
+      while (*ref++ == x) ip++;
       return ip;
 #endif
     }
     ip += 8;
     ref += 8;
   }
+  return get_run_long(ip, ip_bound, ref, x);
+}
+
+BLOSCLZ_NOINLINE uint8_t *get_match_long(uint8_t *ip, const uint8_t *ip_bound, const uint8_t *ref) {
   /* Scan long matches in 128-byte (4x32B) groups with a single reduction */
   while (ip_bound - ip >= 128) {
     __m256i cmp0 = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)ip),
@@ -365,6 +357,29 @@ BLOSCLZ_ALWAYS_INLINE uint8_t *get_match_32(uint8_t *ip, const uint8_t *ip_bound
   }
   while ((ip < ip_bound) && (*ref++ == *ip++)) {}
   return ip;
+}
+
+BLOSCLZ_ALWAYS_INLINE uint8_t *get_match_32(uint8_t *ip, const uint8_t *ip_bound, const uint8_t *ref) {
+  /* Most matches in floating-point byte deltas are short. Avoid wide vector
+   * comparisons for these; a little-endian 64-bit scan locates a mismatch
+   * without a byte-at-a-time loop. */
+  if (ip_bound - ip >= 8) {
+    uint64_t a, b;
+    memcpy(&a, ip, sizeof(a));
+    memcpy(&b, ref, sizeof(b));
+    uint64_t diff = a ^ b;
+    if (diff) {
+#if defined(BLOSCLZ_HAVE_CTZ64)
+      return ip + (blosclz_ctz64(diff) >> 3) + 1;
+#else
+      while (*ref++ == *ip++) {}
+      return ip;
+#endif
+    }
+    ip += 8;
+    ref += 8;
+  }
+  return get_match_long(ip, ip_bound, ref);
 }
 #endif
 
@@ -775,16 +790,6 @@ BLOSCLZ_ALWAYS_INLINE uint8_t* emit_literals(uint8_t* op, const uint8_t* op_limi
   return op;
 }
 
-#define LITERAL2(ip, anchor, copy) {                    \
-  oc++; (anchor)++;                                     \
-  (ip) = (anchor);                                      \
-  (copy)++;                                             \
-  if (BLOSCLZ_UNLIKELY((copy) == MAX_COPY)) {           \
-    (copy) = 0;                                         \
-    oc++;                                               \
-  }                                                     \
-}
-
 #define MATCH_SHORT(op, op_limit, len, distance) {        \
   if (BLOSCLZ_UNLIKELY((op_limit) - (op) < 2))            \
     goto out;                                             \
@@ -851,8 +856,8 @@ BLOSCLZ_ALWAYS_INLINE double get_cratio(uint8_t* ibase, int maxlen, int minlen, 
     return 0.0;
   }
   uint8_t* ip = ibase + 4;
-  int32_t oc = 5;
-  uint8_t copy = 4;
+  uint8_t* lit_start = ibase;
+  int32_t oc = 0;
   const uint16_t hashlen = (1U << hashlog);
   uint16_t limit = (maxlen > hashlen) ? hashlen : (uint16_t)maxlen;
   uint8_t* ip_end = ibase + limit;
@@ -874,7 +879,7 @@ BLOSCLZ_ALWAYS_INLINE double get_cratio(uint8_t* ibase, int maxlen, int minlen, 
     htab[hval] = (uint32_t)(anchor - ibase) + base;
 
     if (distance == 0 || distance >= MAX_FARDISTANCE) {
-      LITERAL2(ip, anchor, copy)
+      ip = anchor + 1;
       continue;
     }
 
@@ -883,7 +888,7 @@ BLOSCLZ_ALWAYS_INLINE double get_cratio(uint8_t* ibase, int maxlen, int minlen, 
     uint64_t b64 = blosclz_readu64(ref);
     uint64_t diff = a64 ^ b64;
     if ((diff & BLOSCLZ_PREFIX6_MASK) != 0) {
-      LITERAL2(ip, anchor, copy)
+      ip = anchor + 1;
       continue;
     }
 
@@ -910,15 +915,13 @@ BLOSCLZ_ALWAYS_INLINE double get_cratio(uint8_t* ibase, int maxlen, int minlen, 
     ip -= ipshift;
     int len = (int)(ip - anchor);
     if (len < minlen) {
-      LITERAL2(ip, anchor, copy)
+      ip = anchor + 1;
       continue;
     }
 
-    /* if we haven't copied anything, adjust the output counter */
-    if (!copy)
-      oc--;
-    /* reset literal counter */
-    copy = 0;
+    /* Each group of up to 32 literals needs one control byte. */
+    unsigned literals = (unsigned)(anchor - lit_start);
+    oc += (int32_t)(literals + (literals + MAX_COPY - 1) / MAX_COPY);
 
     /* encode the match */
     if (distance < MAX_DISTANCE) {
@@ -941,15 +944,18 @@ BLOSCLZ_ALWAYS_INLINE double get_cratio(uint8_t* ibase, int maxlen, int minlen, 
       htab[hval] = (uint32_t)(ip - ibase) + base;
     }
     ip += 2;
-    /* assuming literal copy */
-    oc++;
+    lit_start = ip;
     /* Stop probing early once a 256-byte prefix already confirms compressibility
-     * well above the highest level threshold (1.5x at clevel 1). */
-    if (ip - ibase >= 256 && (ip - ibase) * 5 >= (ptrdiff_t)oc * 8) {
+     * well above the highest level threshold (1.5x at clevel 1). The probe
+     * counts the pending literal control byte in this estimate. */
+    if (ip - ibase >= 256 && (ip - ibase) * 5 >= ((ptrdiff_t)oc + 1) * 8) {
       break;
     }
   }
 
+  /* The probe includes an open literal control byte even at an exact group boundary. */
+  unsigned literals = (unsigned)(ip - lit_start);
+  oc += (int32_t)(literals + literals / MAX_COPY + 1);
   double ic = (double)(ip - ibase);
   return ic / (double)oc;
 }
@@ -975,7 +981,8 @@ BLOSCLZ_ALWAYS_INLINE uint32_t htab_reset(uint32_t htab[], uint8_t hashlog, blos
 }
 
 BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int length, void* output,
-                                        int maxout, uint32_t htab[], blosclz_state* state, const int tagged) {
+                                        int maxout, uint32_t htab[], blosclz_state* state,
+                                        const int tagged, const int use_htab16) {
   /* input and output buffer cannot be less than 16 and 66 bytes or we can get into trouble */
   if (length < 16 || maxout < 66) {
     return 0;
@@ -993,10 +1000,10 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
   const unsigned minlen = 4;
 
   /* Keep at least an 8 KB (2048-entry) hash table at low levels so periodic
-   * shuffled byte streams (periods > 256 B) do not collapse, growing to 64 KB
-   * at level 7. */
+   * shuffled byte streams (periods > 256 B) do not collapse, growing to 32 KB
+   * at levels 6..8 and 64 KB at level 9. */
   static const uint8_t hashlog_[10] = {0, HASH_LOG - 3, HASH_LOG - 3, HASH_LOG - 3, HASH_LOG - 3,
-                                       HASH_LOG - 2, HASH_LOG - 1, HASH_LOG, HASH_LOG, HASH_LOG};
+                                       HASH_LOG - 2, HASH_LOG - 1, HASH_LOG - 1, HASH_LOG - 1, HASH_LOG};
   uint8_t hashlog = hashlog_[clevel];
 
   /* Miss skip acceleration:
@@ -1011,35 +1018,42 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
   const unsigned skip_shift = skip_shift_[clevel];
   const unsigned max_step = max_step_[clevel];
 
-  /* Discard probes with small compression ratios (too expensive). */
+  /* Discard probes with small compression ratios (too expensive).
+   * At clevel == 9 (maximum effort, ratio-first), skip the probe so sparse-match
+   * or middle-compressible streams are never falsely rejected. */
   static const double cratio_[10] = {0, 1.3, 1.25, 1.2, 1.2, 1.2, 1.2, 1.15, 1.1, 1.0};
-  const double min_cratio = cratio_[clevel];
 
-  /* Bounded head + tail entropy probing (up to 2 KB at head, plus 1 KB at tail
-   * only if the head falls short).  Capping the probe avoids compressing half
-   * of every stream twice at high levels, while checking the tail preserves
-   * BITSHUFFLE blocks whose compressible MSB planes sit at the end.
-   * Cap the probe table at 2048 entries (8 KB) so it fits in L1 cache and
-   * keeps untagged resets cheap. */
-  int head_len = length < 2048 ? length : 2048;
-  uint8_t probe_hashlog = hashlog > 11 ? 11 : hashlog;
-  uint32_t base = htab_reset(htab, probe_hashlog, state, head_len, tagged);
-  double cratio = get_cratio(ibase, head_len, (int)minlen, (int)ipshift, htab, probe_hashlog, base, tagged);
-  if (cratio < min_cratio && length > 4096) {
-    int tail_len = 1024;
-    base = htab_reset(htab, probe_hashlog, state, tail_len, tagged);
-    double tail_cratio = get_cratio(ibase + (length - tail_len), tail_len, (int)minlen, (int)ipshift,
-                                    htab, probe_hashlog, base, tagged);
-    if (tail_cratio > cratio) {
-      cratio = tail_cratio;
+  uint32_t base;
+  if (clevel < 9) {
+    const double min_cratio = cratio_[clevel];
+    /* Bounded head + tail entropy probing (up to 2 KB at head, plus 1 KB at tail
+     * only if the head falls short).  Capping the probe avoids compressing half
+     * of every stream twice at high levels, while checking the tail preserves
+     * BITSHUFFLE blocks whose compressible MSB planes sit at the end.
+     * Cap the probe table at 2048 entries (8 KB) so it fits in L1 cache and
+     * keeps untagged resets cheap. */
+    int head_len = length < 2048 ? length : 2048;
+    uint8_t probe_hashlog = hashlog > 11 ? 11 : hashlog;
+    base = htab_reset(htab, probe_hashlog, state, head_len, tagged);
+    double cratio = get_cratio(ibase, head_len, (int)minlen, (int)ipshift, htab, probe_hashlog, base, tagged);
+    if (cratio < min_cratio && length > 4096) {
+      int tail_len = 1024;
+      base = htab_reset(htab, probe_hashlog, state, tail_len, tagged);
+      double tail_cratio = get_cratio(ibase + (length - tail_len), tail_len, (int)minlen, (int)ipshift,
+                                      htab, probe_hashlog, base, tagged);
+      if (tail_cratio > cratio) {
+        cratio = tail_cratio;
+      }
     }
-  }
-  if (state != NULL) {
-    /* Tagged lookups skip clearing the >= 8 KB table between compressible streams. */
-    state->tagged = hashlog >= 11 && cratio >= min_cratio;
-  }
-  if (cratio < min_cratio) {
-    goto out;
+    if (state != NULL) {
+      /* Tagged lookups skip clearing the >= 8 KB table between compressible streams. */
+      state->tagged = hashlog >= 11 && cratio >= min_cratio;
+    }
+    if (cratio < min_cratio) {
+      goto out;
+    }
+  } else if (state != NULL && !use_htab16) {
+    state->tagged = 1;
   }
 
   uint8_t* ip = ibase + 4;
@@ -1049,9 +1063,24 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
   uint8_t* op = (uint8_t*)output;
   const uint8_t* op_limit = op + maxout;
   bool after_match = false;
+  uint16_t* htab16 = (uint16_t*)htab;
 
   /* Initialize the hash table for the full pass */
-  base = htab_reset(htab, hashlog, state, length, tagged);
+  if (use_htab16) {
+    if (state != NULL) {
+      /* Preserve state->base wrap semantics while invalidating tagged reuse. */
+      state->tagged = 0;
+      if (state->base > UINT32_MAX - (uint32_t)length) {
+        memset(state->htab, 0, sizeof(state->htab));
+        state->base = 0;
+      }
+      state->base += (uint32_t)length;
+    }
+    memset(htab16, 0, (1U << HASH_LOG) * sizeof(uint16_t));
+    base = 0;
+  } else {
+    base = htab_reset(htab, hashlog, state, length, tagged);
+  }
 
   /* main loop */
   while (BLOSCLZ_LIKELY(ip < ip_limit)) {
@@ -1066,22 +1095,51 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
     if (after_match) {
       after_match = false;
       anchor = ip;
-      uint32_t hval = blosclz_hash6(ip, hashlog);
+      uint64_t seq = blosclz_readu64(anchor);
+      uint32_t hval = blosclz_hash6_u64(seq, hashlog);
       uint32_t prevhash = blosclz_hash6(ip - 1, hashlog);
-      const uint8_t *candidate = ibase + HTAB_GET(htab[prevhash], base) + 1;
-      htab[prevhash] = (uint32_t)(ip - 1 - ibase) + base;
       const uint8_t *preferred = NULL;
-      if (candidate < ip && ip - candidate < MAX_FARDISTANCE &&
-          memcmp(candidate, ip, 8) == 0) {
-        preferred = candidate;
+      bool valid;
+      if (use_htab16) {
+        uint32_t pos = (uint32_t)(anchor - ibase);
+        uint16_t prev_p = htab16[prevhash];
+        htab16[prevhash] = (uint16_t)(pos - 1);
+        uint16_t cand_dist = (uint16_t)(pos - 1 - prev_p);
+        if (cand_dist != 0 && memcmp(anchor - cand_dist, anchor, 8) == 0) {
+          preferred = anchor - cand_dist;
+        }
+        uint16_t prev_h = htab16[hval];
+        htab16[hval] = (uint16_t)pos;
+        distance = preferred ? cand_dist : (uint16_t)(pos - prev_h);
+        ref = anchor - distance;
+        valid = distance != 0;
+      } else {
+        const uint8_t *candidate = ibase + HTAB_GET(htab[prevhash], base) + 1;
+        htab[prevhash] = (uint32_t)(ip - 1 - ibase) + base;
+        if (candidate < ip && ip - candidate < MAX_FARDISTANCE &&
+            memcmp(candidate, ip, 8) == 0) {
+          preferred = candidate;
+        }
+        ref = preferred ? preferred : ibase + HTAB_GET(htab[hval], base);
+        distance = (unsigned int)(anchor - ref);
+        htab[hval] = (uint32_t)(anchor - ibase) + base;
+        valid = distance != 0 && distance < MAX_FARDISTANCE;
       }
-      ref = preferred ? preferred : ibase + HTAB_GET(htab[hval], base);
-      distance = (unsigned int)(anchor - ref);
-      htab[hval] = (uint32_t)(anchor - ibase) + base;
-      if (distance != 0 && distance < MAX_FARDISTANCE) {
+      if (valid) {
         /* The preferred candidate already matched all eight bytes. */
-        uint64_t diff = preferred ? 0 : blosclz_readu64(anchor) ^ blosclz_readu64(ref);
+        uint64_t diff = preferred ? 0 : seq ^ blosclz_readu64(ref);
         if ((diff & BLOSCLZ_PREFIX6_MASK) == 0) {
+#if !BLOSCLZ_BIG_ENDIAN && defined(BLOSCLZ_HAVE_CTZ64)
+          /* The main loop guarantees 12 readable bytes. A mismatch in bytes 6..11
+           * ends a short match, and there are no pending literals after a match. */
+          uint64_t tail = blosclz_readu64(anchor + 4) ^ blosclz_readu64(ref + 4);
+          if (distance <= MAX_DISTANCE && tail != 0) {
+            len = 2 + (blosclz_ctz64(tail) >> 3);  /* Match length minus two. */
+            distance--;
+            ip = anchor + len;
+            goto encode_match;
+          }
+#endif
           distance--;
           if (BLOSCLZ_UNLIKELY(!distance)) {
             ip = get_run_fast(anchor + 4, ip_bound, ref + 4);
@@ -1121,52 +1179,58 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
         anchor = ip;
 
         /* find potential match */
-        uint32_t hval = blosclz_hash6(ip, hashlog);
-        ref = ibase + HTAB_GET(htab[hval], base);
+        uint64_t seq = blosclz_readu64(anchor);
+        uint32_t hval = blosclz_hash6_u64(seq, hashlog);
+        bool valid;
+        if (use_htab16) {
+          uint32_t pos = (uint32_t)(anchor - ibase);
+          uint16_t prev = htab16[hval];
+          htab16[hval] = (uint16_t)pos;
+          distance = (uint16_t)(pos - prev);
+          ref = anchor - distance;
+          valid = distance != 0;
+        } else {
+          ref = ibase + HTAB_GET(htab[hval], base);
 
-        /* calculate distance to the match */
-        distance = (unsigned int)(anchor - ref);
+          /* calculate distance to the match */
+          distance = (unsigned int)(anchor - ref);
 
-        /* update hash table */
-        htab[hval] = (uint32_t)(anchor - ibase) + base;
+          /* update hash table */
+          htab[hval] = (uint32_t)(anchor - ibase) + base;
+          valid = distance != 0 && distance < MAX_FARDISTANCE;
+        }
 
-        if (distance != 0 && distance < MAX_FARDISTANCE) {
+        if (valid) {
           /* Verify all 6 bytes (minlen == 4) in one 64-bit XOR before match scan */
-          uint64_t diff = blosclz_readu64(anchor) ^ blosclz_readu64(ref);
+          uint64_t diff = seq ^ blosclz_readu64(ref);
           if ((diff & BLOSCLZ_PREFIX6_MASK) == 0) {
             uint8_t *orig_anchor = anchor;
+            /* distance is biased */
+            distance--;
+
+            /* get runs or matches; zero distance means a run */
+            if (BLOSCLZ_UNLIKELY(!distance)) {
+              ip = get_run_fast(anchor + 4, ip_bound, ref + 4);
+            }
+#if !BLOSCLZ_BIG_ENDIAN && defined(BLOSCLZ_HAVE_CTZ64)
+            else if (diff != 0) {
+              ip = anchor + (blosclz_ctz64(diff) >> 3) + 1;
+            }
+            else {
+              ip = get_match_fast(anchor + 8, ip_bound, ref + 8);
+            }
+#else
+            else {
+              ip = get_match_fast(anchor + 6, ip_bound, ref + 6);
+            }
+#endif
+
             /* Recover bytes skipped when a larger step lands inside a match. */
             if (BLOSCLZ_UNLIKELY(anchor > back_limit && ref > ibase && anchor[-1] == ref[-1])) {
               do {
                 anchor--;
                 ref--;
               } while (anchor > back_limit && ref > ibase && anchor[-1] == ref[-1]);
-              distance--;
-              if (BLOSCLZ_UNLIKELY(!distance)) {
-                ip = get_run_fast(anchor + 4, ip_bound, ref + 4);
-              } else {
-                ip = get_match_fast(anchor + 6, ip_bound, ref + 6);
-              }
-            } else {
-              /* distance is biased */
-              distance--;
-
-              /* get runs or matches; zero distance means a run */
-              if (BLOSCLZ_UNLIKELY(!distance)) {
-                ip = get_run_fast(anchor + 4, ip_bound, ref + 4);
-              }
-#if !BLOSCLZ_BIG_ENDIAN && defined(BLOSCLZ_HAVE_CTZ64)
-              else if (diff != 0) {
-                ip = anchor + (blosclz_ctz64(diff) >> 3) + 1;
-              }
-              else {
-                ip = get_match_fast(anchor + 8, ip_bound, ref + 8);
-              }
-#else
-              else {
-                ip = get_match_fast(anchor + 6, ip_bound, ref + 6);
-              }
-#endif
             }
 
             /* length is biased, '1' means a match of 3 bytes */
@@ -1200,13 +1264,21 @@ emit_match:
     {
       size_t lit_len = (size_t)(anchor - lit_start);
       if (lit_len > 0) {
-        op = emit_literals(op, op_limit, lit_start, lit_len);
+        if (lit_len < 32 && ip_bound - lit_start >= 31 && op_limit - op >= 33) {
+          /* Use the spare capacity for a fixed-width copy of short literal runs. */
+          *op++ = (uint8_t)(lit_len - 1);
+          memcpy(op, lit_start, 32);
+          op += lit_len;
+        } else {
+          op = emit_literals(op, op_limit, lit_start, lit_len);
+        }
         if (BLOSCLZ_UNLIKELY(op == NULL)) {
           goto out;
         }
       }
     }
 
+encode_match:
     /* encode the match */
     if (distance < MAX_DISTANCE) {
       if (len < 7) {
@@ -1252,6 +1324,23 @@ out:
   return 0;
 }
 
+/* clevel == 9 specialized encoder using a 32 KiB L1-resident 16-bit hash
+ * table (16,384 buckets x uint16_t).  Removes HTAB_GET tagging and cuts hash
+ * footprint in half while keeping all 2^14 buckets. */
+BLOSCLZ_NOINLINE int compress_c9(const void* input, int length, void* output,
+                                 int maxout, uint32_t htab[], blosclz_state* state, const int tagged) {
+  return compress_impl(9, input, length, output, maxout, htab, state, tagged, 1);
+}
+
+BLOSCLZ_ALWAYS_INLINE int compress_dispatch(const int clevel, const void* input, int length,
+                                            void* output, int maxout, uint32_t htab[],
+                                            blosclz_state* state, const int tagged) {
+  if (clevel == 9) {
+    return compress_c9(input, length, output, maxout, htab, state, tagged);
+  }
+  return compress_impl(clevel, input, length, output, maxout, htab, state, tagged, 0);
+}
+
 #if defined(BLOSCLZ_BUILD_AVX2)
 
 #if defined(__AVX2__)
@@ -1259,15 +1348,15 @@ int blosclz_compress_avx2(const int clevel, const void* input, int length,
                           void* output, int maxout, blosc2_context* ctx) {
   BLOSC_UNUSED_PARAM(ctx);
   uint32_t htab[1U << HASH_LOG];
-  return compress_impl(clevel, input, length, output, maxout, htab, NULL, 0);
+  return compress_dispatch(clevel, input, length, output, maxout, htab, NULL, 0);
 }
 
 int blosclz_compress_state_avx2(const int clevel, const void* input, int length,
                                 void* output, int maxout, blosclz_state* state) {
   if (state->tagged) {
-    return compress_impl(clevel, input, length, output, maxout, state->htab, state, 1);
+    return compress_dispatch(clevel, input, length, output, maxout, state->htab, state, 1);
   }
-  return compress_impl(clevel, input, length, output, maxout, state->htab, state, 0);
+  return compress_dispatch(clevel, input, length, output, maxout, state->htab, state, 0);
 }
 
 /* Check whether [ip, ip_bound) is a constant-byte stream (128 B/iter AVX2) */
@@ -1305,40 +1394,38 @@ bool blosc_get_run_avx2(const uint8_t* ip, const uint8_t* ip_bound) {
 #endif /* defined(BLOSCLZ_BUILD_AVX2) */
 
 #if defined(__aarch64__) || defined(_M_ARM64) || defined(__AVX2__) || defined(__SSSE3__)
+static const uint8_t blosclz_repeat[16][16] = {
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+  {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+  {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1},
+  {0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0},
+  {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3},
+  {0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0},
+  {0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3},
+  {0, 1, 2, 3, 4, 5, 6, 0, 1, 2, 3, 4, 5, 6, 0, 1},
+  {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7},
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 2, 3, 4, 5, 6},
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5},
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1, 2, 3, 4},
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3},
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 1, 2},
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 1},
+  {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0},
+};
+
 BLOSCLZ_ALWAYS_INLINE void blosclz_copy_short_match(uint8_t *op, const uint8_t *ref, int32_t len) {
   ptrdiff_t dist = op - ref;
-  /* Row d repeats the first d bytes. Row zero is the identity for distances
-   * of at least 16, where each vector load already contains the next 16 bytes. */
-  static const uint8_t repeat[16][16] = {
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
-    {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1},
-    {0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0},
-    {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3},
-    {0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0},
-    {0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3},
-    {0, 1, 2, 3, 4, 5, 6, 0, 1, 2, 3, 4, 5, 6, 0, 1},
-    {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7},
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 2, 3, 4, 5, 6},
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5},
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1, 2, 3, 4},
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3},
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 1, 2},
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 1},
-    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0},
-  };
-
   /* Compute the repeat-table row branchlessly (row 0 is identity for dist >= 16)
    * so GCC does not emit a mispredicting branch on dist < 16. */
   size_t row = (size_t)dist & ((size_t)0 - (size_t)(dist < 16));
 #if defined(__aarch64__) || defined(_M_ARM64)
-  uint8x16_t index = vld1q_u8(repeat[row]);
+  uint8x16_t index = vld1q_u8(blosclz_repeat[row]);
   vst1q_u8(op, vqtbl1q_u8(vld1q_u8(ref), index));
   if (len > 16) {
     vst1q_u8(op + 16, vqtbl1q_u8(vld1q_u8(ref + 16), index));
   }
-#else
-  __m128i index = _mm_loadu_si128((const __m128i *)repeat[row]);
+#elif defined(__AVX2__) || defined(__SSSE3__)
+  __m128i index = _mm_loadu_si128((const __m128i *)blosclz_repeat[row]);
   _mm_storeu_si128((__m128i *)op, _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)ref), index));
   if (len > 16) {
     _mm_storeu_si128((__m128i *)(op + 16), _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(ref + 16)), index));
@@ -1346,6 +1433,21 @@ BLOSCLZ_ALWAYS_INLINE void blosclz_copy_short_match(uint8_t *op, const uint8_t *
 #endif
 }
 #endif
+
+BLOSCLZ_ALWAYS_INLINE void blosclz_copy_short_match_8(uint8_t *op, const uint8_t *ref, ptrdiff_t dist) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+  uint8x16_t index = vld1q_u8(blosclz_repeat[dist]);
+  vst1q_u8(op, vqtbl1q_u8(vld1q_u8(ref), index));
+#elif defined(__AVX2__) || defined(__SSSE3__)
+  __m128i index = _mm_loadu_si128((const __m128i *)blosclz_repeat[dist]);
+  _mm_storeu_si128((__m128i *)op, _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)ref), index));
+#else
+  (void)dist;
+  for (int32_t k = 0; k < 8; k++) {
+    op[k] = ref[k];
+  }
+#endif
+}
 
 #if defined(__AVX2__)
 /* x86-64 AVX2 match copier: uses 128B/64B/32B ordered vector copies with exact
@@ -1931,8 +2033,12 @@ BLOSCLZ_ALWAYS_INLINE uint8_t *blosclz_copy_match_neon(
 }
 #endif
 
-#if defined(__aarch64__) || defined(_M_ARM64) || defined(__x86_64__) || defined(_M_X64)
-#define BLOSCLZ_WIDE_DECODE
+#if defined(__GNUC__) || defined(__clang__)
+#define DECODE_LIKELY(c)   __builtin_expect(!!(c), 1)
+#define DECODE_UNLIKELY(c) __builtin_expect(!!(c), 0)
+#else
+#define DECODE_LIKELY(c)   (c)
+#define DECODE_UNLIKELY(c) (c)
 #endif
 
 #if !defined(__aarch64__) && !defined(_M_ARM64) && !defined(__AVX2__) && !defined(__SSE2__) && !defined(__x86_64__) && !defined(_M_X64)
@@ -1946,55 +2052,135 @@ static inline void wild_copy(uint8_t *out, const uint8_t* from, uint8_t* end) {
 }
 #endif
 
-static inline int blosclz_decompress_impl(const void* input, int length, void* output, int maxout) {
-  const uint8_t* ip = (const uint8_t*)input;
-  const uint8_t* ip_limit = ip + length;
-  uint8_t* op = (uint8_t*)output;
-  uint32_t ctrl;
-  uint8_t* op_limit = op + maxout;
-  if (BLOSCLZ_UNLIKELY(length == 0)) {
-    return 0;
+/* Keep this loop out of the hot decoder. Each memcpy reads only previously
+ * decoded bytes, so its source and destination are disjoint. */
+BLOSCLZ_NOINLINE uint8_t *blosclz_copy_match_grow(
+    uint8_t *op, const uint8_t *ref, int32_t len) {
+  uint8_t *end = op + len;
+  size_t left = (size_t)len;
+  while (left > (size_t)(op - ref)) {
+    size_t available = (size_t)(op - ref);
+    memcpy(op, ref, available);
+    op += available;
+    left -= available;
+    /* Below 2 KiB, keep ref fixed so the copy distance doubles. */
+    if (available >= 2 * 1024) {
+      ref += available;
+    }
   }
-  ctrl = (*ip++) & 31U;
+  memcpy(op, ref, left);
+  return end;
+}
 
+BLOSCLZ_ALWAYS_INLINE uint8_t *blosclz_copy_match_dispatch(
+    uint8_t *op, const uint8_t *ref, int32_t len, uint8_t *op_limit) {
+#if defined(__AVX2__)
+  if (len <= 32 && op_limit - op >= 32) {
+    ptrdiff_t dist = op - ref;
+    if (dist >= 32) {
+      _mm256_storeu_si256((__m256i *)op, _mm256_loadu_si256((const __m256i *)ref));
+    } else if (len <= 16 && dist >= 16) {
+      _mm_storeu_si128((__m128i *)op, _mm_loadu_si128((const __m128i *)ref));
+    } else {
+      blosclz_copy_short_match(op, ref, len);
+    }
+    return op + len;
+  }
+#elif defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64)
+#if defined(__SSSE3__)
+  if (len <= 32 && op_limit - op >= 32) {
+    blosclz_copy_short_match(op, ref, len);
+    return op + len;
+  }
+#endif
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  if (len <= 32 && op_limit - op >= 32) {
+    blosclz_copy_short_match(op, ref, len);
+    return op + len;
+  }
+#endif
+
+  /* Growing the distance avoids repeatedly loading just-written bytes on long,
+   * nearby matches. The SIMD paths already fill 1-, 2-, and 4-byte patterns. */
+  if (DECODE_UNLIKELY(len > 4 * 1024)) {
+    ptrdiff_t dist = op - ref;
+    if (dist <= 128 && dist != 1 && dist != 2 && dist != 4) {
+      return blosclz_copy_match_grow(op, ref, len);
+    }
+  }
+
+#if defined(__AVX2__)
+  return blosclz_copy_match_avx2(op, ref, len, op_limit);
+#elif defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64)
+  return blosclz_copy_match_sse2(op, ref, len, op_limit);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  return blosclz_copy_match_neon(op, ref, len, op_limit);
+#else
+  if (ref == op - 1) {
+    /* optimized copy for a run */
+    memset(op, *ref, (size_t)len);
+    return op + len;
+  }
+  else if ((op - ref >= 8) && (op_limit - op - len >= 8)) {
+    /* copy with an overlap not larger than 8 */
+    wild_copy(op, ref, op + len);
+    return op + len;
+  }
+  else {
+    return copy_match(op, ref, (unsigned)len);
+  }
+#endif
+}
+
+BLOSCLZ_NOINLINE const uint8_t *blosclz_decode_ext_len(
+    const uint8_t *ip, const uint8_t *ip_limit, int32_t *len_inout, int maxout) {
+  int32_t len = *len_inout;
+  uint8_t code;
+
+  while (ip_limit - ip >= 9) {
+    uint64_t extensions;
+    memcpy(&extensions, ip, sizeof(extensions));
+    if (extensions != UINT64_MAX) {
+      break;
+    }
+    if (DECODE_UNLIKELY(len > maxout - 8 * 255)) {
+      return NULL;
+    }
+    len += 8 * 255;
+    ip += 8;
+  }
+  do {
+    if (DECODE_UNLIKELY(ip + 1 >= ip_limit)) {
+      return NULL;
+    }
+    code = *ip++;
+    /* Guard before the addition so that `len` can never wrap past INT32_MAX. */
+    if (DECODE_UNLIKELY(len > maxout - code)) {
+      return NULL;
+    }
+    len += code;
+  } while (code == 255);
+
+  *len_inout = len;
+  return ip;
+}
+
+BLOSCLZ_NOINLINE int blosclz_decompress_tail(
+    const uint8_t *ip, const uint8_t *ip_limit, uint8_t *op,
+    uint8_t *out_base, uint8_t *op_limit, int maxout, uint32_t ctrl) {
   while (1) {
     if (ctrl >= 32) {
       // match
-      int32_t len = (int32_t)(ctrl >> 5U) - 1 ;
+      int32_t len = (int32_t)(ctrl >> 5U) - 1;
       int32_t ofs = (int32_t)(ctrl & 31U) << 8U;
       uint8_t code;
-      const uint8_t* ref;
+      const uint8_t *ref;
 
       if (len == 7 - 1) {
-#ifdef BLOSCLZ_WIDE_DECODE
-        /* Long runs encode their lengths as consecutive 255-byte extensions.
-         * Consume eight together, keeping an offset byte in reserve. */
-        while (ip_limit - ip >= 9) {
-          uint64_t extensions;
-          memcpy(&extensions, ip, sizeof(extensions));
-          if (extensions != UINT64_MAX) {
-            break;
-          }
-          if (BLOSCLZ_UNLIKELY(len > maxout - 8 * 255)) {
-            return 0;
-          }
-          len += 8 * 255;
-          ip += 8;
+        ip = blosclz_decode_ext_len(ip, ip_limit, &len, maxout);
+        if (BLOSCLZ_UNLIKELY(ip == NULL)) {
+          return 0;
         }
-#endif
-        do {
-          if (BLOSCLZ_UNLIKELY(ip + 1 >= ip_limit)) {
-            return 0;
-          }
-          code = *ip++;
-          /* Guard before the addition so that `len` can never wrap past
-             INT32_MAX.  The subsequent `len += 3` adds at most 3 more,
-             so capping at maxout here is safe and sufficient. */
-          if (BLOSCLZ_UNLIKELY(len > maxout - code)) {
-            return 0;
-          }
-          len += code;
-        } while (code == 255);
       }
       else {
         if (BLOSCLZ_UNLIKELY(ip + 1 >= ip_limit)) {
@@ -2020,7 +2206,7 @@ static inline int blosclz_decompress_impl(const void* input, int length, void* o
         return 0;
       }
 
-      if (BLOSCLZ_UNLIKELY(ref <= (uint8_t*)output)) {
+      if (BLOSCLZ_UNLIKELY(ref <= out_base)) {
         return 0;
       }
 
@@ -2028,51 +2214,15 @@ static inline int blosclz_decompress_impl(const void* input, int length, void* o
       ctrl = *ip++;
 
       ref--;
-#if defined(__aarch64__) || defined(_M_ARM64) || defined(__AVX2__) || defined(__SSSE3__)
-      if (len <= 32 && op_limit - op >= 32) {
-        blosclz_copy_short_match(op, ref, len);
-        op += len;
-        continue;
-      }
-#endif
-#if defined(__AVX2__)
-      op = blosclz_copy_match_avx2(op, ref, len, op_limit);
-#elif defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64)
-      op = blosclz_copy_match_sse2(op, ref, len, op_limit);
-#elif defined(__aarch64__) || defined(_M_ARM64)
-      op = blosclz_copy_match_neon(op, ref, len, op_limit);
-#else
-      if (ref == op - 1) {
-        /* optimized copy for a run */
-        memset(op, *ref, len);
-        op += len;
-      }
-      else if ((op - ref >= 8) && (op_limit - op - len >= 8)) {
-        // copy with an overlap not larger than 8
-        wild_copy(op, ref, op + len);
-        op += len;
-      }
-      else {
-        op = copy_match(op, ref, (unsigned) len);
-      }
-#endif
+      op = blosclz_copy_match_dispatch(op, ref, len, op_limit);
     }
     else {
       // literal
       ctrl++;
-#ifdef BLOSCLZ_WIDE_DECODE
-      /* All literal lengths fit in one fixed-size copy when both buffers have room. */
-      if (op_limit - op >= 32 && ip_limit - ip >= 32) {
-        memcpy(op, ip, 32);
+      if (BLOSCLZ_UNLIKELY(ctrl > op_limit - op || ctrl > ip_limit - ip)) {
+        return 0;
       }
-      else
-#endif
-      {
-        if (BLOSCLZ_UNLIKELY(ctrl > op_limit - op || ctrl > ip_limit - ip)) {
-          return 0;
-        }
-        memcpy(op, ip, ctrl);
-      }
+      memcpy(op, ip, ctrl);
       op += ctrl; ip += ctrl;
 
       if (BLOSCLZ_UNLIKELY(ip >= ip_limit)) break;
@@ -2080,7 +2230,104 @@ static inline int blosclz_decompress_impl(const void* input, int length, void* o
     }
   }
 
-  return (int)(op - (uint8_t*)output);
+  return (int)(op - out_base);
+}
+
+static inline int blosclz_decompress_impl(const void* input, int length, void* output, int maxout) {
+  const uint8_t* ip = (const uint8_t*)input;
+  const uint8_t* ip_limit = ip + length;
+  uint8_t* op = (uint8_t*)output;
+  uint8_t* const out_base = op;
+  uint32_t ctrl;
+  uint8_t* op_limit = op + maxout;
+  if (BLOSCLZ_UNLIKELY(length == 0)) {
+    return 0;
+  }
+  ctrl = (*ip++) & 31U;
+
+  /* Fused literal -> match fast loop with slack guarantees (39 B input, 65 B output). */
+  if (DECODE_LIKELY(length >= 40 && maxout >= 64)) {
+    const uint8_t* const ip_fast_limit = ip_limit - 38;
+    const uint8_t* const op_fast_limit = op_limit - 64;
+    while (ip < ip_fast_limit && op < op_fast_limit) {
+      if (ctrl < 32) {
+        uint32_t lit_len = ctrl + 1U;
+        memcpy(op, ip, 32);
+        op += lit_len;
+        ip += lit_len;
+        ctrl = *ip++;
+        if (DECODE_UNLIKELY(ctrl < 32)) {
+          continue;
+        }
+      }
+      /* At this point: ctrl >= 32, ip_limit - ip >= 6, op_limit - op >= 33. */
+      if (DECODE_LIKELY(ctrl < 224)) {
+        int32_t len = (int32_t)(ctrl >> 5U) + 2;
+        int32_t ofs = ((int32_t)(ctrl & 31U) << 8U) + *ip++;
+        if (DECODE_UNLIKELY(ofs == MAX_DISTANCE)) {
+          ofs = (((int32_t)ip[0] << 8U) | ip[1]) + MAX_DISTANCE;
+          ip += 2;
+        }
+        if (DECODE_UNLIKELY((size_t)(op - out_base) <= (size_t)ofs)) {
+          return 0;
+        }
+        const uint8_t* ref = op - ofs - 1;
+        ctrl = *ip++;
+        if (DECODE_LIKELY(ofs >= 7)) {
+          memcpy(op, ref, 8);
+        } else {
+          blosclz_copy_short_match_8(op, ref, (ptrdiff_t)ofs + 1);
+        }
+        op += len;
+        continue;
+      }
+
+      /* Long match (ctrl >= 224): len >= 9 */
+      {
+        int32_t len = (int32_t)(ctrl >> 5U) - 1;
+        int32_t ofs = (int32_t)(ctrl & 31U) << 8U;
+        uint8_t code = *ip++;
+        const uint8_t* ref;
+
+        len += code;
+        if (DECODE_UNLIKELY(code == 255)) {
+          ip = blosclz_decode_ext_len(ip, ip_limit, &len, maxout);
+          if (DECODE_UNLIKELY(ip == NULL)) {
+            return 0;
+          }
+        }
+
+        if (DECODE_UNLIKELY(ip >= ip_limit)) {
+          return 0;
+        }
+        code = *ip++;
+        len += 3;
+        ofs += code;
+
+        if (DECODE_UNLIKELY(ofs == MAX_DISTANCE)) {
+          if (DECODE_UNLIKELY(ip + 1 >= ip_limit)) {
+            return 0;
+          }
+          ofs = (((int32_t)ip[0] << 8U) | ip[1]) + MAX_DISTANCE;
+          ip += 2;
+        }
+        if (DECODE_UNLIKELY(len > op_limit - op)) {
+          return 0;
+        }
+        if (DECODE_UNLIKELY((size_t)(op - out_base) <= (size_t)ofs)) {
+          return 0;
+        }
+        ref = op - ofs - 1;
+        if (DECODE_UNLIKELY(ip >= ip_limit)) {
+          return (int)(op - out_base);
+        }
+        ctrl = *ip++;
+        op = blosclz_copy_match_dispatch(op, ref, len, op_limit);
+      }
+    }
+  }
+
+  return blosclz_decompress_tail(ip, ip_limit, op, out_base, op_limit, maxout, ctrl);
 }
 
 #if defined(BLOSCLZ_BUILD_AVX2)
@@ -2101,7 +2348,7 @@ int blosclz_compress(const int clevel, const void* input, int length,
 #endif
   BLOSC_UNUSED_PARAM(ctx);
   uint32_t htab[1U << HASH_LOG];
-  return compress_impl(clevel, input, length, output, maxout, htab, NULL, 0);
+  return compress_dispatch(clevel, input, length, output, maxout, htab, NULL, 0);
 }
 
 int blosclz_compress_state(const int clevel, const void* input, int length,
@@ -2112,9 +2359,9 @@ int blosclz_compress_state(const int clevel, const void* input, int length,
   }
 #endif
   if (state->tagged) {
-    return compress_impl(clevel, input, length, output, maxout, state->htab, state, 1);
+    return compress_dispatch(clevel, input, length, output, maxout, state->htab, state, 1);
   }
-  return compress_impl(clevel, input, length, output, maxout, state->htab, state, 0);
+  return compress_dispatch(clevel, input, length, output, maxout, state->htab, state, 0);
 }
 
 int blosclz_decompress(const void* input, int length, void* output, int maxout) {
