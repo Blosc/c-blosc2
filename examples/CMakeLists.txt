@@ -25,7 +25,7 @@ foreach(example ${EXAMPLES})
             APPEND PROPERTY COMPILE_DEFINITIONS BLOSC_TESTING)
 endforeach()
 
-if(UNIX AND NOT APPLE)
+if(BLOSC_HAVE_LIBRT)
     # cmake is complaining about LINK_PRIVATE in original PR
     # and removing it does not seem to hurt, so be it.
     # target_link_libraries(bench LINK_PRIVATE rt)
