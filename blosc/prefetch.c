@@ -144,6 +144,11 @@ bool prefetch_applies(const blosc2_frame_s *frame) {
 #include <sys/types.h>
 #include <unistd.h>
 
+/* Cygwin has no mincore(), and OpenBSD removed it in 5.6 */
+#if !defined(__CYGWIN__) && !defined(__OpenBSD__)
+#define PREFETCH_HAVE_MINCORE
+#endif
+
 static int dup_cloexec(int fd) {
   int dupfd;
 #if defined(F_DUPFD_CLOEXEC)
@@ -552,8 +557,8 @@ static void cache_query_init(cache_query *q, int fd, const uint8_t *map, int64_t
     return;
   }
 #endif
-#if defined(__CYGWIN__)
-  // Cygwin has no mincore(): nothing counts as cached
+#if !defined(PREFETCH_HAVE_MINCORE)
+  // Cygwin and OpenBSD have no mincore(): nothing counts as cached
   (void) map;
   (void) hi;
 #else
@@ -593,7 +598,7 @@ static bool is_cached(const cache_query *q, int64_t start, int64_t stop) {
     return syscall(SYS_cachestat, q->fd, &range, &cs, 0) == 0 && (int64_t) cs.nr_cache >= npages;
   }
 #endif
-#if defined(__CYGWIN__)
+#if !defined(PREFETCH_HAVE_MINCORE)
   (void) first;
   (void) npages;
   return false;
