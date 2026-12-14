@@ -21,6 +21,10 @@
 
 #define BLOSCLZ_VERSION_STRING "2.7.1"
 
+/* Windows used by the BloscLZ entropy probe on large streams. */
+enum { BLOSCLZ_PROBE_HEAD = 2048, BLOSCLZ_PROBE_TAIL = 1024 };
+bool blosclz_probe_passes(uint8_t* sample, int length, int clevel);
+
 /* Per-thread hash table reused across (independent) blocks, avoiding the
  * table memsets and the 64 KB stack frame.  Must be zero-initialized. */
 typedef struct {

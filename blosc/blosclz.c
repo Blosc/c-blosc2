@@ -980,6 +980,18 @@ BLOSCLZ_ALWAYS_INLINE uint32_t htab_reset(uint32_t htab[], uint8_t hashlog, blos
   return base;
 }
 
+static const double probe_min_ratio[10] = {0, 1.3, 1.25, 1.2, 1.2, 1.2, 1.2, 1.15, 1.1, 1.0};
+enum { PROBE_HASHLOG = 11, MIN_MATCH_LEN = 4, MATCH_SHIFT = 3 };
+
+#ifndef BLOSCLZ_BUILD_AVX2
+/* Adapt1 can produce one probe window without transposing the entire block. */
+bool blosclz_probe_passes(uint8_t* sample, int length, int clevel) {
+  uint32_t table[1U << PROBE_HASHLOG] = {0};
+  return get_cratio(sample, length, MIN_MATCH_LEN, MATCH_SHIFT, table, PROBE_HASHLOG, 0, 0)
+         >= probe_min_ratio[clevel];
+}
+#endif
+
 BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int length, void* output,
                                         int maxout, uint32_t htab[], blosclz_state* state,
                                         const int tagged, const int use_htab16) {
@@ -993,11 +1005,11 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
   /* Keep match coverage and boundary positioning consistent across levels.
    * A shift of 4 truncates matches further and can disrupt periodic byte deltas,
    * reducing both compression ratio and speed on floating-point ramps. */
-  const unsigned ipshift = 3;
+  const unsigned ipshift = MATCH_SHIFT;
   /* Use a uniform 6-byte minimum match (len >= 4) paired with 6-byte hashing.
    * Matching hash width to minlen eliminates short-match rejection thrashing
    * on low-cardinality shuffled streams and keeps clevel cratio monotonic. */
-  const unsigned minlen = 4;
+  const unsigned minlen = MIN_MATCH_LEN;
 
   /* Keep at least an 8 KB (2048-entry) hash table at low levels so periodic
    * shuffled byte streams (periods > 256 B) do not collapse, growing to 32 KB
@@ -1021,23 +1033,21 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
   /* Discard probes with small compression ratios (too expensive).
    * At clevel == 9 (maximum effort, ratio-first), skip the probe so sparse-match
    * or middle-compressible streams are never falsely rejected. */
-  static const double cratio_[10] = {0, 1.3, 1.25, 1.2, 1.2, 1.2, 1.2, 1.15, 1.1, 1.0};
-
   uint32_t base;
   if (clevel < 9) {
-    const double min_cratio = cratio_[clevel];
+    const double min_cratio = probe_min_ratio[clevel];
     /* Bounded head + tail entropy probing (up to 2 KB at head, plus 1 KB at tail
      * only if the head falls short).  Capping the probe avoids compressing half
      * of every stream twice at high levels, while checking the tail preserves
      * BITSHUFFLE blocks whose compressible MSB planes sit at the end.
      * Cap the probe table at 2048 entries (8 KB) so it fits in L1 cache and
      * keeps untagged resets cheap. */
-    int head_len = length < 2048 ? length : 2048;
-    uint8_t probe_hashlog = hashlog > 11 ? 11 : hashlog;
+    int head_len = length < BLOSCLZ_PROBE_HEAD ? length : BLOSCLZ_PROBE_HEAD;
+    uint8_t probe_hashlog = hashlog > PROBE_HASHLOG ? PROBE_HASHLOG : hashlog;
     base = htab_reset(htab, probe_hashlog, state, head_len, tagged);
     double cratio = get_cratio(ibase, head_len, (int)minlen, (int)ipshift, htab, probe_hashlog, base, tagged);
     if (cratio < min_cratio && length > 4096) {
-      int tail_len = 1024;
+      int tail_len = BLOSCLZ_PROBE_TAIL;
       base = htab_reset(htab, probe_hashlog, state, tail_len, tagged);
       double tail_cratio = get_cratio(ibase + (length - tail_len), tail_len, (int)minlen, (int)ipshift,
                                       htab, probe_hashlog, base, tagged);
