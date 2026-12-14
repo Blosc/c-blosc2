@@ -10,10 +10,6 @@
 
 #include <blosc2.h>
 #include <blosc-private.h>
-#include <sys/stat.h>
-#if defined(__MINGW32__) || !defined(_WIN32)
-#include <dirent.h>
-#endif
 #include "ziputils.h"
 
 zip_archive* ziputils_archive_new() {
@@ -24,160 +20,6 @@ void ziputils_archive_free( zip_archive* za ) {
     if (za != NULL) {
         free(za);
     }
-}
-
-static bool add_dir(mz_zip_archive *za, const uint8_t* dir_path, size_t path_offset) {
-#if defined(_WIN32) && !defined(__MINGW32__)
-
-    size_t dir_len = strlen((const char*)dir_path);
-
-    if (dir_len > SIZE_MAX - 3) {
-        return false;
-    }
-
-    // Build search pattern: directory\*
-    char* search_path = malloc(dir_len + 3);
-    if (search_path == NULL) {
-        return false;
-    }
-
-    snprintf(search_path, dir_len + 3, "%s%s*",
-             (const char*)dir_path,
-             (dir_len > 0 && dir_path[dir_len - 1] != '/' &&
-              dir_path[dir_len - 1] != '\\') ? "\\" : "");
-
-    WIN32_FIND_DATAA find_data;
-    HANDLE hFind = FindFirstFileA(search_path, &find_data);
-
-    free(search_path);
-
-    if (hFind == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-
-    bool result = true;
-
-    do {
-        const char* name = find_data.cFileName;
-
-        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
-            continue;
-        }
-
-        size_t name_len = strlen(name);
-        bool needs_separator =
-            dir_len > 0 &&
-            dir_path[dir_len - 1] != '/' &&
-            dir_path[dir_len - 1] != '\\';
-
-        if (dir_len > SIZE_MAX - name_len - (needs_separator ? 2 : 1)) {
-            result = false;
-            break;
-        }
-
-        size_t full_len = dir_len + (needs_separator ? 1 : 0) + name_len + 1;
-
-        char* full = malloc(full_len);
-        if (full == NULL) {
-            result = false;
-            break;
-        }
-
-        snprintf(full, full_len, "%s%s%s",
-                 (const char*)dir_path,
-                 needs_separator ? "\\" : "",
-                 name);
-
-        if (find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            result = add_dir(za, (const uint8_t*)full, path_offset);
-        } else if (!(find_data.dwFileAttributes & FILE_ATTRIBUTE_DEVICE)) {
-            if (!(find_data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-                /* ZIP entry names must always use '/' as separator.  Windows
-                   paths built above use '\\', and the dict store turns entry
-                   names into keys, which are canonicalized with '/'. */
-                const char* native_name = full + path_offset;
-                size_t name_len = strlen(native_name);
-                char* zip_name = malloc(name_len + 1);
-                if (zip_name == NULL) {
-                    result = false;
-                } else {
-                    memcpy(zip_name, native_name, name_len + 1);
-                    for (char* c = zip_name; *c != '\0'; c+=1) {
-                        if (*c == '\\') {
-                            *c = '/';
-                        }
-                    }
-                    result = mz_zip_writer_add_file(
-                        za, zip_name, full, "", 0, MZ_NO_COMPRESSION
-                    );
-                    free(zip_name);
-                }
-            }
-        }
-
-        free(full);
-
-        if (!result) {
-            break;
-        }
-
-    } while (FindNextFileA(hFind, &find_data));
-
-    FindClose(hFind);
-    return result;
-
-#else
-    DIR *dir = opendir((const char*)dir_path);
-    if (!dir) { return false; }
-    struct dirent *e;
-    while ((e = readdir(dir)) != NULL) {
-        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) {
-            continue;
-        }
-
-        char full[PATH_MAX];
-        snprintf(full, sizeof(full), "%s/%s", (const char*)dir_path, e->d_name);
-
-        struct stat st;
-        if (stat(full, &st) != 0) {
-            continue;
-        }
-
-        if (S_ISREG(st.st_mode)) {
-            if (!mz_zip_writer_add_file(za, full + path_offset, full, "", 0, MZ_NO_COMPRESSION)) {
-                closedir(dir);
-                return false;
-            }
-        } else if (S_ISDIR(st.st_mode)) {
-            // Entrada de directorio: nombre terminado en '/' y sin datos
-            if (!add_dir(za, (const uint8_t*)full, path_offset)) {
-                return false;
-            }
-        }
-    }
-    closedir(dir);
-    return true;
-#endif
-}
-
-bool ziputils_archive_directory(const uint8_t* dir_path, const uint8_t* dest_path ) {
-
-    if (dir_path == NULL || dest_path == NULL) { return false; }
-
-    mz_zip_archive za;
-    mz_zip_zero_struct(&za);
-    if (!mz_zip_writer_init_file(&za, (const char*)dest_path, 0)) {
-        return false;
-    }
-
-    size_t path_offset = strlen((const char*)dir_path) + 1;
-    // Traverse directory and add entries in it recursively
-    bool ok = add_dir(&za, dir_path, path_offset);
-    if (ok) {
-        ok = mz_zip_writer_finalize_archive(&za);
-    }
-    mz_zip_writer_end(&za);
-    return ok;
 }
 
 bool ziputils_validate_file(const uint8_t* archive_path) {
@@ -200,6 +42,10 @@ bool ziputils_writer_init_heap( zip_archive* za ) {
 
 bool ziputils_writer_add_entry( zip_archive* za, const uint8_t* file_name, void* incoming_buffer, size_t buffer_size ) {
     return mz_zip_writer_add_mem(&za->archive, (const char*)file_name, incoming_buffer, buffer_size, MZ_NO_COMPRESSION);
+}
+
+bool ziputils_writer_add_file(zip_archive* za, const uint8_t* member, const char* physical_path) {
+    return mz_zip_writer_add_file(&za->archive, (const char*)member, physical_path, "", 0, MZ_NO_COMPRESSION);
 }
 
 bool ziputils_writer_finalize_file( zip_archive* za ) {
@@ -344,6 +190,7 @@ int ziputils_reader_file_foreach(const uint8_t* urlpath, void* ctx, ziputils_for
     zip_archive archive = {0};
     if (!ziputils_reader_init_file(&archive, urlpath)) {
         BLOSC_TRACE_ERROR("Could not init zip reader");
+        return BLOSC2_ERROR_FILE_OPEN;
     }
 
     zip_archive_iter iter;

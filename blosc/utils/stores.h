@@ -115,7 +115,7 @@ int b2_store_persistence_set_embed_meta(
 int b2_store_persistence_write(
     const b2_store_persistence* storage,
     const uint8_t* key, // This is needed in case the value is stored in the EmbedStore
-    const uint8_t* relative_path,
+    const uint8_t* relative_path, // Canonical member name, '/' separators, no root or dot segments.
     blosc2_store_value* value,
     b2_store_persistence_write_target* target); // The last parameter returns where the value was stored, either in disk or the EmbedStore
 
@@ -149,7 +149,7 @@ int b2_store_to_b2z_from_buffer(
     const uint8_t* destination_urlpath);
 
 typedef struct {
-    uint8_t* filename; // Ownership is transferred to on_entry, which must free it.
+    uint8_t* filename; // Canonical relative member name using '/'; on_entry owns and frees it.
     int64_t offset; // Valid for entries read directly from a ZIP
     size_t length;
 }b2_store_disk_entry;

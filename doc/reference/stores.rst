@@ -7,6 +7,24 @@ live in memory or on disk (a ``.b2z`` archive or a ``.b2d`` directory) and can
 embed an ``EmbedStore``.  The ``TreeStore`` provides hierarchical paths and
 borrowed subtree views over the same memory and disk backends.
 
+Paths and disk backends
+----------------------
+
+TreeStore keys always use ``/`` as the hierarchy separator, including on Windows.
+ZIP members use relative names with ``/`` separators; absolute names, backslashes,
+empty components and ``.``/``..`` components in uncompressed file member names
+are rejected when opening a B2Z.
+DictStore retains its escaped representation of dictionary keys.
+
+The stores produce member names, shared persistence coordinates disk and ZIP
+operations, and ``ziputils`` handles the ZIP format without directory traversal.
+The filesystem wrapper alone implements native path conversion and directory
+enumeration. Member names are validated when opening/enumerating or extracting
+external data, including Windows-specific component restrictions. Subsequent
+path composition only joins strings and adapts separators; it does not revalidate
+names or query filesystem metadata. Enumeration does not follow symbolic links
+or Windows reparse points. Extraction rejects duplicate destination files.
+
 Values
 ------
 

@@ -41,14 +41,14 @@ typedef struct {
 zip_archive* ziputils_archive_new();
 void ziputils_archive_free( zip_archive* za );
 
-bool ziputils_archive_directory( const uint8_t* dir_path, const uint8_t* dest_path );
-
 bool ziputils_validate_file(const uint8_t* archive_path);
 bool ziputils_validate_heap(void* cbuffer, size_t cbuffer_size);
 
 bool ziputils_writer_init_file( zip_archive* za, const uint8_t* archive_path );
 bool ziputils_writer_init_heap( zip_archive* za );
 bool ziputils_writer_add_entry( zip_archive* za, const uint8_t* file_name, void* incoming_buffer, size_t buffer_size );
+/* member is a canonical ZIP name; physical_path is opaque to this wrapper. */
+bool ziputils_writer_add_file(zip_archive* za, const uint8_t* member, const char* physical_path);
 bool ziputils_writer_finalize_file( zip_archive* za );
 bool ziputils_writer_finalize_heap( zip_archive* za, void** buffer, size_t* size );
 void ziputils_writer_end( zip_archive* za );

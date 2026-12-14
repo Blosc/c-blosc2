@@ -451,14 +451,12 @@ static int s_to_b2z_from_contiguous(const dict_store* dstore, const uint8_t* des
         goto cleanup;
     }
 
-#ifndef _WIN32
     // Make sure the new archive is on disk before replacing the destination
     error_code = fs_sync_file(tmp_file_path);
     if (error_code < 0) {
         BLOSC_TRACE_ERROR("Could not synchronize the temporal archive");
         goto cleanup;
     }
-#endif
 
     error_code = fs_atomic_file_rename(tmp_file_path, destination);
     if (error_code < 0) {
@@ -612,10 +610,8 @@ static int s_to_b2d_from_contiguous(dict_store* ds, const uint8_t* destination_u
             BLOSC_TRACE_ERROR("Could not atomically rename %s to %s", tmp_dir_path, (const char*)destination_urlpath);
         } else {
             renamed = true;
-#ifndef _WIN32
             // Make sure the rename is durable before reporting success
             (void)fs_sync_parent_dir((const char*)destination_urlpath);
-#endif
         }
     }
 

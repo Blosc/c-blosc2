@@ -12,14 +12,7 @@
 #include "stores.h"
 
 #include <assert.h>
-#include <sys/stat.h>
 #include <string.h>
-
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <dirent.h>
-#endif
 
 #include "filesystem.h"
 #include "string_manipulation.h"
@@ -379,6 +372,41 @@ static int s_store_storage_persist_embed_store(
     return BLOSC2_ERROR_SUCCESS;
 }
 
+typedef struct {
+    const char* directory;
+    zip_archive* archive;
+} s_archive_context;
+
+static int s_archive_file(void* opaque, const char* relative, int64_t size) {
+    (void)size;
+    s_archive_context* ctx = opaque;
+    char* physical = NULL;
+    int rc = fs_path_join(ctx->directory, relative, &physical);
+    if (rc < 0) return rc;
+    if (!ziputils_writer_add_file(ctx->archive, (const uint8_t*)relative, physical)) {
+        BLOSC_TRACE_ERROR("Could not archive member '%s'", relative);
+        rc = BLOSC2_ERROR_FILE_WRITE;
+    }
+    free(physical);
+    return rc;
+}
+
+static int s_archive_directory(const uint8_t* directory, const char* destination) {
+    zip_archive archive = {0};
+    if (!ziputils_writer_init_file(&archive, (const uint8_t*)destination)) {
+        BLOSC_TRACE_ERROR("Could not create ZIP archive '%s'", destination);
+        return BLOSC2_ERROR_FILE_OPEN;
+    }
+    s_archive_context ctx = {.directory = (const char*)directory, .archive = &archive};
+    int rc = fs_directory_foreach(ctx.directory, true, s_archive_file, &ctx);
+    if (rc >= 0 && !ziputils_writer_finalize_file(&archive)) {
+        BLOSC_TRACE_ERROR("Could not finalize ZIP archive '%s'", destination);
+        rc = BLOSC2_ERROR_FILE_WRITE;
+    }
+    ziputils_writer_end(&archive);
+    return rc;
+}
+
 int b2_store_persistence_flush(b2_store_persistence* storage) {
     assert(storage != NULL);
     assert(storage->estore != NULL);
@@ -415,14 +443,14 @@ int b2_store_persistence_flush(b2_store_persistence* storage) {
     }
     CLOSE(fd);
 
-    if (!ziputils_archive_directory(storage->tmpdir, (const uint8_t*)temporary_archive)) {
+    rc = s_archive_directory(storage->tmpdir, temporary_archive);
+    if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not archive the B2Z working directory");
         blosc2_remove_urlpath(temporary_archive);
         free(temporary_archive);
-        return BLOSC2_ERROR_FILE_WRITE;
+        return rc;
     }
 
-#ifndef _WIN32
     rc = fs_sync_file(temporary_archive);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not synchronize the temporary B2Z archive");
@@ -430,7 +458,6 @@ int b2_store_persistence_flush(b2_store_persistence* storage) {
         free(temporary_archive);
         return rc;
     }
-#endif
 
     rc = fs_atomic_file_rename(temporary_archive, (const char*)storage->urlpath);
     if (rc < 0) {
@@ -440,9 +467,7 @@ int b2_store_persistence_flush(b2_store_persistence* storage) {
         return rc;
     }
 
-#ifndef _WIN32
     (void)fs_sync_parent_dir((const char*)storage->urlpath);
-#endif
 
     rc = fs_remove_dir_recursive((const char*)storage->tmpdir);
     free(temporary_archive);
@@ -512,35 +537,32 @@ int b2_store_persistence_to_b2z(
     }
     CLOSE(fd);
 
-    if (!ziputils_archive_directory(storage->urlpath, (const uint8_t*)temporary_archive)) {
+    rc = s_archive_directory(storage->urlpath, temporary_archive);
+    if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not archive B2D directory '%s'", (const char*)storage->urlpath);
         blosc2_remove_urlpath(temporary_archive);
         free(temporary_archive);
-        return BLOSC2_ERROR_FILE_WRITE;
+        return rc;
     }
 
-#ifndef _WIN32
     rc = fs_sync_file(temporary_archive);
     if (rc < 0) {
         blosc2_remove_urlpath(temporary_archive);
         free(temporary_archive);
         return rc;
     }
-#endif
 
     rc = fs_atomic_file_rename(temporary_archive, (const char*)destination_urlpath);
     if (rc < 0) {
         blosc2_remove_urlpath(temporary_archive);
     } else {
-#ifndef _WIN32
         (void)fs_sync_parent_dir((const char*)destination_urlpath);
-#endif
     }
     free(temporary_archive);
     return rc;
 }
 
-static int s_open_b2d_directory(const uint8_t* base_path, const char* relative_dir,
+static int s_open_b2d_directory(const uint8_t* base_path,
                                 b2_store_open_entry_fn on_entry, void* ctx, bool recursive);
 
 typedef struct {
@@ -635,7 +657,7 @@ int b2_store_persistence_to_b2d(
             .source_dir = (const char*)storage->tmpdir,
             .destination_dir = staging_dir,
         };
-        rc = s_open_b2d_directory(storage->tmpdir, NULL, s_copy_b2z_file, &copy, true);
+        rc = s_open_b2d_directory(storage->tmpdir, s_copy_b2z_file, &copy, true);
     } else if (working_dir_status == BLOSC2_ERROR_NOT_FOUND) {
         rc = s_extract_b2z(storage->urlpath, (const uint8_t*)staging_dir);
     } else {
@@ -656,9 +678,7 @@ int b2_store_persistence_to_b2d(
     if (rc < 0) {
         goto cleanup;
     }
-#ifndef _WIN32
     (void)fs_sync_parent_dir((const char*)destination_urlpath);
-#endif
 
 cleanup:
     if (rc < 0) {
@@ -668,176 +688,27 @@ cleanup:
     return rc;
 }
 
-static int s_open_b2d_directory(const uint8_t* base_path, const char* relative_dir,
-                                b2_store_open_entry_fn on_entry, void* ctx, bool recursive) {
-    assert(base_path != NULL);
-    assert(on_entry != NULL);
-#ifdef _WIN32
-    char* directory_path = NULL;
-    int rc = relative_dir == NULL
-             ? string_duplicate(base_path, (uint8_t**)&directory_path)
-             : fs_path_join((const char*)base_path, relative_dir, &directory_path);
-    if (rc < 0) {
-        return rc;
-    }
+typedef struct {
+    b2_store_open_entry_fn on_entry;
+    void* ctx;
+} s_directory_context;
 
-    char* search_path = NULL;
-    rc = fs_path_join(directory_path, "*", &search_path);
-    free(directory_path);
-    if (rc < 0) {
-        return rc;
-    }
-
-    WIN32_FIND_DATAA find_data;
-    HANDLE find_handle = FindFirstFileA(search_path, &find_data);
-    free(search_path);
-    if (find_handle == INVALID_HANDLE_VALUE) {
-        BLOSC_TRACE_ERROR("Could not enumerate directory");
-        return BLOSC2_ERROR_FILE_OPEN;
-    }
-
-    do {
-        const char* name = find_data.cFileName;
-        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
-            (relative_dir == NULL && strcmp(name, (const char*)b2e_name) == 0)) {
-            continue;
-        }
-
-        DWORD attributes = find_data.dwFileAttributes;
-        if ((attributes & (FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
-            continue;
-        }
-
-        char* relative_path = NULL;
-        rc = relative_dir == NULL
-             ? string_duplicate((const uint8_t*)name, (uint8_t**)&relative_path)
-             : fs_path_join(relative_dir, name, &relative_path);
-        if (rc < 0) {
-            break;
-        }
-
-        if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-            if (recursive) {
-                rc = s_open_b2d_directory(base_path, relative_path, on_entry, ctx, true);
-                free(relative_path);
-                if (rc < 0) {
-                    break;
-                }
-            } else {
-                free(relative_path);
-            }
-            continue;
-        }
-
-        ULARGE_INTEGER file_size;
-        file_size.HighPart = find_data.nFileSizeHigh;
-        file_size.LowPart = find_data.nFileSizeLow;
-        b2_store_disk_entry disk_entry = {
-            .filename = (uint8_t*)relative_path,
-            .offset = -1,
-            .length = (size_t)file_size.QuadPart,
-        };
-        /* Ownership transfers to the callback, including when it returns an error. */
-        rc = on_entry(ctx, &disk_entry);
-        if (rc < 0) {
-            break;
-        }
-    } while (FindNextFileA(find_handle, &find_data));
-
-    if (rc >= 0 && GetLastError() != ERROR_NO_MORE_FILES) {
-        BLOSC_TRACE_ERROR("Error while enumerating directory");
-        rc = BLOSC2_ERROR_FILE_READ;
-    }
-
-    FindClose(find_handle);
-    return rc;
-#else
-    char* directory_path = NULL;
-    int rc = relative_dir == NULL
-             ? string_duplicate(base_path, (uint8_t**)&directory_path)
-             : fs_path_join((const char*)base_path, relative_dir, &directory_path);
-    if (rc < 0) {
-        return rc;
-    }
-
-    DIR* dir = opendir(directory_path);
-    if (dir == NULL) {
-        BLOSC_TRACE_ERROR("Could not open directory '%s'", directory_path);
-        free(directory_path);
-        return BLOSC2_ERROR_FILE_OPEN;
-    }
-
-    struct dirent* item;
-    while ((item = readdir(dir)) != NULL) {
-        if (strcmp(item->d_name, ".") == 0 || strcmp(item->d_name, "..") == 0) {
-            continue;
-        }
-        if (relative_dir == NULL && strcmp(item->d_name, (const char*)b2e_name) == 0) {
-            continue;
-        }
-
-        char* relative_path = NULL;
-        rc = relative_dir == NULL
-             ? string_duplicate((const uint8_t*)item->d_name, (uint8_t**)&relative_path)
-             : fs_path_join(relative_dir, item->d_name, &relative_path);
-        if (rc < 0) {
-            break;
-        }
-        char* full_path = NULL;
-        rc = fs_path_join((const char*)base_path, relative_path, &full_path);
-        if (rc < 0) {
-            free(relative_path);
-            break;
-        }
-
-        struct stat st;
-        if (stat(full_path, &st) != 0) {
-            BLOSC_TRACE_ERROR("Could not stat '%s'", full_path);
-            free(relative_path);
-            free(full_path);
-            rc = BLOSC2_ERROR_FILE_READ;
-            break;
-        }
-        free(full_path);
-
-        if (S_ISDIR(st.st_mode)) {
-            if (recursive) {
-                rc = s_open_b2d_directory(base_path, relative_path, on_entry, ctx, true);
-                free(relative_path);
-                if (rc < 0) {
-                    break;
-                }
-            } else {
-                free(relative_path);
-            }
-            continue;
-        }
-        if (!S_ISREG(st.st_mode)) {
-            free(relative_path);
-            continue;
-        }
-
-        b2_store_disk_entry disk_entry = {
-            .filename = (uint8_t*)relative_path,
-            .offset = -1,
-            .length = (size_t)st.st_size,
-        };
-        rc = on_entry(ctx, &disk_entry);
-        if (rc < 0) {
-            break;
-        }
-    }
-    closedir(dir);
-    free(directory_path);
-    return rc;
-#endif
+static int s_directory_entry(void* opaque, const char* relative, int64_t size) {
+    s_directory_context* ctx = opaque;
+    if (strcmp(relative, (const char*)b2e_name) == 0) return BLOSC2_ERROR_SUCCESS;
+    if (size < 0 || (uint64_t)size > SIZE_MAX) return BLOSC2_ERROR_INVALID_PARAM;
+    b2_store_disk_entry entry = {.offset = -1, .length = (size_t)size};
+    int rc = string_duplicate((const uint8_t*)relative, &entry.filename);
+    if (rc < 0) return rc;
+    /* Ownership transfers to the store callback, including on failure. */
+    return ctx->on_entry(ctx->ctx, &entry);
 }
 
-static int s_open_b2d_flat(const uint8_t* urlpath, b2_store_open_entry_fn on_entry,
-                           void* ctx, bool recursive) {
-    assert(urlpath != NULL);
-    assert(on_entry != NULL);
-    return s_open_b2d_directory(urlpath, NULL, on_entry, ctx, recursive);
+static int s_open_b2d_directory(const uint8_t* base_path,
+                                b2_store_open_entry_fn on_entry, void* ctx, bool recursive) {
+    assert(base_path != NULL && on_entry != NULL);
+    s_directory_context directory_ctx = {.on_entry = on_entry, .ctx = ctx};
+    return fs_directory_foreach((const char*)base_path, recursive, s_directory_entry, &directory_ctx);
 }
 
 typedef struct {
@@ -885,6 +756,11 @@ static int s_zip_callback(zip_archive* archive, void* ctx, zip_entry* entry) {
         free(entry->filename);
         return BLOSC2_ERROR_SUCCESS;
     }
+    if (!fs_relative_path_is_valid((const char*)entry->filename)) {
+        BLOSC_TRACE_ERROR("Invalid B2Z member path '%s'", (const char*)entry->filename);
+        free(entry->filename);
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
     /* No directory recursion: report only top-level files. */
     if (!zctx->recursive &&
         (strchr((const char*)entry->filename, '/') != NULL ||
@@ -915,28 +791,6 @@ static int s_open_b2z(const uint8_t* urlpath, b2_store_open_entry_fn on_entry,
     return rc;
 }
 
-static bool s_safe_archive_path(const char* path) {
-    if (path == NULL || path[0] == '\0' || path[0] == '/' || path[0] == '\\' ||
-        (strlen(path) > 1 && path[1] == ':')) {
-        return false;
-    }
-
-    const char* segment = path;
-    for (const char* p = path; ; p++) {
-        if (*p == '/' || *p == '\\' || *p == '\0') {
-            size_t length = (size_t)(p - segment);
-            if (length == 0 || (length == 1 && segment[0] == '.') ||
-                (length == 2 && segment[0] == '.' && segment[1] == '.')) {
-                return false;
-            }
-            if (*p == '\0') {
-                return true;
-            }
-            segment = p + 1;
-        }
-    }
-}
-
 typedef struct {
     const uint8_t* tmpdir;
     bool embed_found;
@@ -955,7 +809,7 @@ static int s_extract_b2z_entry(zip_archive* archive, void* ctx, zip_entry* entry
         free(entry->filename);
         return compression < 0 ? compression : BLOSC2_ERROR_SUCCESS;
     }
-    if (!s_safe_archive_path(relative_path)) {
+    if (!fs_relative_path_is_valid(relative_path)) {
         BLOSC_TRACE_ERROR("Unsafe path '%s' in B2Z archive", relative_path);
         free(entry->filename);
         return BLOSC2_ERROR_INVALID_PARAM;
@@ -969,6 +823,15 @@ static int s_extract_b2z_entry(zip_archive* archive, void* ctx, zip_entry* entry
     if (rc < 0) {
         free(entry->filename);
         return rc;
+    }
+    /* A fresh staging tree must not contain this file already. This also catches
+       case-insensitive aliases on the destination filesystem, including embed.b2e. */
+    rc = fs_file_exists(full_path);
+    if (rc != BLOSC2_ERROR_NOT_FOUND) {
+        BLOSC_TRACE_ERROR("Duplicate or conflicting archive path '%s'", relative_path);
+        free(full_path);
+        free(entry->filename);
+        return rc < 0 ? rc : BLOSC2_ERROR_INVALID_PARAM;
     }
     rc = fs_create_dir_recursive(full_path);
     if (rc < 0) {
@@ -1084,22 +947,18 @@ int b2_store_to_b2z_from_buffer(
         return BLOSC2_ERROR_FILE_WRITE;
     }
 
-#ifndef _WIN32
     rc = fs_sync_file(temporary_file);
     if (rc < 0) {
         blosc2_remove_urlpath(temporary_file);
         free(temporary_file);
         return rc;
     }
-#endif
 
     rc = fs_atomic_file_rename(temporary_file, (const char*)destination_urlpath);
     if (rc < 0) {
         blosc2_remove_urlpath(temporary_file);
     } else {
-#ifndef _WIN32
         (void)fs_sync_parent_dir((const char*)destination_urlpath);
-#endif
     }
     free(temporary_file);
     return rc;
@@ -1156,9 +1015,7 @@ int b2_store_to_b2d_from_buffer(
     if (rc < 0) {
         (void)fs_remove_dir_recursive(staging_dir);
     } else {
-#ifndef _WIN32
         (void)fs_sync_parent_dir((const char*)destination_urlpath);
-#endif
     }
     free(staging_dir);
     return rc;
@@ -1330,7 +1187,7 @@ static int s_store_storage_open(
         rc = s_open_b2z(urlpath, on_entry, ctx, recursive,
                         mode != BLOSC2_STORE_OPEN_MODE_RDWR);
     } else {
-        rc = s_open_b2d_flat(urlpath, on_entry, ctx, recursive);
+        rc = s_open_b2d_directory(urlpath, on_entry, ctx, recursive);
     }
     if (rc < 0) {
         b2_store_persistence_destroy(storage);
