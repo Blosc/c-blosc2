@@ -311,9 +311,8 @@ size_t path_len = strlen(abs_path);
     do {
         const char* filename = find_data.cFileName;
 
-        if (strcmp(filename, ".") == 0 ||
-            strcmp(filename, "..") == 0 ||
-            strcmp(filename, (const char*)b2e_name) == 0) {
+        // Keep embed.b2e in the map until s_try_load_embed_store opens it.
+        if (strcmp(filename, ".") == 0 || strcmp(filename, "..") == 0) {
             continue;
         }
 
