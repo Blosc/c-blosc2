@@ -7229,6 +7229,7 @@ blosc2_context* blosc2_create_cctx(blosc2_cparams cparams) {
     }
   }
 
+  context->auto_blocksize = context->blocksize == 0;
   context->nthreads = cparams.nthreads;
   /* Check for a BLOSC_NTHREADS environment variable */
   envvar = getenv("BLOSC_NTHREADS");

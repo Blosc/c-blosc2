@@ -113,6 +113,7 @@ struct blosc2_context_s {
   blosc2_pthread_cond_t jobs_ready;     /* workers sleep here between jobs */
   blosc2_pthread_cond_t jobs_done;      /* main sleeps here until job completes */
   bool prefilter_full_write;           /* prefilter initializes every physical output byte */
+  bool auto_blocksize;                 /* No block size override at compression context creation */
   // Add new fields here to avoid breaking the ABI.
 };
 
