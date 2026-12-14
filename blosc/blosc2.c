@@ -1874,7 +1874,7 @@ static int adapt1_compress(struct thread_context* worker, const uint8_t* src, in
   }
   if (ctx->compcode_meta & BLOSC_ADAPT1_AUTO_SHUFFLE) {
     // Auto mode is unsplit. Keep the original input available for raw copies.
-    shuffle = adapt1_choose_shuffle(src, len, planes);
+    shuffle = adapt1_choose_shuffle(src, len, planes, ctx->clevel, ctx->compcode_meta);
     if (shuffle == BLOSC_BITSHUFFLE &&
         adapt1_skip_bitshuffle(src, len, planes, ctx->clevel, ctx->compcode_meta, scratch)) {
       return 0;
