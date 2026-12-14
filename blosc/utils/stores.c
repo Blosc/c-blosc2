@@ -847,8 +847,27 @@ typedef struct {
     bool zip_offsets;
 }zip_context;
 
+/* Positive means skip this entry; negative means abort opening the store. */
+static int s_b2z_entry_compression(zip_archive* archive, const zip_entry* entry) {
+    assert(archive != NULL && entry != NULL && entry->filename != NULL);
+    mz_zip_archive_file_stat stat;
+    if (!mz_zip_reader_file_stat(&archive->archive, (mz_uint)entry->index, &stat)) {
+        BLOSC_TRACE_ERROR("Could not read compression metadata for B2Z entry '%s'",
+                          (const char*)entry->filename);
+        return BLOSC2_ERROR_FILE_OPEN;
+    }
+    if (stat.m_method == 0) return BLOSC2_ERROR_SUCCESS; /* ZIP STORED. */
+    if (strcmp((const char*)entry->filename, (const char*)b2e_name) == 0) {
+        BLOSC_TRACE_ERROR("Cannot open B2Z: EmbedStore '%s' uses ZIP compression method %u",
+                          (const char*)entry->filename, (unsigned)stat.m_method);
+        return BLOSC2_ERROR_FILE_OPEN;
+    }
+    BLOSC_TRACE_ERROR("Ignoring B2Z entry '%s': ZIP compression method %u is not supported",
+                      (const char*)entry->filename, (unsigned)stat.m_method);
+    return 1;
+}
+
 static int s_zip_callback(zip_archive* archive, void* ctx, zip_entry* entry) {
-    (void)archive;
     zip_context* zctx = ctx;
     size_t filename_length = strlen((const char*)entry->filename);
     if (filename_length > 0 &&
@@ -856,6 +875,11 @@ static int s_zip_callback(zip_archive* archive, void* ctx, zip_entry* entry) {
          entry->filename[filename_length - 1] == '\\')) {
         free(entry->filename);
         return BLOSC2_ERROR_SUCCESS;
+    }
+    int compression = s_b2z_entry_compression(archive, entry);
+    if (compression != BLOSC2_ERROR_SUCCESS) {
+        free(entry->filename);
+        return compression < 0 ? compression : BLOSC2_ERROR_SUCCESS;
     }
     if (strcmp((const char*)entry->filename, (const char*)b2e_name) == 0) {
         free(entry->filename);
@@ -925,6 +949,11 @@ static int s_extract_b2z_entry(zip_archive* archive, void* ctx, zip_entry* entry
     if (length > 0 && (relative_path[length - 1] == '/' || relative_path[length - 1] == '\\')) {
         free(entry->filename);
         return BLOSC2_ERROR_SUCCESS;
+    }
+    int compression = s_b2z_entry_compression(archive, entry);
+    if (compression != BLOSC2_ERROR_SUCCESS) {
+        free(entry->filename);
+        return compression < 0 ? compression : BLOSC2_ERROR_SUCCESS;
     }
     if (!s_safe_archive_path(relative_path)) {
         BLOSC_TRACE_ERROR("Unsafe path '%s' in B2Z archive", relative_path);
@@ -1141,9 +1170,13 @@ typedef struct {
 } s_embed_offset_context;
 
 static int s_find_embed_offset(zip_archive* archive, void* ctx, zip_entry* entry) {
-    (void)archive;
     s_embed_offset_context* offset_ctx = ctx;
     if (strcmp((const char*)entry->filename, (const char*)b2e_name) == 0) {
+        int rc = s_b2z_entry_compression(archive, entry);
+        if (rc < 0) {
+            free(entry->filename);
+            return rc;
+        }
         offset_ctx->offset = entry->offset;
         offset_ctx->found = true;
     }
