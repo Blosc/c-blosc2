@@ -141,6 +141,51 @@ static void check_auto_shuffle(void) {
   blosc2_free_ctx(cc);
 }
 
+static void check_repetitive_planes(void) {
+  enum { N = 32768 };
+  static uint8_t input[N], output[N], buf[N + BLOSC2_MAX_OVERHEAD];
+  const uint8_t meta = BLOSC_ADAPT1_AUTO_SHUFFLE;
+  for (int i = 0; i < N / 4; ++i) {
+    // Two fully varying planes, five changes in the first 63 pairs, and padding.
+    input[4*i] = input[4*i + 1] = (uint8_t)(i % 2 ? 255 : 0);
+    input[4*i + 2] = (uint8_t)(i / 12);
+  }
+  CHECK(adapt1_choose_shuffle(input, N, 4, 3, meta) == BLOSC_SHUFFLE);
+  CHECK(adapt1_choose_shuffle(input, N, 4, 4, meta) == BLOSC_BITSHUFFLE);
+  CHECK(adapt1_choose_shuffle(input, N, 4, 3, meta | BLOSC_ADAPT1_LZ4) == BLOSC_BITSHUFFLE);
+  CHECK(adapt1_choose_shuffle(input, N, 4, 3, meta | BLOSC_ADAPT1_NEVER_DELTA) == BLOSC_BITSHUFFLE);
+
+  // Verify that the encoder passes the level through and records the chosen layout.
+  for (int level = 3; level <= 4; ++level) {
+    blosc2_cparams cp = params();
+    cp.compcode_meta = meta;
+    cp.clevel = level;
+    cp.typesize = 4;
+    cp.blocksize = N;
+    blosc2_context* cc = blosc2_create_cctx(cp);
+    blosc2_context* dc = blosc2_create_dctx(BLOSC2_DPARAMS_DEFAULTS);
+    CHECK(cc && dc);
+    int n = blosc2_compress_ctx(cc, input, N, buf, sizeof(buf));
+    CHECK(n > 0 && n < N);
+    int off = load32(buf + BLOSC_EXTENDED_HEADER_LENGTH);
+    CHECK(off > 0 && off < n - 4);
+    CHECK((buf[off + 4] & 7) == (level == 3 ? (BLOSC_SHUFFLE | 4) : BLOSC_BITSHUFFLE));
+    CHECK(blosc2_decompress_ctx(dc, buf, n, output, N) == N && !memcmp(input, output, N));
+    blosc2_free_ctx(dc);
+    blosc2_free_ctx(cc);
+  }
+
+  // A sixth change drops the plane below the 58-pair cutoff.
+  input[4*63 + 2]++;
+  CHECK(adapt1_choose_shuffle(input, N, 4, 3, meta) == BLOSC_BITSHUFFLE);
+  input[4*63 + 2]--;
+  for (int i = 0; i < 64; ++i) input[4*i + 1] = 0;
+  CHECK(adapt1_choose_shuffle(input, N, 4, 9, meta) == BLOSC_SHUFFLE);
+  // Three repetitive planes must not hide unused bits in a changing low byte.
+  for (int i = 0; i < 64; ++i) input[4*i] &= 0x0f;
+  CHECK(adapt1_choose_shuffle(input, N, 4, 1, meta) == BLOSC_BITSHUFFLE);
+}
+
 static void check_bitshuffle_preview(int ts) {
   enum { B = 128 * 1024, N = 3 * B };
   static uint8_t input[N], output[N], buf[N + BLOSC2_MAX_OVERHEAD];
@@ -162,8 +207,8 @@ static void check_bitshuffle_preview(int ts) {
   }
   const uint8_t meta = BLOSC_ADAPT1_AUTO_SHUFFLE | BLOSC_ADAPT1_BLOSCLZ;
   for (int i = 0; i < 3; ++i) {
-    CHECK(adapt1_choose_shuffle(input + i * B, B, ts) == BLOSC_BITSHUFFLE);
     for (int level = 1; level <= 8; ++level) {
+      CHECK(adapt1_choose_shuffle(input + i * B, B, ts, level, meta) == BLOSC_BITSHUFFLE);
       CHECK(adapt1_skip_bitshuffle(input + i * B, B, ts, level, meta, output) == (i == 0));
     }
   }
@@ -235,6 +280,7 @@ int main(void) {
   CHECK(blosc2_compname_to_compcode("adapt1") == BLOSC_CODEC_ADAPT1);
   check_invalid_params();
   check_auto_shuffle();
+  check_repetitive_planes();
   for (int ts = 2; ts <= 8; ts *= 2) check_bitshuffle_preview(ts);
   for (int split = 0; split < 2; ++split) {
     check_auto_blocksize(split, 1, 1, 128);

@@ -25,28 +25,45 @@ int adapt1_shuffle(uint8_t meta, int typesize) {
   return typesize == 1 ? BLOSC_NOSHUFFLE : BLOSC_SHUFFLE;
 }
 
-int adapt1_choose_shuffle(const uint8_t* src, int len, int typesize) {
+int adapt1_choose_shuffle(const uint8_t* src, int len, int typesize, int clevel, uint8_t meta) {
   // Sample 64 elements. Constant bytes are already cheap after byte shuffle.
   // Count the extra constant bits that only bitshuffle can isolate.
   int plain = typesize == 1 ? BLOSC_NOSHUFFLE : BLOSC_SHUFFLE;
   if (len < 64 * typesize) {
     return plain;
   }
-  int stable = 0;
+  int stable = 0, repeated = 0;
+  bool keep_bits = false;
   unsigned steps = 0;
   for (int p = 0; p < typesize; ++p) {
     uint8_t prev = src[p];
     unsigned varying = 0;
+    int same = 0;
     for (int i = 1; i < 64; ++i) {
       uint8_t cur = src[i * typesize + p];
+      same += cur == prev;
       varying |= cur ^ prev;
       steps |= (uint8_t)(cur - prev);
       prev = cur;
     }
+    // At most five changes in 63 pairs leave long runs of zero byte deltas.
+    bool repetitive = same >= 58;
+    repeated += repetitive;
+    // Preserve stable bits in busy planes even when other bytes are padding.
+    keep_bits |= !repetitive && varying != 0xff;
     if (varying) {
       for (unsigned bits = varying ^ 255u; bits; bits &= bits - 1) {
         ++stable;
       }
+    }
+  }
+  // Favor the faster byte layout for BloscLZ when half the planes repeat.
+  // At higher levels require three quarters to protect compression ratio.
+  if (!keep_bits && !(meta & BLOSC_ADAPT1_NEVER_DELTA) &&
+      adapt1_inner_codec(meta) == BLOSC_ADAPT1_BLOSCLZ) {
+    int quarters = clevel <= 3 ? 2 : 3;
+    if (4 * repeated >= quarters * typesize) {
+      return plain;
     }
   }
   // Small nonnegative increments across all planes favor ByteDelta.
