@@ -437,12 +437,13 @@ static int64_t one_call_data[CHUNKSIZE / TYPESIZE];
 
 /* A round trip of one_call_data with contexts that live for one call each, as in
    python-blosc2's compress2() and decompress2() (roundtrip() has static buffers) */
-static bool one_call_roundtrip(int16_t nthreads, int64_t *dest, uint8_t *cbuf)
+static bool one_call_roundtrip(int16_t nthreads, int clevel, int64_t *dest, uint8_t *cbuf)
 {
   blosc2_prefilter_params preparams = {0};
   blosc2_postfilter_params postparams = {0};
   blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
   cp.nthreads = nthreads;
+  cp.clevel = clevel;
   cp.blocksize = BLOCKSIZE;
   cp.typesize = TYPESIZE;
   cp.prefilter = counting_prefilter;
@@ -470,17 +471,20 @@ static char *test_one_call_contexts_reuse_threads(void)
   for (int i = 0; i < CHUNKSIZE / TYPESIZE; i++) one_call_data[i] = i;
   this_thread_seen = true;  /* count the pool threads only */
 
+  /* Level 0 assigns blocks statically. With dynamic scheduling the caller
+     can process all four blocks before any pool thread runs a filter. */
   int32_t before = get_nthreads_seen();
   for (int i = 0; i < 10; i++) {
-    mu_assert("round trip failed", one_call_roundtrip(REUSE_NTHREADS, dest, cbuf));
+    mu_assert("round trip failed", one_call_roundtrip(REUSE_NTHREADS, 0, dest, cbuf));
   }
+  mu_assert("a pool thread should have run a filter", get_nthreads_seen() > before);
   mu_assert("contexts with the same nthreads should reuse the threads of the pool",
-            get_nthreads_seen() - before <= REUSE_NTHREADS);
+            get_nthreads_seen() - before < REUSE_NTHREADS);
 
   /* blosc2_free_resources() destroys the pools that no context uses */
   blosc2_free_resources();
   before = get_nthreads_seen();
-  mu_assert("round trip failed", one_call_roundtrip(REUSE_NTHREADS, dest, cbuf));
+  mu_assert("round trip failed", one_call_roundtrip(REUSE_NTHREADS, 0, dest, cbuf));
   mu_assert("blosc2_free_resources() should destroy the unused pools", get_nthreads_seen() > before);
 
   return EXIT_SUCCESS;
@@ -504,7 +508,7 @@ static void *churn_worker(void *arg)
   bool ok = true;
   for (int i = 0; ok && i < 5 * CHURN_NTHREADS_VALUES; i++) {
     int16_t nthreads = (int16_t)(2 + (id + i) % CHURN_NTHREADS_VALUES);
-    ok = one_call_roundtrip(nthreads, churn_dest[id], churn_cbuf[id]);
+    ok = one_call_roundtrip(nthreads, BLOSC2_CPARAMS_DEFAULTS.clevel, churn_dest[id], churn_cbuf[id]);
   }
   churn_ok[id] = ok;
   return NULL;
