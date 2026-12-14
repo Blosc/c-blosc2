@@ -32,7 +32,7 @@ typedef enum {
 // This struct is declared here because both the DictStore and the TreeStore need it
 typedef union {
     struct {
-        void* schunk;
+        blosc2_schunk* schunk;
     }f_mem;
     struct {
         int64_t offset;

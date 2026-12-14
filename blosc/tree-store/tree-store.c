@@ -232,9 +232,7 @@ static void s_path_trie_free_value_dir(void* v) {
     assert(v != NULL);
     b2_store_persistence_value* value = v;
     if (value->f_dir.localpath != NULL) free(value->f_dir.localpath);
-    free(value);
 }
-static void s_path_trie_free_value_mem(void* v) { free(v); }
 
 /* Now I need the open callbacks */
 
@@ -305,9 +303,9 @@ static path_trie_free_value s_path_trie_free_value_get(
     switch (storage_type) {
     case BLOSC2_STORE_SPARSE:
     case BLOSC2_STORE_CONTIGUOUS:
-        return s_path_trie_free_value_mem;
+        return NULL;
     case BLOSC2_STORE_B2Z:
-        return mode == BLOSC2_STORE_OPEN_MODE_RDONLY ? s_path_trie_free_value_mem
+        return mode == BLOSC2_STORE_OPEN_MODE_RDONLY ? NULL
                                                      : s_path_trie_free_value_dir;
     case BLOSC2_STORE_B2D:
         return s_path_trie_free_value_dir;
@@ -1247,7 +1245,7 @@ int blosc2_tree_store_from_buffer(blosc2_tree_store** tstore, void* buffer, size
         return BLOSC2_ERROR_FAILURE;
     }
     tree_store* ts = NULL;
-    int rc = s_tree_store_new(&ts, s_path_trie_free_value_mem);
+    int rc = s_tree_store_new(&ts, NULL);
     if (rc < 0) goto from_buffer_done;
     ts->owner.store_storage.storage_type = BLOSC2_STORE_CONTIGUOUS;
     ts->owner.store_storage.mode = BLOSC2_STORE_OPEN_MODE_RDONLY;

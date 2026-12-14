@@ -61,6 +61,9 @@ struct path_trie_node {
     path_trie_node_type type;
 };
 
+/* For leaf values, release only owned contents of the copied value, not the
+ * allocation passed to this callback. PathTrie frees that allocation itself,
+ * including when the callback is NULL. */
 typedef void (*path_trie_free_value)(void*);
 typedef struct {
     path_trie_node* root;

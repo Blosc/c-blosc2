@@ -9,6 +9,7 @@ Copyright (c) 2026  Blosc Development Team <blosc@blosc.org>
 #include <stores.h>
 #include "utils/filesystem.h"
 #include "utils/stores.h"
+#include "utils/path_trie.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -954,7 +955,72 @@ static char* test_tree_store_export_views(void) {
     return EXIT_SUCCESS;
 }
 
+static size_t freed_leaf_contents = 0;
+
+static void s_free_leaf_contents(void* opaque) {
+    int** contents = opaque;
+    free(*contents);
+    freed_leaf_contents++;
+}
+
+static char* test_path_trie_leaf_ownership(void) {
+    path_trie trie = {0};
+    freed_leaf_contents = 0;
+    mu_assert("ERROR: Could not initialize ownership trie",
+              path_trie_init(&trie, sizeof(int*), s_free_leaf_contents) == 0);
+    int* contents = malloc(sizeof(*contents));
+    mu_assert("ERROR: Could not allocate leaf contents", contents != NULL);
+    *contents = 1;
+    mu_assert("ERROR: Could not insert owned leaf",
+              path_trie_set(&trie, (const uint8_t*)"/group/data", &contents) == 0);
+    contents = malloc(sizeof(*contents));
+    mu_assert("ERROR: Could not allocate replacement contents", contents != NULL);
+    *contents = 2;
+    mu_assert("ERROR: Could not overwrite owned leaf",
+              path_trie_set(&trie, (const uint8_t*)"/group/data", &contents) == 0);
+    mu_assert("ERROR: Overwrite did not destroy old contents", freed_leaf_contents == 1);
+    contents = malloc(sizeof(*contents));
+    mu_assert("ERROR: Could not allocate prefixed replacement", contents != NULL);
+    *contents = 3;
+    mu_assert("ERROR: Could not overwrite prefixed leaf",
+              path_trie_set_prefix(&trie, (const uint8_t*)"/group",
+                                    (const uint8_t*)"data", &contents) == 0);
+    mu_assert("ERROR: Prefixed overwrite did not destroy old contents", freed_leaf_contents == 2);
+    mu_assert("ERROR: Could not remove owned leaf",
+              path_trie_remove(&trie, (const uint8_t*)"/group/data") == 0);
+    mu_assert("ERROR: Removal did not destroy contents", freed_leaf_contents == 3);
+    contents = malloc(sizeof(*contents));
+    mu_assert("ERROR: Could not allocate destruction contents", contents != NULL);
+    *contents = 4;
+    mu_assert("ERROR: Could not insert leaf before destruction",
+              path_trie_set_prefix(&trie, (const uint8_t*)"/group",
+                                    (const uint8_t*)"data", &contents) == 0);
+    path_trie_destroy(&trie);
+    mu_assert("ERROR: Destruction did not destroy contents", freed_leaf_contents == 4);
+
+    /* With no callback, PathTrie must still free every copied value. */
+    mu_assert("ERROR: Could not initialize callback-free trie",
+              path_trie_init(&trie, sizeof(int), NULL) == 0);
+    int number = 1;
+    mu_assert("ERROR: Could not insert callback-free leaf",
+              path_trie_set(&trie, (const uint8_t*)"/group/data", &number) == 0);
+    number = 2;
+    mu_assert("ERROR: Could not replace callback-free leaf",
+              path_trie_set(&trie, (const uint8_t*)"/group/data", &number) == 0);
+    number = 3;
+    mu_assert("ERROR: Could not replace callback-free prefixed leaf",
+              path_trie_set_prefix(&trie, (const uint8_t*)"/group",
+                                    (const uint8_t*)"data", &number) == 0);
+    mu_assert("ERROR: Could not remove callback-free leaf",
+              path_trie_remove(&trie, (const uint8_t*)"/group/data") == 0);
+    mu_assert("ERROR: Could not insert callback-free leaf before destruction",
+              path_trie_set(&trie, (const uint8_t*)"/data", &number) == 0);
+    path_trie_destroy(&trie);
+    return EXIT_SUCCESS;
+}
+
 static char* s_run_tests(void) {
+    RUN_TEST(test_path_trie_leaf_ownership);
     RUN_TEST(test_tree_store_export_views);
     RUN_TEST(test_tree_store_export);
     RUN_TEST(test_tree_store_views_memory);

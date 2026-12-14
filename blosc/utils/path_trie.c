@@ -47,14 +47,19 @@ static path_trie_node* node_new(const uint8_t* segment, size_t segment_length, p
     return node;
 }
 
+/* The callback destroys contents, never the trie-owned value allocation. */
+static void leaf_value_free(path_trie* trie, void* value) {
+    assert(trie != NULL);
+    if (value != NULL && trie->free_value != NULL) trie->free_value(value);
+    free(value);
+}
+
 // Recursive function
 static void node_free(path_trie* trie, path_trie_node* node) {
     if (node == NULL) return;
     switch (node->type) {
     case NODE_LEAF:
-        if (trie->free_value != NULL && node->leaf.value != NULL) {
-            trie->free_value(node->leaf.value);
-        }
+        leaf_value_free(trie, node->leaf.value);
         break;
     case NODE_OBJECT:
         if (trie->free_value != NULL && node->object.object != NULL) {
@@ -421,9 +426,7 @@ int path_trie_set(path_trie* trie, const uint8_t* key, void* value) {
                 return BLOSC2_ERROR_INVALID_PARAM;
             }
             /* Replace an existing leaf value */
-            if (child->leaf.value != NULL && trie->free_value != NULL) {
-                trie->free_value(child->leaf.value);
-            }
+            leaf_value_free(trie, child->leaf.value);
             child->leaf.value = value_copy;
             return BLOSC2_ERROR_SUCCESS;
         } else if (child->type == NODE_LEAF || child->type == NODE_OBJECT) {
@@ -464,8 +467,8 @@ int path_trie_set_prefix(path_trie* trie, const uint8_t* prefix, const uint8_t* 
 
     if (node->leaf.value == NULL) {
         trie->leaf_count += 1;
-    } else if (trie->free_value != NULL) {
-        trie->free_value(node->leaf.value);
+    } else {
+        leaf_value_free(trie, node->leaf.value);
     }
     node->leaf.value = value_copy;
     return BLOSC2_ERROR_SUCCESS;
