@@ -363,6 +363,28 @@ static int s_store_storage_persist_embed_store(
         return rc;
     }
 
+    /*
+     * When the EmbedStore is already backed by <directory>/embed.b2e, the flush
+     * above wrote the index straight into that file (through the raw descriptor
+     * or the memory mapping), so there is nothing to materialize. Rewriting it
+     * through a temporary file and an atomic rename would be redundant and, on
+     * Windows, impossible while the file is still memory-mapped. An in-memory
+     * EmbedStore, or one living in another directory (e.g. the staging directory
+     * used when converting between backends), still has to be written out.
+     */
+    const blosc2_schunk* estore_schunk = storage->estore->schunk;
+    const char* backing = (estore_schunk != NULL && estore_schunk->storage != NULL)
+                          ? (const char*)estore_schunk->storage->urlpath : NULL;
+    if (backing != NULL && strcmp(backing, embed_path) == 0) {
+        rc = fs_sync_file(backing);
+        free(embed_path);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not synchronize the EmbedStore file");
+            return rc;
+        }
+        return BLOSC2_ERROR_SUCCESS;
+    }
+
     int64_t frame_size = blosc2_embed_store_to_file(storage->estore, (const uint8_t*)embed_path);
     free(embed_path);
     if (frame_size < 0) {

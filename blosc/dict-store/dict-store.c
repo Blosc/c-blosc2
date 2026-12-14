@@ -926,20 +926,18 @@ int blosc2_dict_store_close(blosc2_dict_store *dstore) {
     if (dstore->closed) return BLOSC2_ERROR_SUCCESS;
     dstore->closed = true;
 
-    if (dstore->store_storage.storage_type == BLOSC2_STORE_B2D ||
-        dstore->store_storage.storage_type == BLOSC2_STORE_B2Z) {
-        int rc = b2_store_persistence_flush(&dstore->store_storage);
-        if (rc < 0) {
-            BLOSC_TRACE_ERROR("Could not flush disk-backed DictStore");
-        }
-        return rc;
-    }
-
     switch (dstore->store_storage.storage_type) {
         case BLOSC2_STORE_CONTIGUOUS:
         case BLOSC2_STORE_SPARSE: {
             return BLOSC2_ERROR_SUCCESS;
         }
+        case BLOSC2_STORE_B2Z:
+        case BLOSC2_STORE_B2D:
+            int rc = b2_store_persistence_flush(&dstore->store_storage);
+            if (rc < 0) {
+                BLOSC_TRACE_ERROR("Could not flush disk-backed DictStore");
+            }
+            return rc;
         default: {
             BLOSC_TRACE_ERROR("DictStore storage is not initialized");
             return BLOSC2_ERROR_INVALID_PARAM;
