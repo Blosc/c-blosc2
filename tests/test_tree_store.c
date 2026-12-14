@@ -379,6 +379,57 @@ static char* s_test_disk_store(bool b2d) {
                                              &children, &child_count) == BLOSC2_ERROR_SUCCESS);
     mu_assert("ERROR: Unexpected child count after reopening", child_count == 10);
     s_free_node_names(children, child_count);
+    int64_t offset = -1;
+    size_t length = 99;
+    mu_assert("ERROR: NULL member key accepted",
+              blosc2_tree_store_member_window(ts, NULL, &offset, &length) == BLOSC2_ERROR_NULL_POINTER);
+    mu_assert("ERROR: Failed window did not clear outputs", offset == 0 && length == 0);
+    mu_assert("ERROR: Empty member key accepted",
+              blosc2_tree_store_member_window(ts, (const uint8_t*)"", &offset, &length) == BLOSC2_ERROR_INVALID_PARAM);
+    if (b2d) {
+        mu_assert("ERROR: B2D member window accepted",
+                  blosc2_tree_store_member_window(ts, hierarchical_keys[1], &offset, &length) == BLOSC2_ERROR_INVALID_PARAM);
+    } else {
+        mu_assert("ERROR: Embedded member window accepted",
+                  blosc2_tree_store_member_window(ts, hierarchical_keys[0], &offset, &length) == BLOSC2_ERROR_INVALID_PARAM);
+        mu_assert("ERROR: Missing member should return NOT_FOUND",
+                  blosc2_tree_store_member_window(ts, (const uint8_t*)"/absent", &offset, &length) == BLOSC2_ERROR_NOT_FOUND);
+        mu_assert("ERROR: Group member window accepted",
+                  blosc2_tree_store_member_window(ts, (const uint8_t*)"/key0", &offset, &length) == BLOSC2_ERROR_INVALID_PARAM);
+        mu_assert("ERROR: Could not obtain member window",
+                  blosc2_tree_store_member_window(ts, hierarchical_keys[1], &offset, &length) == 0);
+        mu_assert("ERROR: Invalid member window", offset > 0 && length > 0);
+        blosc2_schunk* member = blosc2_schunk_open_offset(disk_store_path, offset);
+        mu_assert("ERROR: Window offset does not point to container", member != NULL);
+        uint8_t bytes[4];
+        int rc = blosc2_schunk_decompress_chunk(member, 0, bytes, sizeof(bytes));
+        blosc2_schunk_free(member);
+        mu_assert("ERROR: Could not read member using offset", rc == 4 && bytes[0] == 1);
+        blosc2_store_value result = {0};
+        mu_assert("ERROR: Could not get window member",
+                  blosc2_tree_store_get(ts, hierarchical_keys[1], &result) == 0);
+        uint8_t* frame = NULL;
+        bool needs_free = false;
+        int64_t size = blosc2_schunk_to_buffer(result.schunk, &frame, &needs_free);
+        if (needs_free) free(frame);
+        blosc2_store_value_free(&result);
+        mu_assert("ERROR: Member length differs from serialized container", size > 0 && (size_t)size == length);
+        blosc2_tree_store* view = NULL;
+        mu_assert("ERROR: Could not create window view",
+                  blosc2_tree_store_get_subtree(ts, (const uint8_t*)"/key0", &view) == 0);
+        int64_t view_offset = 0;
+        size_t view_length = 0;
+        rc = blosc2_tree_store_member_window(view, (const uint8_t*)"/data1", &view_offset, &view_length);
+        blosc2_tree_store_free(view);
+        mu_assert("ERROR: View window differs from owner",
+                  rc == 0 && view_offset == offset && view_length == length);
+        blosc2_tree_store_free(ts);
+        ts = NULL;
+        mu_assert("ERROR: Could not reopen window source RDWR",
+                  blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+        mu_assert("ERROR: RDWR member window accepted",
+                  blosc2_tree_store_member_window(ts, hierarchical_keys[1], &offset, &length) == BLOSC2_ERROR_INVALID_PARAM);
+    }
     return EXIT_SUCCESS;
 }
 

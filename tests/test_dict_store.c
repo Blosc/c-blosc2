@@ -2048,7 +2048,59 @@ static char* test_dict_store_can_close_multiple_times(void) {
     return EXIT_SUCCESS;
 }
 
+static char* test_dict_store_member_window(void) {
+    mu_assert("ERROR: Could not create window source",
+              blosc2_dict_store_new(&ds, archive_path, NULL, -1) == 0);
+    mu_assert("ERROR: Could not populate window source", s_set_all_schunks(ds) == 0);
+    blosc2_store_value remote = {0};
+    blosc2_store_value_set_remote(&remote, (uint8_t*)"https://example.com",
+                                 (uint8_t*)"data.b2frame", false);
+    mu_assert("ERROR: Could not add embedded remote",
+              blosc2_dict_store_set(ds, (const uint8_t*)"/remote", &remote) == 0);
+    int64_t offset = -1;
+    size_t length = 99;
+    mu_assert("ERROR: Writable source accepted",
+              blosc2_dict_store_member_window(ds, (const uint8_t*)paths[0], &offset, &length) == BLOSC2_ERROR_INVALID_PARAM);
+    mu_assert("ERROR: Could not close window source", blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+    mu_assert("ERROR: Could not reopen window source",
+              blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: NULL window key accepted",
+              blosc2_dict_store_member_window(ds, NULL, &offset, &length) == BLOSC2_ERROR_NULL_POINTER);
+    mu_assert("ERROR: Window failure did not clear outputs", offset == 0 && length == 0);
+    mu_assert("ERROR: NULL window output accepted",
+              blosc2_dict_store_member_window(ds, (const uint8_t*)paths[0], NULL, &length) == BLOSC2_ERROR_NULL_POINTER);
+    mu_assert("ERROR: Empty window key accepted",
+              blosc2_dict_store_member_window(ds, (const uint8_t*)"", &offset, &length) == BLOSC2_ERROR_INVALID_PARAM);
+    mu_assert("ERROR: Embedded remote window accepted",
+              blosc2_dict_store_member_window(ds, (const uint8_t*)"/remote", &offset, &length) == BLOSC2_ERROR_INVALID_PARAM);
+    mu_assert("ERROR: Missing member did not return NOT_FOUND",
+              blosc2_dict_store_member_window(ds, (const uint8_t*)"/missing", &offset, &length) == BLOSC2_ERROR_NOT_FOUND);
+    mu_assert("ERROR: Could not get member window",
+              blosc2_dict_store_member_window(ds, (const uint8_t*)paths[0], &offset, &length) == 0);
+    mu_assert("ERROR: Member window is empty", offset > 0 && length > 0);
+    blosc2_schunk* member = blosc2_schunk_open_offset((const char*)archive_path, offset);
+    mu_assert("ERROR: Window offset is invalid", member != NULL);
+    mu_assert("ERROR: Window points to wrong member", member->nbytes == b2_schunks[0]->nbytes);
+    uint8_t actual[SCHUNKS_SIZE * SCHUNKS_SIZE];
+    int rc = blosc2_schunk_decompress_chunk(member, 0, actual, sizeof(actual));
+    blosc2_schunk_free(member);
+    mu_assert("ERROR: Member contents changed",
+              rc == (int)sizeof(actual) && memcmp(actual, buffer[0], sizeof(actual)) == 0);
+    blosc2_store_value result = {0};
+    mu_assert("ERROR: Could not read window member", blosc2_dict_store_get(ds, (const uint8_t*)paths[0], &result) == 0);
+    uint8_t* frame = NULL;
+    bool needs_free = false;
+    int64_t size = blosc2_schunk_to_buffer(result.schunk, &frame, &needs_free);
+    if (needs_free) free(frame);
+    blosc2_store_value_free(&result);
+    mu_assert("ERROR: Member length is incorrect", size > 0 && (size_t)size == length);
+    return EXIT_SUCCESS;
+}
+
 static char* all_tests(void) {
+    RUN_TEST(test_dict_store_member_window);
     /* Tests when the dict_store data structure only stores data in memory */
     RUN_TEST(test_dict_store_new_memory);
     RUN_TEST(test_dict_store_introspection_memory); // It also tests get_capacity/get_storage_type/get_open_mode

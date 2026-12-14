@@ -117,6 +117,8 @@ DictStore
 
 .. doxygenfunction:: blosc2_dict_store_get_length
 
+.. doxygenfunction:: blosc2_dict_store_member_window
+
 .. doxygenfunction:: blosc2_dict_store_get_open_mode
 
 .. doxygenfunction:: blosc2_dict_store_contains_key
@@ -168,6 +170,8 @@ TreeStore
 .. doxygenfunction:: blosc2_tree_store_from_buffer
 
 .. doxygenfunction:: blosc2_tree_store_get_length
+
+.. doxygenfunction:: blosc2_tree_store_member_window
 
 .. doxygenfunction:: blosc2_tree_store_contains_key
 

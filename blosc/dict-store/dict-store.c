@@ -960,6 +960,37 @@ void blosc2_dict_store_free(blosc2_dict_store* dstore) {
     free(dstore);
 }
 
+int blosc2_dict_store_member_window(blosc2_dict_store* dstore, const uint8_t* key,
+                                    int64_t* offset, size_t* length) {
+    if (offset != NULL) *offset = 0;
+    if (length != NULL) *length = 0;
+    if (dstore == NULL || key == NULL || offset == NULL || length == NULL) {
+        BLOSC_TRACE_ERROR("Arguments must be different from NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+    if (key[0] == '\0') {
+        BLOSC_TRACE_ERROR("Member key cannot be empty");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    if (dstore->store_storage.storage_type != BLOSC2_STORE_B2Z ||
+        dstore->store_storage.mode != BLOSC2_STORE_OPEN_MODE_RDONLY) {
+        BLOSC_TRACE_ERROR("member_window requires a B2Z DictStore opened in RDONLY mode");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    if (blosc2_embed_store_contains_key(dstore->store_storage.estore, key)) {
+        BLOSC_TRACE_ERROR("Embedded values do not have an independent ZIP member window");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    const b2_ds_value* value = hash_map_get(&dstore->map, key);
+    if (value == NULL) {
+        BLOSC_TRACE_ERROR("The key '%s' does not exist", (const char*)key);
+        return BLOSC2_ERROR_NOT_FOUND;
+    }
+    *offset = value->f_zip.offset;
+    *length = value->f_zip.length;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
 size_t blosc2_dict_store_get_length(const blosc2_dict_store *dstore) {
     assert(dstore != NULL);
     return dstore->map.length + blosc2_embed_store_get_length(dstore->store_storage.estore);

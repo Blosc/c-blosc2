@@ -549,6 +549,24 @@ BLOSC_EXPORT int blosc2_dict_store_from_buffer(blosc2_dict_store** dstore, void*
 *********************************************************************/
 
 /**
+ * @brief Get the byte window of an externalized member in a read-only B2Z.
+ *
+ * @param dstore B2Z owner opened in RDONLY mode.
+ * @param key Nonempty dictionary key.
+ * @param offset Output byte offset of the serialized container's data in the
+ * archive, not the ZIP local header.
+ * @param length Output serialized container size in bytes.
+ * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND for a missing key,
+ * BLOSC2_ERROR_INVALID_PARAM for an unsupported mode/backend or embedded value,
+ * or another negative error code. Non-NULL outputs are zeroed on failure.
+ *
+ * Does not load or allocate the member. Embedded/remote values have no separate
+ * ZIP window. The window remains valid only while the archive is unchanged.
+ */
+BLOSC_EXPORT int blosc2_dict_store_member_window(blosc2_dict_store* dstore, const uint8_t* key,
+                                                int64_t* offset, size_t* length);
+
+/**
  * @brief Returns the number of keys currently stored.
  *
  * @param dstore Dictionary. Must not be NULL.
@@ -955,6 +973,23 @@ BLOSC_EXPORT int blosc2_tree_store_get_descendants(const blosc2_tree_store* tsto
  */
 BLOSC_EXPORT int blosc2_tree_store_get_subtree(blosc2_tree_store* tstore, const uint8_t* prefix,
                                              blosc2_tree_store** subtree);
+
+/**
+ * @brief Get the byte window of an externalized leaf in a read-only B2Z.
+ *
+ * @param tstore B2Z owner opened in RDONLY mode, or a view of that owner.
+ * @param key Nonempty key, relative to the handle's root.
+ * @param offset Output byte offset of the serialized container's data in the
+ * owner's archive, not the ZIP local header.
+ * @param length Output serialized container size in bytes.
+ * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND for a missing key,
+ * BLOSC2_ERROR_INVALID_PARAM for group/object nodes, embedded values or an
+ * unsupported mode/backend, or another negative error code.
+ *
+ * Non-NULL outputs are zeroed on failure. No member data is loaded or allocated.
+ * The window remains valid only while the owner's archive is unchanged.
+ */
+BLOSC_EXPORT int blosc2_tree_store_member_window(blosc2_tree_store* tstore, const uint8_t* key, int64_t* offset, size_t* length);
 
 /**
  * @brief Create a walker over the indexed trie under root.

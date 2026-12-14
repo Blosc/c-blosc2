@@ -32,19 +32,25 @@ static const tstore_owner* s_tree_store_owner(const tree_store* ts) {
     return ts->type == TSTORE_VIEW ? ts->view.owner : &ts->owner;
 }
 
-static int s_tree_store_full_key(const tree_store* ts, const uint8_t* key, uint8_t** full) {
-    assert(ts != NULL);
+static int s_tree_store_join_key(const uint8_t* prefix, size_t prefix_len,
+                                 const uint8_t* key, uint8_t** full) {
+    assert(prefix != NULL || prefix_len == 0);
     assert(key != NULL && key[0] != '\0');
     assert(full != NULL);
     *full = NULL;
-    size_t prefix_len = ts->type == TSTORE_VIEW ? ts->view.prefix_length : 0;
     size_t key_len = strlen((const char*)key);
-    if (key_len > SIZE_MAX - prefix_len - 2) return BLOSC2_ERROR_INVALID_PARAM;
+    if (prefix_len > SIZE_MAX - 2 || key_len > SIZE_MAX - prefix_len - 2) {
+        BLOSC_TRACE_ERROR("TreeStore key length overflows the allocation size");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
     uint8_t* result = malloc(prefix_len + key_len + 2);
-    if (result == NULL) return BLOSC2_ERROR_MEMORY_ALLOC;
+    if (result == NULL) {
+        BLOSC_TRACE_ERROR("Could not allocate the full TreeStore key");
+        return BLOSC2_ERROR_MEMORY_ALLOC;
+    }
     size_t pos = 0;
     if (prefix_len > 1) {
-        memcpy(result, ts->view.prefix, prefix_len);
+        memcpy(result, prefix, prefix_len);
         pos = prefix_len;
     }
     const uint8_t* cursor = key;
@@ -60,6 +66,15 @@ static int s_tree_store_full_key(const tree_store* ts, const uint8_t* key, uint8
     result[pos] = '\0';
     *full = result;
     return BLOSC2_ERROR_SUCCESS;
+}
+
+static int s_tree_store_full_key(const tree_store* ts, const uint8_t* key, uint8_t** full) {
+    assert(ts != NULL);
+    assert(key != NULL && key[0] != '\0');
+    assert(full != NULL);
+    if (ts->type == TSTORE_VIEW)
+        return s_tree_store_join_key(ts->view.prefix, ts->view.prefix_length, key, full);
+    return s_tree_store_join_key(NULL, 0, key, full);
 }
 
 static const uint8_t* s_tree_store_relative_key(const uint8_t* full, const uint8_t* prefix,
@@ -136,14 +151,21 @@ static int s_tree_store_add_version(b2_store_persistence* storage) {
     return rc < 0 ? rc : BLOSC2_ERROR_SUCCESS;
 }
 
-static int s_tree_store_get_disk_value(const tstore_owner* owner, b2_store_persistence_value* stored,
+static int s_tree_store_owner_get_value(const tstore_owner* owner, b2_store_persistence_value* stored,
                                        blosc2_store_value* value) {
     assert(owner != NULL && stored != NULL && value != NULL);
+    if (owner->store_storage.storage_type == BLOSC2_STORE_SPARSE) {
+        blosc2_store_value_set_schunk(value, stored->f_mem.schunk, false);
+        return BLOSC2_ERROR_SUCCESS;
+    }
     if (owner->store_storage.storage_type == BLOSC2_STORE_CONTIGUOUS) {
         blosc2_schunk* schunk = blosc2_schunk_from_buffer(
             owner->store_storage.urlpath + stored->f_zip.offset,
             (int64_t)stored->f_zip.length, true);
-        if (schunk == NULL) return BLOSC2_ERROR_FILE_OPEN;
+        if (schunk == NULL) {
+            BLOSC_TRACE_ERROR("Could not load the TreeStore value from its ZIP buffer");
+            return BLOSC2_ERROR_FILE_OPEN;
+        }
         blosc2_store_value_set_schunk(value, schunk, true);
         return BLOSC2_ERROR_SUCCESS;
     }
@@ -160,13 +182,19 @@ static int s_tree_store_get_disk_value(const tstore_owner* owner, b2_store_persi
                                : (const char*)owner->store_storage.urlpath;
         char* joined = NULL;
         int rc = fs_path_join(base, (const char*)stored->f_dir.localpath, &joined);
-        if (rc < 0) return rc;
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not build the external TreeStore value path");
+            return rc;
+        }
         path = joined;
         free_path = true;
     }
     blosc2_schunk* schunk = blosc2_schunk_open_offset(path, offset);
     if (free_path) free((void*)path);
-    if (schunk == NULL) return BLOSC2_ERROR_FILE_OPEN;
+    if (schunk == NULL) {
+        BLOSC_TRACE_ERROR("Could not open the external TreeStore value");
+        return BLOSC2_ERROR_FILE_OPEN;
+    }
     blosc2_store_value_set_schunk(value, schunk, true);
     return BLOSC2_ERROR_SUCCESS;
 }
@@ -347,7 +375,7 @@ static bool s_open_mode_is_right(blosc2_store_open_mode mode) {
     }
 }
 
-static int s_tree_store_get(const tstore_owner* owner, const uint8_t* key,
+static int s_tree_store_owner_get(const tstore_owner* owner, const uint8_t* key,
                             blosc2_store_value* value) {
     assert(owner != NULL);
     assert(key != NULL && key[0] != '\0');
@@ -360,21 +388,19 @@ static int s_tree_store_get(const tstore_owner* owner, const uint8_t* key,
 
     int rc = blosc2_embed_store_get(owner->store_storage.estore, key, value);
     if (rc == BLOSC2_ERROR_SUCCESS) return rc;
-    if (rc != BLOSC2_ERROR_NOT_FOUND) return rc;
+    if (rc != BLOSC2_ERROR_NOT_FOUND) {
+        BLOSC_TRACE_ERROR("Could not retrieve the TreeStore value from EmbedStore");
+        return rc;
+    }
 
     void* stored = NULL;
     rc = path_trie_get(&owner->trie, key, &stored);
     if (rc < 0) return rc;
     if (stored == NULL) return BLOSC2_ERROR_NOT_FOUND;
-    if (owner->store_storage.storage_type == BLOSC2_STORE_SPARSE) {
-        blosc2_store_value_set_schunk(value,
-            ((b2_store_persistence_value*)stored)->f_mem.schunk, false);
-        return BLOSC2_ERROR_SUCCESS;
-    }
-    return s_tree_store_get_disk_value(owner, stored, value);
+    return s_tree_store_owner_get_value(owner, stored, value);
 }
 
-static int s_tree_store_get_from_node_relative(const tstore_owner* owner, const path_trie_node* node,
+static int s_tree_store_owner_get_from_node_relative(const tstore_owner* owner, const path_trie_node* node,
                                       const uint8_t* relative_path,
                                       blosc2_store_value* value) {
     assert(owner != NULL);
@@ -382,21 +408,18 @@ static int s_tree_store_get_from_node_relative(const tstore_owner* owner, const 
     assert(value != NULL);
     /* A NULL node is a normal walker state before/after traversal. */
     *value = (blosc2_store_value){0};
-    if (owner->store_storage.mode == BLOSC2_STORE_OPEN_MODE_WRONLY)
+    if (owner->store_storage.mode == BLOSC2_STORE_OPEN_MODE_WRONLY) {
+        BLOSC_TRACE_ERROR("Cannot retrieve walker values in WRONLY mode");
         return BLOSC2_ERROR_INVALID_PARAM;
+    }
     void* stored = NULL;
     int rc = path_trie_get_from_node_relative(node, relative_path, &stored);
     if (rc < 0) return rc;
     if (stored == NULL) return BLOSC2_ERROR_NOT_FOUND;
-    if (owner->store_storage.storage_type == BLOSC2_STORE_SPARSE) {
-        blosc2_store_value_set_schunk(value,
-            ((b2_store_persistence_value*)stored)->f_mem.schunk, false);
-        return BLOSC2_ERROR_SUCCESS;
-    }
-    return s_tree_store_get_disk_value(owner, stored, value);
+    return s_tree_store_owner_get_value(owner, stored, value);
 }
 
-static int s_tree_store_set(tstore_owner* owner, const uint8_t* key, blosc2_store_value* value) {
+static int s_tree_store_owner_set(tstore_owner* owner, const uint8_t* key, blosc2_store_value* value) {
     assert(owner != NULL);
     assert(key != NULL && key[0] != '\0');
     assert(value != NULL);
@@ -405,7 +428,10 @@ static int s_tree_store_set(tstore_owner* owner, const uint8_t* key, blosc2_stor
         BLOSC_TRACE_ERROR("Cannot call set when open_mode is RDONLY");
         return BLOSC2_ERROR_INVALID_PARAM;
     }
-    if (owner->closed) return BLOSC2_ERROR_INVALID_PARAM;
+    if (owner->closed) {
+        BLOSC_TRACE_ERROR("Cannot set values in a closed TreeStore");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
 
     if (owner->store_storage.storage_type == BLOSC2_STORE_SPARSE) {
         b2_store_persistence_value stored = {0};
@@ -455,7 +481,7 @@ static int s_tree_store_set(tstore_owner* owner, const uint8_t* key, blosc2_stor
     return rc;
 }
 
-static int s_tree_store_remove(tstore_owner* owner, const uint8_t* key) {
+static int s_tree_store_owner_remove(tstore_owner* owner, const uint8_t* key) {
     assert(owner != NULL);
     assert(key != NULL && key[0] != '\0');
     if (owner->store_storage.mode == BLOSC2_STORE_OPEN_MODE_RDONLY) {
@@ -463,7 +489,10 @@ static int s_tree_store_remove(tstore_owner* owner, const uint8_t* key) {
         return BLOSC2_ERROR_INVALID_PARAM;
     }
 
-    if (owner->closed) return BLOSC2_ERROR_INVALID_PARAM;
+    if (owner->closed) {
+        BLOSC_TRACE_ERROR("Cannot remove values from a closed TreeStore");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
     if (blosc2_embed_store_contains_key(owner->store_storage.estore, key))
         return blosc2_embed_store_remove(owner->store_storage.estore, key);
 
@@ -471,8 +500,7 @@ static int s_tree_store_remove(tstore_owner* owner, const uint8_t* key) {
     int rc = path_trie_get(&owner->trie, key, &stored);
     if (rc < 0) return rc;
     if (owner->store_storage.storage_type == BLOSC2_STORE_B2D ||
-        (owner->store_storage.storage_type == BLOSC2_STORE_B2Z &&
-         owner->store_storage.mode != BLOSC2_STORE_OPEN_MODE_RDONLY)) {
+        owner->store_storage.storage_type == BLOSC2_STORE_B2Z) {
         b2_store_persistence_value* disk_value = stored;
         rc = b2_store_persistence_remove_file(&owner->store_storage, disk_value->f_dir.localpath);
         if (rc < 0) return rc;
@@ -480,7 +508,7 @@ static int s_tree_store_remove(tstore_owner* owner, const uint8_t* key) {
     return path_trie_remove(&owner->trie, key);
 }
 
-static bool s_tree_store_contains_key(const tstore_owner* owner, const uint8_t* key) {
+static bool s_tree_store_owner_contains_key(const tstore_owner* owner, const uint8_t* key) {
     assert(owner != NULL);
     assert(key != NULL && key[0] != '\0');
     if (blosc2_embed_store_contains_key(owner->store_storage.estore, key)) return true;
@@ -488,18 +516,65 @@ static bool s_tree_store_contains_key(const tstore_owner* owner, const uint8_t* 
     return path_trie_get(&owner->trie, key, &value) == BLOSC2_ERROR_SUCCESS;
 }
 
-/* Owners borrow the original key; only views allocate a translated key. */
-static int s_tree_store_resolve_key(const tree_store* tstore, const uint8_t* key,
-                                     const uint8_t** resolved, uint8_t** allocated) {
-    assert(tstore != NULL);
+static int s_tree_store_view_get(const tstore_view* view, const uint8_t* key,
+                                blosc2_store_value* value) {
+    assert(view != NULL && view->owner != NULL);
     assert(key != NULL && key[0] != '\0');
-    assert(resolved != NULL && allocated != NULL);
-    *allocated = NULL;
-    *resolved = key;
-    if (tstore->type != TSTORE_VIEW) return BLOSC2_ERROR_SUCCESS;
-    int rc = s_tree_store_full_key(tstore, key, allocated);
-    if (rc == BLOSC2_ERROR_SUCCESS) *resolved = *allocated;
+    assert(value != NULL);
+    *value = (blosc2_store_value){0};
+    uint8_t* full = NULL;
+    int rc = s_tree_store_join_key(view->prefix, view->prefix_length, key, &full);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not resolve view key for get");
+        return rc;
+    }
+    rc = s_tree_store_owner_get(view->owner, full, value);
+    free(full);
     return rc;
+}
+
+static int s_tree_store_view_set(const tstore_view* view, const uint8_t* key,
+                                blosc2_store_value* value) {
+    assert(view != NULL && view->owner != NULL);
+    assert(key != NULL && key[0] != '\0');
+    assert(value != NULL && value->tag == BLOSC2_STORE_VALUE_SCHUNK && value->schunk != NULL);
+    uint8_t* full = NULL;
+    int rc = s_tree_store_join_key(view->prefix, view->prefix_length, key, &full);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not resolve view key for set");
+        return rc;
+    }
+    rc = s_tree_store_owner_set(view->owner, full, value);
+    free(full);
+    return rc;
+}
+
+static int s_tree_store_view_remove(const tstore_view* view, const uint8_t* key) {
+    assert(view != NULL && view->owner != NULL);
+    assert(key != NULL && key[0] != '\0');
+    uint8_t* full = NULL;
+    int rc = s_tree_store_join_key(view->prefix, view->prefix_length, key, &full);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not resolve view key for remove");
+        return rc;
+    }
+    rc = s_tree_store_owner_remove(view->owner, full);
+    free(full);
+    return rc;
+}
+
+static bool s_tree_store_view_contains_key(const tstore_view* view, const uint8_t* key) {
+    assert(view != NULL && view->owner != NULL);
+    assert(key != NULL && key[0] != '\0');
+    uint8_t* full = NULL;
+    int rc = s_tree_store_join_key(view->prefix, view->prefix_length, key, &full);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not resolve view key for contains_key");
+        return false;
+    }
+    bool found = s_tree_store_owner_contains_key(view->owner, full);
+    free(full);
+    return found;
 }
 
 /* Keep borrowed/opened values alive until the sparse snapshot has been exported. */
@@ -635,7 +710,7 @@ static bool s_tree_store_key_is_under(const char* key, const char* prefix) {
     return strncmp(key, prefix, prefix_len) == 0 && key[prefix_len] == '/';
 }
 
-static int s_tree_store_collect_embed_children(const tstore_owner* owner,
+static int s_tree_store_owner_collect_embed_children(const tstore_owner* owner,
                                                const char* prefix, tree_store_names* names,
                                                bool* prefix_exists) {
     assert(owner != NULL && prefix != NULL && names != NULL && prefix_exists != NULL);
@@ -676,7 +751,7 @@ static int s_tree_store_collect_embed_children(const tstore_owner* owner,
     return rc;
 }
 
-static int s_tree_store_collect_embed_descendants(const tstore_owner* owner,
+static int s_tree_store_owner_collect_embed_descendants(const tstore_owner* owner,
                                                   const char* prefix, tree_store_names* names,
                                                   bool* found) {
     assert(owner != NULL && prefix != NULL && names != NULL && found != NULL);
@@ -706,8 +781,8 @@ static int s_tree_store_collect_embed_descendants(const tstore_owner* owner,
             size_t child_len = current_len + (root ? 0 : 1) + segment_len;
             uint8_t* child = malloc(child_len + 1);
             if (child == NULL) {
+                BLOSC_TRACE_ERROR("Could not allocate an embedded descendant path");
                 rc = BLOSC2_ERROR_MEMORY_ALLOC;
-                free(current);
                 break;
             }
             memcpy(child, current, current_len);
@@ -776,9 +851,9 @@ static int s_tree_store_names_finish(tree_store_names* names, uint8_t*** node_na
     return BLOSC2_ERROR_SUCCESS;
 }
 
-static int s_tree_store_get_children(const tstore_owner* owner, const uint8_t* prefix,
+static int s_tree_store_owner_get_children(const tstore_owner* owner, const uint8_t* prefix,
                                      uint8_t*** node_names, size_t* size);
-static int s_tree_store_get_descendants(const tstore_owner* owner, const uint8_t* prefix,
+static int s_tree_store_owner_get_descendants(const tstore_owner* owner, const uint8_t* prefix,
                                         uint8_t*** node_names, size_t* size);
 
 static int s_tree_store_view_names(const tree_store* ts, const uint8_t* prefix,
@@ -790,8 +865,8 @@ static int s_tree_store_view_names(const tree_store* ts, const uint8_t* prefix,
     int rc = s_tree_store_full_key(ts, prefix, &full);
     if (rc == BLOSC2_ERROR_SUCCESS) {
         rc = descendants
-             ? s_tree_store_get_descendants(ts->view.owner, full, names, count)
-             : s_tree_store_get_children(ts->view.owner, full, names, count);
+             ? s_tree_store_owner_get_descendants(ts->view.owner, full, names, count)
+             : s_tree_store_owner_get_children(ts->view.owner, full, names, count);
     }
     free(full);
     if (rc < 0) return rc;
@@ -803,7 +878,7 @@ static int s_tree_store_view_names(const tree_store* ts, const uint8_t* prefix,
     return BLOSC2_ERROR_SUCCESS;
 }
 
-static int s_tree_store_get_children(const tstore_owner* owner, const uint8_t* prefix,
+static int s_tree_store_owner_get_children(const tstore_owner* owner, const uint8_t* prefix,
                                     uint8_t*** node_names, size_t* size) {
     assert(owner != NULL && prefix != NULL && prefix[0] != '\0');
     assert(node_names != NULL && size != NULL);
@@ -813,14 +888,14 @@ static int s_tree_store_get_children(const tstore_owner* owner, const uint8_t* p
                                       s_tree_store_names_append, &names);
     if (rc == BLOSC2_ERROR_NOT_FOUND) rc = BLOSC2_ERROR_SUCCESS;
     if (rc == BLOSC2_ERROR_SUCCESS)
-        rc = s_tree_store_collect_embed_children(owner, (const char*)prefix, &names,
+        rc = s_tree_store_owner_collect_embed_children(owner, (const char*)prefix, &names,
                                                  &prefix_exists);
     if (rc == BLOSC2_ERROR_SUCCESS && names.count == 0 && !prefix_exists)
         rc = BLOSC2_ERROR_NOT_FOUND;
     return s_tree_store_names_finish(&names, node_names, size, rc);
 }
 
-static int s_tree_store_get_descendants(const tstore_owner* owner, const uint8_t* prefix,
+static int s_tree_store_owner_get_descendants(const tstore_owner* owner, const uint8_t* prefix,
                                        uint8_t*** node_names, size_t* size) {
     assert(owner != NULL && prefix != NULL && prefix[0] != '\0');
     assert(node_names != NULL && size != NULL);
@@ -841,7 +916,7 @@ static int s_tree_store_get_descendants(const tstore_owner* owner, const uint8_t
         }
     }
     if (rc == BLOSC2_ERROR_SUCCESS)
-        rc = s_tree_store_collect_embed_descendants(owner, (const char*)prefix, &names, &found);
+        rc = s_tree_store_owner_collect_embed_descendants(owner, (const char*)prefix, &names, &found);
     if (rc == BLOSC2_ERROR_SUCCESS && !found) rc = BLOSC2_ERROR_NOT_FOUND;
     return s_tree_store_names_finish(&names, node_names, size, rc);
 }
@@ -856,8 +931,8 @@ static int s_tree_store_get_names(const tree_store* tstore, const uint8_t* prefi
     if (tstore->type == TSTORE_VIEW)
         return s_tree_store_view_names(tstore, prefix, node_names, size, descendants);
     return descendants
-           ? s_tree_store_get_descendants(&tstore->owner, prefix, node_names, size)
-           : s_tree_store_get_children(&tstore->owner, prefix, node_names, size);
+           ? s_tree_store_owner_get_descendants(&tstore->owner, prefix, node_names, size)
+           : s_tree_store_owner_get_children(&tstore->owner, prefix, node_names, size);
 }
 
 /* == Public API == */
@@ -1033,14 +1108,13 @@ int blosc2_tree_store_get(const blosc2_tree_store* tstore, const uint8_t* key,
         return BLOSC2_ERROR_NULL_POINTER;
     }
     if (tstore->type == TSTORE_VIEW) *value = (blosc2_store_value){0};
-    if (key[0] == '\0') return BLOSC2_ERROR_INVALID_PARAM;
-    const uint8_t* resolved = NULL;
-    uint8_t* allocated = NULL;
-    int rc = s_tree_store_resolve_key(tstore, key, &resolved, &allocated);
-    if (rc == BLOSC2_ERROR_SUCCESS)
-        rc = s_tree_store_get(s_tree_store_owner(tstore), resolved, value);
-    free(allocated);
-    return rc;
+    if (key[0] == '\0') {
+        BLOSC_TRACE_ERROR("Cannot get a TreeStore value with an empty key");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    if (tstore->type == TSTORE_VIEW)
+        return s_tree_store_view_get(&tstore->view, key, value);
+    return s_tree_store_owner_get(&tstore->owner, key, value);
 }
 
 
@@ -1050,16 +1124,13 @@ int blosc2_tree_store_set(blosc2_tree_store* tstore, const uint8_t* key,
         BLOSC_TRACE_ERROR("All parameters must be different from NULL");
         return BLOSC2_ERROR_NULL_POINTER;
     }
-    if (key[0] == '\0' || value->tag != BLOSC2_STORE_VALUE_SCHUNK || value->schunk == NULL)
+    if (key[0] == '\0' || value->tag != BLOSC2_STORE_VALUE_SCHUNK || value->schunk == NULL) {
+        BLOSC_TRACE_ERROR("TreeStore set requires a nonempty key and a non-NULL SChunk value");
         return BLOSC2_ERROR_INVALID_PARAM;
-    tstore_owner* owner = tstore->type == TSTORE_VIEW
-                             ? tstore->view.owner : &tstore->owner;
-    const uint8_t* resolved = NULL;
-    uint8_t* allocated = NULL;
-    int rc = s_tree_store_resolve_key(tstore, key, &resolved, &allocated);
-    if (rc == BLOSC2_ERROR_SUCCESS) rc = s_tree_store_set(owner, resolved, value);
-    free(allocated);
-    return rc;
+    }
+    if (tstore->type == TSTORE_VIEW)
+        return s_tree_store_view_set(&tstore->view, key, value);
+    return s_tree_store_owner_set(&tstore->owner, key, value);
 }
 
 
@@ -1068,15 +1139,13 @@ int blosc2_tree_store_remove(blosc2_tree_store* tstore, const uint8_t* key) {
         BLOSC_TRACE_ERROR("All parameters must be different from NULL");
         return BLOSC2_ERROR_NULL_POINTER;
     }
-    if (key[0] == '\0') return BLOSC2_ERROR_INVALID_PARAM;
-    tstore_owner* owner = tstore->type == TSTORE_VIEW
-                             ? tstore->view.owner : &tstore->owner;
-    const uint8_t* resolved = NULL;
-    uint8_t* allocated = NULL;
-    int rc = s_tree_store_resolve_key(tstore, key, &resolved, &allocated);
-    if (rc == BLOSC2_ERROR_SUCCESS) rc = s_tree_store_remove(owner, resolved);
-    free(allocated);
-    return rc;
+    if (key[0] == '\0') {
+        BLOSC_TRACE_ERROR("Cannot remove a TreeStore value with an empty key");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    if (tstore->type == TSTORE_VIEW)
+        return s_tree_store_view_remove(&tstore->view, key);
+    return s_tree_store_owner_remove(&tstore->owner, key);
 }
 
 
@@ -1104,13 +1173,9 @@ size_t blosc2_tree_store_get_length(const blosc2_tree_store* tstore) {
 bool blosc2_tree_store_contains_key(const blosc2_tree_store* tstore, const uint8_t* key) {
     if (tstore == NULL || key == NULL) return false;
     if (key[0] == '\0') return false;
-    const uint8_t* resolved = NULL;
-    uint8_t* allocated = NULL;
-    int rc = s_tree_store_resolve_key(tstore, key, &resolved, &allocated);
-    bool found = rc == BLOSC2_ERROR_SUCCESS &&
-                 s_tree_store_contains_key(s_tree_store_owner(tstore), resolved);
-    free(allocated);
-    return found;
+    if (tstore->type == TSTORE_VIEW)
+        return s_tree_store_view_contains_key(&tstore->view, key);
+    return s_tree_store_owner_contains_key(&tstore->owner, key);
 }
 
 
@@ -1294,15 +1359,25 @@ from_buffer_done:
 
 int blosc2_tree_store_get_subtree(blosc2_tree_store* tstore, const uint8_t* prefix,
                                   blosc2_tree_store** subtree) {
-    if (subtree == NULL) return BLOSC2_ERROR_NULL_POINTER;
+    if (subtree == NULL) {
+        BLOSC_TRACE_ERROR("Subtree output must not be NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
     *subtree = NULL;
-    if (tstore == NULL || prefix == NULL) return BLOSC2_ERROR_NULL_POINTER;
-    if (prefix[0] == '\0') return BLOSC2_ERROR_INVALID_PARAM;
+    if (tstore == NULL || prefix == NULL) {
+        BLOSC_TRACE_ERROR("TreeStore and subtree prefix must not be NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+    if (prefix[0] == '\0') {
+        BLOSC_TRACE_ERROR("Subtree prefix must not be empty");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
     uint8_t* full = NULL;
     int rc = s_tree_store_full_key(tstore, prefix, &full);
     if (rc < 0) return rc;
     tree_store* view = calloc(1, sizeof(*view));
     if (view == NULL) {
+        BLOSC_TRACE_ERROR("Could not allocate a TreeStore view");
         free(full);
         return BLOSC2_ERROR_MEMORY_ALLOC;
     }
@@ -1312,6 +1387,65 @@ int blosc2_tree_store_get_subtree(blosc2_tree_store* tstore, const uint8_t* pref
     view->view.prefix_length = strlen((const char*)full);
     *subtree = view;
     return BLOSC2_ERROR_SUCCESS;
+}
+
+int blosc2_tree_store_member_window(blosc2_tree_store* tstore, const uint8_t* key, int64_t* offset, size_t* length) {
+    if (offset != NULL) *offset = 0;
+    if (length != NULL) *length = 0;
+    if (tstore == NULL || key == NULL || offset == NULL || length == NULL) {
+        BLOSC_TRACE_ERROR("Arguments must be different from NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+    if (key[0] == '\0') {
+        BLOSC_TRACE_ERROR("Member key cannot be empty");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    const tstore_owner* owner = s_tree_store_owner(tstore);
+    if (owner->store_storage.storage_type != BLOSC2_STORE_B2Z || owner->store_storage.mode != BLOSC2_STORE_OPEN_MODE_RDONLY) {
+        BLOSC_TRACE_ERROR("For member_window to work, the TreeStore must be a B2Z store and in RDONLY mode");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    const uint8_t* resolved = key;
+    uint8_t* allocated = NULL;
+    if (tstore->type == TSTORE_VIEW) {
+        int rc = s_tree_store_join_key(tstore->view.prefix, tstore->view.prefix_length, key, &allocated);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not resolve member key relative to the TreeStore view");
+            return rc;
+        }
+        resolved = allocated;
+    }
+    if (blosc2_embed_store_contains_key(owner->store_storage.estore, resolved)) {
+        BLOSC_TRACE_ERROR("Embedded values do not have an independent ZIP member window");
+        free(allocated);
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    path_trie_node* node = path_trie_find(&owner->trie, resolved);
+    free(allocated);
+    if (node == NULL) {
+        BLOSC_TRACE_ERROR("The key '%s' does not exist", (const char*)key);
+        return BLOSC2_ERROR_NOT_FOUND;
+    }
+    switch (node->type) {
+    case NODE_ROOT:
+    case NODE_OBJECT:
+    case NODE_STRUCTURAL:
+        BLOSC_TRACE_ERROR("Only externalized leaf values have a ZIP member window");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    case NODE_LEAF: {
+        b2_store_persistence_value* value = node->leaf.value;
+        if (value == NULL) {
+            BLOSC_TRACE_ERROR("A value was expected but it was not found");
+            return BLOSC2_ERROR_FAILURE;
+        }
+        *offset = value->f_zip.offset;
+        *length = value->f_zip.length;
+        return BLOSC2_ERROR_SUCCESS;
+    }
+    default:
+        BLOSC_TRACE_ERROR("Node type is invalid");
+        return BLOSC2_ERROR_FAILURE;
+    }
 }
 
 
@@ -1344,7 +1478,10 @@ blosc2_tree_store_walker* blosc2_tree_store_walker_new(blosc2_tree_store* tstore
     }
 
     if (root == NULL) root = (const uint8_t*)"/";
-    if (root[0] == '\0') return NULL;
+    if (root[0] == '\0') {
+        BLOSC_TRACE_ERROR("Walker root must not be empty");
+        return NULL;
+    }
     blosc2_tree_store_walker* walker = calloc(1, sizeof(blosc2_tree_store_walker));
     if (walker == NULL) {
         BLOSC_TRACE_ERROR("Could not allocate blosc2_tree_store_walker");
@@ -1449,21 +1586,20 @@ int blosc2_tree_store_walker_get_container(const blosc2_tree_store_walker* walke
     }
     *value = (blosc2_store_value){0};
 
-    if (relative_leaf[0] == '\0') return BLOSC2_ERROR_INVALID_PARAM;
+    if (relative_leaf[0] == '\0') {
+        BLOSC_TRACE_ERROR("Walker relative path must not be empty");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
     const path_trie_walker* ptwalk = &walker->walker;
     path_trie_node* current = path_trie_walker_get_current_node(ptwalk);
-    int rc = s_tree_store_get_from_node_relative(walker->owner, current, relative_leaf, value);
+    int rc = s_tree_store_owner_get_from_node_relative(walker->owner, current, relative_leaf, value);
     if (rc != BLOSC2_ERROR_NOT_FOUND || current == NULL) return rc;
 
     /* Embedded-only descendants are not in the trie. Build their full key
        from the current path, without resolving that path from the trie root. */
     const uint8_t* path = path_trie_walker_get_current_path(ptwalk, NULL);
-    tree_store base = {.type = TSTORE_VIEW};
-    base.view.prefix = (uint8_t*)path; /* Borrowed only for key normalization. */
-    base.view.prefix_length = strlen((const char*)path);
-
     uint8_t* full = NULL;
-    rc = s_tree_store_full_key(&base, relative_leaf, &full);
+    rc = s_tree_store_join_key(path, strlen((const char*)path), relative_leaf, &full);
     if (rc == BLOSC2_ERROR_SUCCESS)
         rc = blosc2_embed_store_get(walker->owner->store_storage.estore, full, value);
     free(full);
