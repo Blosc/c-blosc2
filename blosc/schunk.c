@@ -2853,6 +2853,13 @@ int blosc2_meta_add(blosc2_schunk *schunk, const char *name, uint8_t *content, i
     BLOSC_TRACE_ERROR("Metalayer \"%s\" already exists.", name);
     return BLOSC2_ERROR_INVALID_PARAM;
   }
+  if (schunk->nmetalayers >= BLOSC2_MAX_METALAYERS) {
+    // schunk->metalayers[] has room for exactly BLOSC2_MAX_METALAYERS entries, and a
+    // frame that declares that many fills it, so the next append would write past it.
+    BLOSC_TRACE_ERROR("The number of metalayers for this schunk (%d) has been exceeded.",
+                      BLOSC2_MAX_METALAYERS);
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
   if (content_len < 0) {
     BLOSC_TRACE_ERROR("Metalayer content length must not be negative.");
     return BLOSC2_ERROR_INVALID_PARAM;
@@ -3038,6 +3045,13 @@ int blosc2_vlmeta_add(blosc2_schunk *schunk, const char *name, uint8_t *content,
   int nvlmetalayer = blosc2_vlmeta_exists(schunk, name);
   if (nvlmetalayer >= 0) {
     BLOSC_TRACE_ERROR("Variable-length metalayer \"%s\" already exists.", name);
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (schunk->nvlmetalayers >= BLOSC2_MAX_VLMETALAYERS) {
+    // Same as in blosc2_meta_add(): schunk->vlmetalayers[] is full at this point, and
+    // the store past it lands on nvlmetalayers itself.
+    BLOSC_TRACE_ERROR("The number of variable-length metalayers for this schunk (%d) "
+                      "has been exceeded.", BLOSC2_MAX_VLMETALAYERS);
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   if (content_len < 0) {
