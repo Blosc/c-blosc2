@@ -185,6 +185,8 @@ endif()
 list(APPEND SOURCES
     blosc/blosc2.c
     blosc/adapt1.c
+    # Adapt1 needs the ByteDelta implementation even without plugin registration.
+    plugins/filters/bytedelta/bytedelta.c
     blosc/blosclz.c
     blosc/fastcopy.c
     blosc/fastcopy.h
@@ -250,9 +252,7 @@ if(COMPILER_SUPPORT_ALTIVEC)
     list(APPEND SOURCES blosc/shuffle-altivec.c blosc/bitshuffle-altivec.c)
 endif()
 list(APPEND SOURCES blosc/shuffle.c)
-if(BUILD_PLUGINS)
-    set_property(SOURCE shuffle.c APPEND PROPERTY COMPILE_DEFINITIONS SHUFFLE_BYTEDELTA_NEON_ENABLED)
-endif()
+set_property(SOURCE shuffle.c APPEND PROPERTY COMPILE_DEFINITIONS SHUFFLE_BYTEDELTA_NEON_ENABLED)
 
 # Based on the target architecture and hardware features supported
 # by the C compiler, set hardware architecture optimization flags
