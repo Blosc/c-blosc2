@@ -228,6 +228,13 @@ int split_block(blosc2_context *context, int32_t typesize, int32_t blocksize) {
   }
 
   int compcode = context->compcode;
+  if (compcode == BLOSC_CODEC_ADAPT1) {
+    if (context->compcode_meta & BLOSC_ADAPT1_AUTO_SHUFFLE) {
+      return 0;  // A single stream tag describes the whole block's layout.
+    }
+    // Adapt1 shuffles internally and makes a separate decision per plane.
+    return typesize <= MAX_STREAMS && blocksize / typesize >= BLOSC_MIN_BUFFERSIZE;
+  }
   if (compcode == BLOSC_CODEC_OPENZL) {
     // Never split blocks for OpenZL, as it has its own block mechanisms
     return 0;

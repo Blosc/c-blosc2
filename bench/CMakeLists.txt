@@ -69,6 +69,9 @@ target_link_libraries(frame_lock_bench blosc_testing)
 target_link_libraries(dict_store_bench blosc_testing)
 target_link_libraries(embed_store_bench blosc_testing)
 
+add_executable(bench_adapt1 bench_adapt1.c)
+target_link_libraries(bench_adapt1 blosc_testing)
+
 add_executable(bench_compact_tail bench_compact_tail.c)
 target_link_libraries(bench_compact_tail blosc_testing)
 if(UNIX AND NOT APPLE)

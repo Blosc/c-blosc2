@@ -184,6 +184,7 @@ endif()
 # Blosc2 library source files
 list(APPEND SOURCES
     blosc/blosc2.c
+    blosc/adapt1.c
     blosc/blosclz.c
     blosc/fastcopy.c
     blosc/fastcopy.h

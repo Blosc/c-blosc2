@@ -29,6 +29,7 @@
 #include "delta.h"
 #include "trunc-prec.h"
 #include "blosclz.h"
+#include "adapt1.h"
 #include "stune.h"
 #include "blosc2/codecs-registry.h"
 #include "blosc2/filters-registry.h"
@@ -1853,6 +1854,34 @@ static int compress_secondary_block(blosc2_context* ctx, const char* input, int3
 }
 
 
+static int blosclz_wrap_compress(struct thread_context* worker, const uint8_t* src,
+                                 int len, uint8_t* dest, int cap) {
+  blosc2_context* ctx = worker->parent_context;
+  if (worker->blosclz_state == NULL) {
+    worker->blosclz_state = calloc(1, sizeof(blosclz_state));
+  }
+  return worker->blosclz_state != NULL ?
+         blosclz_compress_state(ctx->clevel, src, len, dest, cap, worker->blosclz_state) :
+         blosclz_compress(ctx->clevel, src, len, dest, cap, ctx);
+}
+
+
+static int adapt1_compress(struct thread_context* worker, const uint8_t* src, int len,
+                           uint8_t* dest, int cap, int planes, int shuffle, uint8_t* scratch) {
+  const blosc2_context* ctx = worker->parent_context;
+  if (cap <= 1) {
+    return 0;
+  }
+  const uint8_t* filtered = adapt1_filter(src, len, planes, ctx->clevel,
+                                         ctx->compcode_meta, shuffle, scratch, dest);
+  // The leading byte counts against the stream budget. A tie is a raw copy.
+  int n = adapt1_inner_codec(ctx->compcode_meta) == BLOSC_ADAPT1_LZ4 ?
+          lz4_wrap_compress((const char*)filtered, len, (char*)dest + 1, cap - 1, 10 - ctx->clevel, worker) :
+          blosclz_wrap_compress(worker, filtered, len, dest + 1, cap - 1);
+  return n > 0 ? n + 1 : n;
+}
+
+
 /* Shuffle & compress a single block */
 static int blosc_c(struct thread_context* thread_context, int32_t bsize,
                    int32_t leftoverblock, int32_t nblock, int32_t ntbytes, int32_t destsize,
@@ -1890,8 +1919,26 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
     blosc_set_timestamp(&last);
   }
 
-  // See whether we have a run here
-  if (last_filter_index >= 0 || context->prefilter != NULL) {
+  // Transpose once inside Adapt1, before the stream loop, so each split
+  // is a byte plane and raw/RLE streams participate in the same layout.
+  int layout = BLOSC_NOSHUFFLE;
+  if (context->compcode == BLOSC_CODEC_ADAPT1) {
+    if (last_filter_index >= 0 || context->prefilter || !adapt1_valid_meta(context->compcode_meta) ||
+        ((context->compcode_meta & BLOSC_ADAPT1_AUTO_SHUFFLE) && !dont_split)) {
+      return BLOSC2_ERROR_CODEC_PARAM;
+    }
+    layout = adapt1_shuffle(context->compcode_meta, typesize);
+    _src = src + offset;
+    if (layout != BLOSC_NOSHUFFLE) {
+      int n = layout == BLOSC_SHUFFLE ? blosc2_shuffle(typesize, bsize, _src, tmp) :
+              bitshuffle(typesize, bsize, _src, tmp, tmp2);
+      if (n != bsize) {
+        return BLOSC2_ERROR_FILTER_PIPELINE;
+      }
+      _src = tmp;
+    }
+  }
+  else if (last_filter_index >= 0 || context->prefilter != NULL) {
     /* Apply the filter pipeline just for the prefilter */
     if (memcpyed && context->prefilter != NULL) {
       // We only need the prefilter output
@@ -2009,19 +2056,27 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
       cbytes = (int32_t)neblock;
     }
     else if (context->compcode == BLOSC_BLOSCLZ) {
-      if (thread_context->blosclz_state == NULL) {
-        thread_context->blosclz_state = calloc(1, sizeof(blosclz_state));
-      }
-      cbytes = thread_context->blosclz_state != NULL ?
-               blosclz_compress_state(context->clevel, _src + j * neblock, (int)neblock,
-                                      dest, maxout, thread_context->blosclz_state) :
-               blosclz_compress(context->clevel, _src + j * neblock, (int)neblock,
-                                dest, maxout, context);
+      cbytes = blosclz_wrap_compress(thread_context, _src + j * neblock, neblock, dest, maxout);
     }
     else if (context->compcode == BLOSC_LZ4) {
       cbytes = lz4_wrap_compress((char*)_src + j * neblock, (size_t)neblock,
                                  (char*)dest, (size_t)maxout, accel,
                                  thread_context);
+    }
+    else if (context->compcode == BLOSC_CODEC_ADAPT1) {
+      const uint8_t* stream = _src + j * neblock;
+      if (context->compcode_meta & BLOSC_ADAPT1_AUTO_SHUFFLE) {
+        // Keep _src in input order for untagged raw and run-length blocks.
+        layout = adapt1_choose_shuffle(stream, neblock, typesize);
+        if (layout != BLOSC_NOSHUFFLE) {
+          int n = layout == BLOSC_SHUFFLE ? blosc2_shuffle(typesize, neblock, stream, tmp) :
+                  bitshuffle(typesize, neblock, stream, tmp, tmp2);
+          if (n != neblock) return BLOSC2_ERROR_FILTER_PIPELINE;
+          stream = tmp;
+        }
+      }
+      cbytes = adapt1_compress(thread_context, stream, neblock, dest, maxout,
+                               nstreams == 1 ? typesize : 1, layout, tmp2);
     }
     else if (context->compcode == BLOSC_LZ4HC) {
       cbytes = lz4hc_wrap_compress((char*)_src + j * neblock, (size_t)neblock,
@@ -2791,11 +2846,21 @@ static int blosc_d(
   }
 
   int last_filter_index = last_filter(context, 'd');
+  bool fuse_delta = false;
+  bool adapt = compformat == BLOSC_UDCODEC_FORMAT && context->compcode == BLOSC_CODEC_ADAPT1;
+  int layout = BLOSC_NOSHUFFLE;
+  if (adapt) {
+    if (last_filter_index >= 0 || !adapt1_valid_meta(context->compcode_meta) ||
+        ((context->compcode_meta & BLOSC_ADAPT1_AUTO_SHUFFLE) && !dont_split)) {
+      return BLOSC2_ERROR_CODEC_PARAM;
+    }
+    layout = adapt1_shuffle(context->compcode_meta, typesize);
+  }
   if (instr_codec) {
     // If instrumented, we don't want to run the filters
     _dest = dest + dest_offset;
   }
-  else if (((last_filter_index >= 0) &&
+  else if (adapt || ((last_filter_index >= 0) &&
        (next_filter(context, BLOSC2_MAX_FILTERS, 'd') != BLOSC_DELTA)) ||
     context->postfilter != NULL) {
     // We are making use of some filter, so use a temp for destination
@@ -2928,6 +2993,13 @@ static int blosc_d(
                                       (char*)_dest, (size_t)neblock, context->use_dict);
       }
   #endif /*  HAVE_ZSTD */
+      else if (adapt) {
+        // Reuse the start of the final output as scratch while tmp2 holds
+        // wrapped input. All decoded planes go into tmp until unshuffle.
+        nbytes = adapt1_decode(src, cbytes, _dest, neblock, nstreams == 1 ? typesize : 1,
+                               context->compcode_meta, &layout,
+                               (secondary || wrapped_chunk) ? dest + dest_offset : tmp2, &fuse_delta);
+      }
       else if (compformat == BLOSC_UDCODEC_FORMAT) {
         bool getcell = false;
 
@@ -3015,6 +3087,18 @@ static int blosc_d(
 
   if (secondary && srcsize != 0) return BLOSC2_ERROR_DATA;
   if (!instr_codec) {
+    if (adapt) {
+      uint8_t* output = context->postfilter ? tmp2 : dest + dest_offset;
+      int n = adapt1_finish(tmp, output, bsize, typesize, layout, fuse_delta,
+                            context->postfilter ? NULL : tmp2);
+      if (n != bsize) {
+        return BLOSC2_ERROR_FILTER_PIPELINE;
+      }
+      if (context->postfilter) {
+        tmp2 = tmp;
+        tmp = output;
+      }
+    }
     if (last_filter_index >= 0 || context->postfilter != NULL) {
       /* Apply regular filter pipeline */
       int errcode = pipeline_backward(thread_context, bsize, dest, dest_offset, tmp, tmp2, tmp3,
