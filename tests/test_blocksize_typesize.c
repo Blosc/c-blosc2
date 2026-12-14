@@ -11,11 +11,12 @@
   See LICENSE.txt for details about copyright and rights to use.
 **********************************************************************/
 
+#include "config.h"
 #include "test_common.h"
 
 int tests_run = 0;
 
-#define MAX_NBYTES (300 * 1024)
+#define MAX_NBYTES (1024 * 1024)
 
 static uint8_t src[MAX_NBYTES], chunk[MAX_NBYTES + BLOSC2_MAX_OVERHEAD], out[MAX_NBYTES];
 
@@ -137,7 +138,58 @@ static char* test_large_typesize_is_a_byte_stream(void) {
 }
 
 
+/* Check the block size recorded in a real chunk, including reuse after a short chunk. */
+static char* test_thread_aware_blocksize(void) {
+  const int32_t kib = 1024;
+  static const struct {
+    uint8_t codec, filter;
+    int16_t threads;
+    int32_t requested_kib, expected_kib;
+  } cases[] = {
+    {BLOSC_BLOSCLZ, BLOSC_SHUFFLE, 1, 0, 512},
+    {BLOSC_BLOSCLZ, BLOSC_SHUFFLE, 4, 0, 256},
+    {BLOSC_LZ4, BLOSC_SHUFFLE, 16, 0, 128},
+    {BLOSC_LZ4, BLOSC_BITSHUFFLE, 16, 0, 64},
+    {BLOSC_LZ4, BLOSC_SHUFFLE, 16, 384, 384},
+    {BLOSC_LZ4HC, BLOSC_SHUFFLE, 16, 0, 256},
+#ifdef HAVE_ZSTD
+    {BLOSC_ZSTD, BLOSC_SHUFFLE, 16, 0, 512},
+#endif
+  };
+  fill(MAX_NBYTES);
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    int cbytes = compress(cases[i].codec, cases[i].filter, 8, MAX_NBYTES,
+                          cases[i].requested_kib * kib, cases[i].threads, false);
+    mu_assert("ERROR: compression failed", cbytes > 0);
+    int32_t blocksize;
+    blosc2_cbuffer_sizes(chunk, NULL, NULL, &blocksize);
+    mu_assert("ERROR: unexpected block size", blocksize == cases[i].expected_kib * kib);
+    mu_assert("ERROR: round trip failed", decompresses(cbytes, MAX_NBYTES, 1));
+  }
+
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  cp.compcode = BLOSC_LZ4;
+  cp.clevel = 9;
+  cp.typesize = 3;
+  cp.nthreads = 6;  // Target four blocks, rounded down to whole elements.
+  blosc2_context* ctx = blosc2_create_cctx(cp);
+  mu_assert("ERROR: no compression context", ctx != NULL);
+  const int32_t sizes[] = {900009, 60000, 900009};
+  for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+    int cbytes = blosc2_compress_ctx(ctx, src, sizes[i], chunk, sizeof(chunk));
+    mu_assert("ERROR: compression failed", cbytes > 0);
+    int32_t blocksize;
+    blosc2_cbuffer_sizes(chunk, NULL, NULL, &blocksize);
+    mu_assert("ERROR: stale or unaligned block size", blocksize == (i == 1 ? 60000 : 225000));
+    mu_assert("ERROR: round trip failed", decompresses(cbytes, sizes[i], 1));
+  }
+  blosc2_free_ctx(ctx);
+  return NULL;
+}
+
+
 static char* all_tests(void) {
+  mu_run_test(test_thread_aware_blocksize);
   mu_run_test(test_blocksize_not_a_multiple_of_typesize);
   mu_run_test(test_large_typesize_is_a_byte_stream);
   return 0;
