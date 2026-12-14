@@ -7525,6 +7525,13 @@ static void blosc2_init_locked(void) {
   g_nfilters = 0;
   g_ntuners = 0;
 
+  // Adapt1 dispatches directly in the core, including builds without plugins.
+  blosc2_codec adapt1 = BLOSC2_CODEC_DEFAULTS;
+  adapt1.compcode = adapt1.complib = BLOSC_CODEC_ADAPT1;
+  adapt1.version = 1;
+  adapt1.compname = "adapt1";
+  register_codec_private(&adapt1);
+
 #if defined(HAVE_PLUGINS)
   #include "blosc2/blosc2-common.h"
   #include "blosc2/blosc2-stdio.h"
