@@ -1867,10 +1867,24 @@ static int blosclz_wrap_compress(struct thread_context* worker, const uint8_t* s
 
 
 static int adapt1_compress(struct thread_context* worker, const uint8_t* src, int len,
-                           uint8_t* dest, int cap, int planes, int shuffle, uint8_t* scratch) {
+                           uint8_t* dest, int cap, int planes, int shuffle, uint8_t* tmp, uint8_t* scratch) {
   const blosc2_context* ctx = worker->parent_context;
   if (cap <= 1) {
     return 0;
+  }
+  if (ctx->compcode_meta & BLOSC_ADAPT1_AUTO_SHUFFLE) {
+    // Auto mode is unsplit. Keep the original input available for raw copies.
+    shuffle = adapt1_choose_shuffle(src, len, planes);
+    if (shuffle == BLOSC_BITSHUFFLE &&
+        adapt1_skip_bitshuffle(src, len, planes, ctx->clevel, ctx->compcode_meta, scratch)) {
+      return 0;
+    }
+    if (shuffle != BLOSC_NOSHUFFLE) {
+      int n = shuffle == BLOSC_SHUFFLE ? blosc2_shuffle(planes, len, src, tmp) :
+              bitshuffle(planes, len, src, tmp, scratch);
+      if (n != len) return BLOSC2_ERROR_FILTER_PIPELINE;
+      src = tmp;
+    }
   }
   const uint8_t* filtered = adapt1_filter(src, len, planes, ctx->clevel,
                                          ctx->compcode_meta, shuffle, scratch, dest);
@@ -2064,19 +2078,8 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
                                  thread_context);
     }
     else if (context->compcode == BLOSC_CODEC_ADAPT1) {
-      const uint8_t* stream = _src + j * neblock;
-      if (context->compcode_meta & BLOSC_ADAPT1_AUTO_SHUFFLE) {
-        // Keep _src in input order for untagged raw and run-length blocks.
-        layout = adapt1_choose_shuffle(stream, neblock, typesize);
-        if (layout != BLOSC_NOSHUFFLE) {
-          int n = layout == BLOSC_SHUFFLE ? blosc2_shuffle(typesize, neblock, stream, tmp) :
-                  bitshuffle(typesize, neblock, stream, tmp, tmp2);
-          if (n != neblock) return BLOSC2_ERROR_FILTER_PIPELINE;
-          stream = tmp;
-        }
-      }
-      cbytes = adapt1_compress(thread_context, stream, neblock, dest, maxout,
-                               nstreams == 1 ? typesize : 1, layout, tmp2);
+      cbytes = adapt1_compress(thread_context, _src + j * neblock, neblock, dest, maxout,
+                               nstreams == 1 ? typesize : 1, layout, tmp, tmp2);
     }
     else if (context->compcode == BLOSC_LZ4HC) {
       cbytes = lz4hc_wrap_compress((char*)_src + j * neblock, (size_t)neblock,

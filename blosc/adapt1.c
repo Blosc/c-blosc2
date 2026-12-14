@@ -58,6 +58,55 @@ int adapt1_inner_codec(uint8_t meta) {
   return (meta & 3) ? (meta & 3) : BLOSC_ADAPT1_BLOSCLZ;
 }
 
+/* Materialize only the requested bit plane, in bitshuffle's packing order. */
+static inline void pack_plane(const uint8_t* src, uint8_t* dst, int n, int ts, int shift) {
+  for (int i = 0; i < n; ++i) {
+    unsigned bits = 0;
+    for (int j = 0; j < 8; ++j) {
+      bits |= ((src[(8 * i + j) * ts] >> shift) & 1u) << j;
+    }
+    dst[i] = (uint8_t)bits;
+  }
+}
+
+static inline bool reject_bitplanes(const uint8_t* src, int len, int ts, int clevel, uint8_t* scratch) {
+  pack_plane(src, scratch, BLOSCLZ_PROBE_HEAD, ts, 0);
+  if (blosclz_probe_passes(scratch, BLOSCLZ_PROBE_HEAD, clevel)) {
+    return false;
+  }
+  const uint8_t* tail = src + len - 8 * BLOSCLZ_PROBE_TAIL * ts;
+  pack_plane(tail + ts - 1, scratch, BLOSCLZ_PROBE_TAIL, ts, 7);
+  return !blosclz_probe_passes(scratch, BLOSCLZ_PROBE_TAIL, clevel);
+}
+
+bool adapt1_skip_bitshuffle(const uint8_t* src, int len, int typesize, int clevel,
+                            uint8_t meta, uint8_t* scratch) {
+  /* Only BloscLZ below level 9 probes. Both windows must fit within
+   * single planes, with no trailing unshuffled elements. */
+  if (adapt1_inner_codec(meta) != BLOSC_ADAPT1_BLOSCLZ || clevel >= 9 ||
+      (typesize != 2 && typesize != 4 && typesize != 8) ||
+      len < 8 * BLOSCLZ_PROBE_HEAD * typesize || len % (8 * typesize) != 0) {
+    return false;
+  }
+
+  /* Avoid a second probe on likely matches. Preview only if the outer
+   * bits change at least eight times in 64 elements at each end. */
+  int first = 0, last = 0;
+  for (int i = 0; i < 63 * typesize; i += typesize) {
+    first += (src[i] ^ src[i + typesize]) & 1;
+    last += (src[len - 1 - i] ^ src[len - 1 - i - typesize]) >> 7;
+  }
+  if (first < 8 || last < 8) {
+    return false;
+  }
+  // Constant strides let the compiler vectorize the bit gathers.
+  switch (typesize) {
+    case 2: return reject_bitplanes(src, len, 2, clevel, scratch);
+    case 4: return reject_bitplanes(src, len, 4, clevel, scratch);
+    default: return reject_bitplanes(src, len, 8, clevel, scratch);
+  }
+}
+
 /* Count zero deltas without materializing the sample. Each plane starts
  * with a predictor of zero. Unsplit blocks share the budget across planes. */
 static bool sense_delta(const uint8_t* src, int len, int planes, int clevel) {

@@ -1,6 +1,7 @@
 /* Adapt1 stream selection and lossless round trips. BSD 3-Clause. */
 #include "blosc2.h"
 #include "blosc2/codecs-registry.h"
+#include "adapt1.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -140,6 +141,62 @@ static void check_auto_shuffle(void) {
   blosc2_free_ctx(cc);
 }
 
+static void check_bitshuffle_preview(int ts) {
+  enum { B = 128 * 1024, N = 3 * B };
+  static uint8_t input[N], output[N], buf[N + BLOSC2_MAX_OVERHEAD];
+  uint32_t rnd = 1234;
+  for (int i = 0; i < N; ++i) {
+    rnd = rnd * 1664525u + 1013904223u;
+    input[i] = (uint8_t)(rnd >> 24);
+  }
+  // Stable interior bits favor bitshuffle. Make only the second block's
+  // head and the third block's tail compressible after a short noisy edge.
+  for (int i = 0; i < N; i += ts) input[i + 1] &= 0x8f;
+  for (int i = 0; i < B; i += ts) {
+    input[B + i] &= 0xfe;
+    input[2 * B + i + ts - 1] &= 0x7f;
+  }
+  for (int i = 0; i < 16; i += 2) {
+    input[B + i * ts] |= 1;
+    input[N - 1 - i * ts] |= 0x80;
+  }
+  const uint8_t meta = BLOSC_ADAPT1_AUTO_SHUFFLE | BLOSC_ADAPT1_BLOSCLZ;
+  for (int i = 0; i < 3; ++i) {
+    CHECK(adapt1_choose_shuffle(input + i * B, B, ts) == BLOSC_BITSHUFFLE);
+    for (int level = 1; level <= 8; ++level) {
+      CHECK(adapt1_skip_bitshuffle(input + i * B, B, ts, level, meta, output) == (i == 0));
+    }
+  }
+  CHECK(!adapt1_skip_bitshuffle(input, B, ts, 9, meta, output));
+  CHECK(!adapt1_skip_bitshuffle(input, B, ts, 5, BLOSC_ADAPT1_LZ4, output));
+  CHECK(!adapt1_skip_bitshuffle(input, B - 1, ts, 5, meta, output));
+  CHECK(!adapt1_skip_bitshuffle(input, 8192, ts, 5, meta, output));
+
+  blosc2_cparams cp = params();
+  cp.blocksize = B;
+  cp.typesize = ts;
+  cp.clevel = 5;
+  cp.compcode_meta = meta;
+  cp.splitmode = BLOSC_NEVER_SPLIT;
+  cp.nthreads = 3;
+  blosc2_context* cc = blosc2_create_cctx(cp);
+  blosc2_context* dc = blosc2_create_dctx(BLOSC2_DPARAMS_DEFAULTS);
+  CHECK(cc && dc);
+  int n = blosc2_compress_ctx(cc, input, N, buf, sizeof(buf));
+  CHECK(n > 0 && n < N);
+  for (int i = 0; i < 3; ++i) {
+    int off = load32(buf + BLOSC_EXTENDED_HEADER_LENGTH + i * 4);
+    CHECK(off > 0 && off < n - 4);
+    int stored = load32(buf + off);
+    CHECK(i == 0 ? stored == B : (stored > 1 && stored < B));
+  }
+  CHECK(blosc2_decompress_ctx(dc, buf, n, output, N) == N && !memcmp(input, output, N));
+  CHECK(blosc2_getitem_ctx(dc, buf, n, B / ts - 1, 2, output, 2 * ts) == 2 * ts);
+  CHECK(!memcmp(input + B - ts, output, 2 * ts));
+  blosc2_free_ctx(dc);
+  blosc2_free_ctx(cc);
+}
+
 static void check_auto_blocksize(int split, int level, int threads, int expected_kib) {
   enum { N = 1024 * 1024 };
   static uint8_t input[N] = {1}, buf[N + BLOSC2_MAX_OVERHEAD];
@@ -178,6 +235,7 @@ int main(void) {
   CHECK(blosc2_compname_to_compcode("adapt1") == BLOSC_CODEC_ADAPT1);
   check_invalid_params();
   check_auto_shuffle();
+  for (int ts = 2; ts <= 8; ts *= 2) check_bitshuffle_preview(ts);
   for (int split = 0; split < 2; ++split) {
     check_auto_blocksize(split, 1, 1, 128);
     check_auto_blocksize(split, 5, 12, 128);
