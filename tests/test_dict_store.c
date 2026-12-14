@@ -13,8 +13,11 @@
 #include <errno.h>
 #include <sys/stat.h>
 
+#include "utils/filesystem.h"
 #include "utils/key.h"
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <windows.h>
+#else
 #include <dirent.h>
 #endif
 
@@ -104,31 +107,10 @@ static bool s_exists_inode(const uint8_t* path) {
     return false;
 }
 
+/* Remove a directory tree through the library's filesystem wrapper, so the test
+   does not depend on a shell (cmd.exe / sh) and behaves the same on Windows. */
 static int remove_dir_recursive(const uint8_t* path) {
-#ifdef _WIN32
-    const char* format = "rmdir /s /q \"%s\"";
-#else
-    const char* format = "rm -rf -- \"%s\"";
-#endif
-
-    size_t size = strlen((const char*)path) + 32;
-    char* command = malloc(size);
-
-    if (command == NULL) {
-        return -1;
-    }
-
-    int len = snprintf(command, size, format, (const char*)path);
-
-    if (len < 0 || (size_t)len >= size) {
-        free(command);
-        return -1;
-    }
-
-    int rc = system(command);
-    free(command);
-
-    return rc == 0 ? 0 : -1;
+    return fs_remove_dir_recursive((const char*)path);
 }
 
 static void s_setup_schunks(void) {
@@ -161,9 +143,11 @@ static void s_teardown(void) {
         ds = NULL;
     }
     if (!keep_file) {
-        remove((const char*)archive_path);
+        (void)blosc2_remove_urlpath((const char*)archive_path);
     }
     keep_file = false;
+    /* b2d stores must not leak between tests either. */
+    (void)fs_remove_dir_recursive((const char*)dir_path);
 }
 
 /* Insert every global paths[i] -> b2_schunks[i] pair. Returns 0 or first error. */
@@ -910,6 +894,7 @@ static char* test_dict_store_embed_b2d(void) {
     rc = blosc2_dict_store_close(ds);
     mu_assert("ERROR: Could not close DicStore B2D with inner EmbedStore", rc == 0);
     blosc2_dict_store_free(ds);
+    ds = NULL; // Avoid a double free in teardown if a later assertion fails
 
     const blosc2_store_open_mode modes[] = {
         BLOSC2_STORE_OPEN_MODE_RDONLY,
@@ -938,8 +923,8 @@ static char* test_dict_store_embed_b2d(void) {
         rc = blosc2_dict_store_close(ds);
         mu_assert("ERROR: Couldn't close DictStore", rc == 0);
         blosc2_dict_store_free(ds);
+        ds = NULL; // Avoid a double free in teardown if a later assertion fails
     }
-    ds = NULL; // Put this, so teardown does not attempt to free ds
     return EXIT_SUCCESS;
 }
 
@@ -1689,9 +1674,25 @@ static char* test_dict_store_to_buffer_null_size(void) {
     return EXIT_SUCCESS;
 }
 
-#if !defined(_WIN32)
+/* Remove every ".b2.*" temporal directory left in the current working directory
+   and return how many were found. Portable across POSIX and Windows. */
 static int s_remove_tmpdirs_in_cwd(void) {
     int removed = 0;
+#if defined(_WIN32)
+    WIN32_FIND_DATAA find_data;
+    HANDLE handle = FindFirstFileA(".b2.*", &find_data);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    do {
+        if (strcmp(find_data.cFileName, ".") == 0 || strcmp(find_data.cFileName, "..") == 0) {
+            continue;
+        }
+        remove_dir_recursive((const uint8_t*)find_data.cFileName);
+        removed += 1;
+    } while (FindNextFileA(handle, &find_data));
+    FindClose(handle);
+#else
     DIR* dir = opendir(".");
     if (dir == NULL) {
         return 0;
@@ -1704,14 +1705,11 @@ static int s_remove_tmpdirs_in_cwd(void) {
         }
     }
     closedir(dir);
+#endif
     return removed;
 }
-#endif
 
 static char* test_dict_store_close_b2z_preserves_original(void) {
-#if defined(_WIN32)
-    return EXIT_SUCCESS;
-#else
     s_remove_tmpdirs_in_cwd();
     remove((const char*)archive_path);
 
@@ -1756,7 +1754,6 @@ static char* test_dict_store_close_b2z_preserves_original(void) {
         blosc2_dict_store_close(ds) == 0);
 
     return EXIT_SUCCESS;
-#endif
 }
 
 static char* test_dict_store_embed_threshold_key(void) {
@@ -1809,9 +1806,6 @@ static char* test_dict_store_embed_threshold_key(void) {
 }
 
 static char* test_dict_store_no_leftover_tmpdirs(void) {
-#if defined(_WIN32)
-    return EXIT_SUCCESS;
-#else
     /* A b2z store relies on a temporal directory internally; it must always be
        cleaned up, so no ".b2.*" directory is left behind in the working dir. */
     s_remove_tmpdirs_in_cwd();
@@ -1853,7 +1847,6 @@ static char* test_dict_store_no_leftover_tmpdirs(void) {
         s_remove_tmpdirs_in_cwd() == 0);
 
     return EXIT_SUCCESS;
-#endif
 }
 
 static char* test_dict_store_open_udio_with_embed(void) {

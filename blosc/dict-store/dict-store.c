@@ -756,8 +756,9 @@ static int s_dict_store_open_entry(void* ctx, b2_store_disk_entry* entry) {
     bool needs_free = false;
     rc = hash_map_put(&ds->map, key, &value, &needs_free);
     if (rc < 0) {
+        /* The insertion failed, so nothing took ownership of the member name. */
         free(key);
-        if (!zip_readonly) free(entry->filename);
+        free(entry->filename);
         entry->filename = NULL;
         return rc;
     }

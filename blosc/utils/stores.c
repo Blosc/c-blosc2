@@ -476,6 +476,10 @@ int b2_store_persistence_flush(b2_store_persistence* storage) {
         return rc;
     }
 
+    /* The working directory is gone for good: drop the pointer so a later
+       destroy() does not try to remove the same path again. */
+    free(storage->tmpdir);
+    storage->tmpdir = NULL;
     return BLOSC2_ERROR_SUCCESS;
 }
 

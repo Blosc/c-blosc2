@@ -345,7 +345,10 @@ static int s_remove_dir_recursive(const char* dir_path) {
 
         snprintf(fname, path_len + name_len + 1, "%s%s", path, name);
 
-        if (find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        /* Do not descend into reparse points (junctions/symlinks): remove the
+           link itself instead of walking its target. */
+        if ((find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+            !(find_data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
             // Recursive descent
             ret = s_remove_dir_recursive(fname);
         } else {
