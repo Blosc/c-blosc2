@@ -122,6 +122,7 @@ struct blosc2_context_s {
   // Add new fields here to avoid breaking the ABI.
   uint8_t* secondary_blocks;  /* Per-block candidates during parallel compression. */
   size_t secondary_stride;
+  bool auto_blocksize;                 /* No block size override at compression context creation */
 };
 
 struct b2nd_context_s {
