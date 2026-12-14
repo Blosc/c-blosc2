@@ -406,7 +406,7 @@ static bool backend_fd(const blosc2_io *io, void *fp, int *fd, const uint8_t **m
    asked for (prefetch_set_populate()). */
 #define FS_SEEN 4
 static bool on_gpfs(int fd) {
-#if defined(AT_STATX_DONT_SYNC) && defined(STATX_TYPE)
+#if defined(AT_STATX_DONT_SYNC) && defined(STATX_TYPE) && (!defined(__ANDROID__) || __ANDROID_API__ >= 30)
   static __thread struct {uint64_t dev; bool gpfs;} seen[FS_SEEN];
   static __thread int nseen = 0;
   static __thread int next = 0;
