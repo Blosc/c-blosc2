@@ -16,7 +16,12 @@
 #include "blosc2.h"
 
 void register_codecs(void) {
-  // May add .free func in future
+  // Adapt1 uses the internal stream dispatch for access to worker scratch.
+  blosc2_codec adapt1 = BLOSC2_CODEC_DEFAULTS;
+  adapt1.compcode = adapt1.complib = BLOSC_CODEC_ADAPT1;
+  adapt1.version = 1;
+  adapt1.compname = "adapt1";
+  register_codec_private(&adapt1);
 
   blosc2_codec ndlz = BLOSC2_CODEC_DEFAULTS;
   ndlz.compcode = BLOSC_CODEC_NDLZ;
