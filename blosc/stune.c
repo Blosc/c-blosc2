@@ -43,14 +43,28 @@ int blosc_stune_init(void * config, blosc2_context* cctx, blosc2_context* dctx) 
   return BLOSC2_ERROR_SUCCESS;
 }
 
+// Target 128 KiB per block. For small chunks, share the work across the
+// largest power of two up to nthreads, with a 32 KiB minimum before alignment.
+static int32_t fast_codec_blocksize(int32_t nbytes, int16_t nthreads) {
+  int32_t target_blocks = 1;
+  while (target_blocks * 2 <= nthreads) {
+    target_blocks *= 2;
+  }
+  int32_t blocksize = nbytes / target_blocks;
+  if (blocksize < 32 * 1024) {
+    return 32 * 1024;
+  }
+  return blocksize > 128 * 1024 ? 128 * 1024 : blocksize;
+}
+
 // Set the automatic blocksize 0 to its real value
 int blosc_stune_next_blocksize(blosc2_context *context) {
   int32_t clevel = context->clevel;
   int32_t typesize = context->typesize;
   int32_t nbytes = context->sourcesize;
-  bool thread_aware = context->nthreads > 1 && clevel > 0 &&
-                      context->tuner_id == BLOSC_STUNE &&
-                      (context->compcode == BLOSC_BLOSCLZ || context->compcode == BLOSC_LZ4);
+  bool thread_aware = clevel > 0 && context->tuner_id == BLOSC_STUNE &&
+                      (context->compcode == BLOSC_BLOSCLZ || context->compcode == BLOSC_LZ4 ||
+                       context->compcode == BLOSC_CODEC_ADAPT1);
   // On reuse, the previous chunk's tuned size is not a user override.
   int32_t user_blocksize = thread_aware && context->auto_blocksize ? 0 : context->blocksize;
   int32_t blocksize = nbytes;
@@ -64,6 +78,11 @@ int blosc_stune_next_blocksize(blosc2_context *context) {
   int splitmode = split_block(context, typesize, blocksize);
   if (user_blocksize) {
     blocksize = user_blocksize;
+    goto last;
+  }
+
+  if (thread_aware) {
+    blocksize = fast_codec_blocksize(nbytes, context->nthreads);
     goto last;
   }
 
@@ -147,23 +166,6 @@ int blosc_stune_next_blocksize(blosc2_context *context) {
     if (blocksize < 32 * 1024) {
       /* Do not use a too small blocksize (< 32 KB) when typesize is small */
       blocksize = 32 * 1024;
-    }
-  }
-
-  if (thread_aware) {
-    // Workers process whole blocks. Target the largest power of two up to nthreads.
-    int32_t target_blocks = 1;
-    while (target_blocks * 2 <= context->nthreads) {
-      target_blocks *= 2;
-    }
-    // Split blocks need more room to retain useful history in each byte plane.
-    int32_t min_limit = splitmode ? 128 * 1024 : 64 * 1024;
-    int32_t limit = nbytes / target_blocks;
-    if (limit < min_limit) {
-      limit = min_limit;
-    }
-    if (blocksize > limit) {
-      blocksize = limit;
     }
   }
 

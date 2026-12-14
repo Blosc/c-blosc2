@@ -140,6 +140,23 @@ static void check_auto_shuffle(void) {
   blosc2_free_ctx(cc);
 }
 
+static void check_auto_blocksize(int split, int level, int threads, int expected_kib) {
+  enum { N = 1024 * 1024 };
+  static uint8_t input[N] = {1}, buf[N + BLOSC2_MAX_OVERHEAD];
+  blosc2_cparams cp = params();
+  cp.typesize = 8;
+  cp.clevel = level;
+  cp.nthreads = threads;
+  if (!split) cp.compcode_meta = BLOSC_ADAPT1_AUTO_SHUFFLE | BLOSC_ADAPT1_LZ4;
+  cp.splitmode = split ? BLOSC_ALWAYS_SPLIT : BLOSC_NEVER_SPLIT;
+  blosc2_context* cc = blosc2_create_cctx(cp);
+  CHECK(cc);
+  CHECK(blosc2_compress_ctx(cc, input, 32768, buf, sizeof(buf)) > 0);
+  CHECK(blosc2_compress_ctx(cc, input, N, buf, sizeof(buf)) > 0);
+  CHECK(load32(buf + BLOSC2_CHUNK_BLOCKSIZE) == expected_kib * 1024);
+  blosc2_free_ctx(cc);
+}
+
 static void check_invalid_params(void) {
   uint8_t input[4096] = {1}, buf[4096 + BLOSC2_MAX_OVERHEAD];
   const uint8_t invalid[] = {3, 0x80, BLOSC_ADAPT1_ALWAYS_DELTA | BLOSC_ADAPT1_NEVER_DELTA,
@@ -161,6 +178,11 @@ int main(void) {
   CHECK(blosc2_compname_to_compcode("adapt1") == BLOSC_CODEC_ADAPT1);
   check_invalid_params();
   check_auto_shuffle();
+  for (int split = 0; split < 2; ++split) {
+    check_auto_blocksize(split, 1, 1, 128);
+    check_auto_blocksize(split, 5, 12, 128);
+    check_auto_blocksize(split, 9, 16, 64);
+  }
   check_tags(BLOSC_ADAPT1_BLOSCLZ);
   check_tags(BLOSC_ADAPT1_LZ4);
   const int sizes[] = {1, 2, 3, 4, 8};
