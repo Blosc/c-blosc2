@@ -14,6 +14,7 @@
 #include <assert.h>
 #include <string.h>
 
+#include "hash_map.h"
 #include "filesystem.h"
 #include "string_manipulation.h"
 #include "ziputils.h"
@@ -22,10 +23,702 @@ const uint8_t b2e_name[] = "embed.b2e";
 const uint8_t b2e_name_extensionless[] = "embed";
 const uint8_t b2nd_extension[] = "b2nd";
 const uint8_t schunk_extension[] = "b2f";
+const uint8_t object_array_extension[] = "b2o";
+const uint8_t object_array_old_meta[] = "vlarray";
+const uint8_t object_array_new_meta[] = "objectarray";
+const uint8_t batch_array_extension[] = "b2b";
+const uint8_t batch_array_meta[] = "batcharray";
 const uint8_t b2z_extension[] = "b2z";
 const uint8_t b2d_extension[] = "b2d";
 const char b2embed[] = "b2embed";
 const char b2embed_msgpack_vlmeta[] = "estore_metadata";
+
+#define VLMETA_INLINE_CAPACITY 2
+#define VLMETA_MAP_INITIAL_CAPACITY 4
+
+typedef enum {
+    VLMETA_INPLACE,
+    VLMETA_MAP,
+}vlmeta_type;
+
+typedef struct {
+    uint8_t* content;
+    size_t content_len;
+}vlmeta_map_value;
+
+typedef struct {
+    blosc2_metalayer inplace[VLMETA_INLINE_CAPACITY];
+    int length;
+}vlmeta_inplace;
+
+struct blosc2_store_vlmeta {
+    vlmeta_type type;
+    union {
+        vlmeta_inplace inplace;
+        hash_map map;
+    } storage;
+};
+
+/* In map mode the key holds the name and the value holds the content. */
+static void s_vlmeta_map_value_free(void* value) {
+    vlmeta_map_value* entry = value;
+    free(entry->content);
+}
+
+static int s_vlmeta_validate_name(const uint8_t* name) {
+    if (name == NULL) {
+        BLOSC_TRACE_ERROR("The vlmeta name cannot be NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+    if (strlen((const char*)name) > BLOSC2_METALAYER_NAME_MAXLEN) {
+        BLOSC_TRACE_ERROR("Variable-length metalayer names cannot be larger than %d chars.",
+                          BLOSC2_METALAYER_NAME_MAXLEN);
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+/* Compress a logical value into a Blosc buffer. Metadata is not chunk data, so
+ * the caller's prefilter is never applied. */
+static int s_vlmeta_compress(const char* name, const uint8_t* content, int32_t content_len,
+                             const blosc2_cparams* cparams, uint8_t** compressed,
+                             int32_t* compressed_len) {
+    assert(name != NULL);
+    assert(content != NULL);
+    assert(content_len > 0);
+    assert(compressed != NULL && compressed_len != NULL);
+
+    *compressed = NULL;
+    *compressed_len = 0;
+
+    int64_t destsize = (int64_t)content_len + BLOSC2_MAX_OVERHEAD;
+    if (destsize > INT32_MAX) {
+        BLOSC_TRACE_ERROR("Variable-length metalayer size is too large");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+
+    blosc2_cparams effective_cparams = (cparams != NULL) ? *cparams
+                                                         : blosc2_get_blosc2_cparams_defaults();
+    effective_cparams.prefilter = NULL;
+    effective_cparams.preparams = NULL;
+
+    uint8_t* buffer = malloc((size_t)destsize);
+    if (buffer == NULL) {
+        BLOSC_TRACE_ERROR("Unable to allocate variable-length metalayer buffer");
+        return BLOSC2_ERROR_MEMORY_ALLOC;
+    }
+
+    blosc2_context* cctx = blosc2_create_cctx(effective_cparams);
+    if (cctx == NULL) {
+        BLOSC_TRACE_ERROR("Could not create compression context");
+        free(buffer);
+        return BLOSC2_ERROR_FAILURE;
+    }
+    int csize = blosc2_compress_ctx(cctx, content, content_len, buffer, (int32_t)destsize);
+    blosc2_free_ctx(cctx);
+    if (csize <= 0) {
+        BLOSC_TRACE_ERROR("Can not compress the `%s` variable-length metalayer.", name);
+        free(buffer);
+        return BLOSC2_ERROR_FAILURE;
+    }
+
+    uint8_t* shrunk = realloc(buffer, (size_t)csize);
+    if (shrunk != NULL) buffer = shrunk;
+    *compressed = buffer;
+    *compressed_len = csize;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+/* == Inline path: up to VLMETA_INLINE_CAPACITY entries == */
+
+static size_t s_vlmeta_inplace_length(const blosc2_store_vlmeta* vlmeta) {
+    return (size_t)vlmeta->storage.inplace.length;
+}
+
+/* First free inline slot, or -1 when the inline storage is full. */
+static int s_vlmeta_inplace_free_slot(const blosc2_store_vlmeta* vlmeta) {
+    int length = vlmeta->storage.inplace.length;
+    return length < VLMETA_INLINE_CAPACITY ? length : -1;
+}
+
+static blosc2_metalayer* s_vlmeta_inplace_find(blosc2_store_vlmeta* vlmeta, const char* name) {
+    size_t length = s_vlmeta_inplace_length(vlmeta);
+    for (size_t i = 0; i < length; i++) {
+        if (strcmp(vlmeta->storage.inplace.inplace[i].name, name) == 0) {
+            return &vlmeta->storage.inplace.inplace[i];
+        }
+    }
+    return NULL;
+}
+
+static int s_vlmeta_inplace_set(blosc2_store_vlmeta* vlmeta, const char* name,
+                                const uint8_t* content, int32_t content_len,
+                                const blosc2_cparams* cparams) {
+    uint8_t* compressed = NULL;
+    int32_t compressed_len = 0;
+    int rc = s_vlmeta_compress(name, content, content_len, cparams, &compressed, &compressed_len);
+    if (rc < 0) return rc;
+
+    blosc2_metalayer* meta = s_vlmeta_inplace_find(vlmeta, name);
+    if (meta != NULL) {
+        free(meta->content);
+        meta->content = compressed;
+        meta->content_len = compressed_len;
+        return BLOSC2_ERROR_SUCCESS;
+    }
+
+    assert(vlmeta->storage.inplace.length < VLMETA_INLINE_CAPACITY);
+    char* name_copy = NULL;
+    rc = string_duplicate((const uint8_t*)name, (uint8_t**)&name_copy);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not store vlmeta name");
+        free(compressed);
+        return rc;
+    }
+    meta = &vlmeta->storage.inplace.inplace[vlmeta->storage.inplace.length];
+    meta->name = name_copy;
+    meta->content = compressed;
+    meta->content_len = compressed_len;
+    vlmeta->storage.inplace.length++;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+static int s_vlmeta_inplace_delete(blosc2_store_vlmeta* vlmeta, const char* name) {
+    blosc2_metalayer* meta = s_vlmeta_inplace_find(vlmeta, name);
+    if (meta == NULL) return BLOSC2_ERROR_NOT_FOUND;
+
+    size_t index = (size_t)(meta - vlmeta->storage.inplace.inplace);
+    free(meta->name);
+    free(meta->content);
+    memset(meta, 0, sizeof(*meta));
+    if (index == 0 && vlmeta->storage.inplace.length == VLMETA_INLINE_CAPACITY) {
+        vlmeta->storage.inplace.inplace[0] = vlmeta->storage.inplace.inplace[1];
+        memset(&vlmeta->storage.inplace.inplace[1], 0, sizeof(vlmeta->storage.inplace.inplace[1]));
+    }
+    vlmeta->storage.inplace.length--;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+static int s_vlmeta_inplace_get_names(const blosc2_store_vlmeta* vlmeta, char** names) {
+    size_t length = s_vlmeta_inplace_length(vlmeta);
+    for (size_t i = 0; i < length; i++) {
+        names[i] = vlmeta->storage.inplace.inplace[i].name;
+    }
+    return (int)length;
+}
+
+static void s_vlmeta_inplace_free(blosc2_store_vlmeta* vlmeta) {
+    size_t length = s_vlmeta_inplace_length(vlmeta);
+    for (size_t i = 0; i < length; i++) {
+        free(vlmeta->storage.inplace.inplace[i].name);
+        free(vlmeta->storage.inplace.inplace[i].content);
+    }
+}
+
+/* == Map path: VLMETA_INLINE_CAPACITY + 1 entries and above == */
+
+static int s_vlmeta_map_set(blosc2_store_vlmeta* vlmeta, const char* name,
+                            const uint8_t* content, int32_t content_len,
+                            const blosc2_cparams* cparams) {
+    bool exists = hash_map_contains_key(&vlmeta->storage.map, (const uint8_t*)name);
+    if (!exists && hash_map_get_length(&vlmeta->storage.map) >= BLOSC2_MAX_VLMETALAYERS) {
+        BLOSC_TRACE_ERROR("The maximum number of vlmetalayers was reached");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+
+    uint8_t* compressed = NULL;
+    int32_t compressed_len = 0;
+    int rc = s_vlmeta_compress(name, content, content_len, cparams, &compressed, &compressed_len);
+    if (rc < 0) return rc;
+
+    vlmeta_map_value value = {0};
+    value.content = compressed;
+    value.content_len = (size_t)compressed_len;
+    rc = hash_map_set(&vlmeta->storage.map, (const uint8_t*)name, &value);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not store vlmeta '%s'", name);
+        free(compressed);
+        return rc;
+    }
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+static int s_vlmeta_map_get(const blosc2_store_vlmeta* vlmeta, const char* name,
+                            const vlmeta_map_value** value) {
+    const vlmeta_map_value* found = hash_map_get(&vlmeta->storage.map, (const uint8_t*)name);
+    if (found == NULL) return BLOSC2_ERROR_NOT_FOUND;
+    *value = found;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+static int s_vlmeta_map_delete(blosc2_store_vlmeta* vlmeta, const char* name) {
+    if (!hash_map_remove(&vlmeta->storage.map, (const uint8_t*)name)) {
+        return BLOSC2_ERROR_NOT_FOUND;
+    }
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+static int s_vlmeta_map_get_names(const blosc2_store_vlmeta* vlmeta, char** names) {
+    hash_map_iter iter = {0};
+    hash_map_iter_init(&iter, &vlmeta->storage.map);
+    size_t count = 0;
+    while (hash_map_iter_next(&iter)) {
+        names[count++] = (char*)hash_map_iter_get_key(&iter);
+    }
+    return (int)count;
+}
+
+static void s_vlmeta_map_free(blosc2_store_vlmeta* vlmeta) {
+    hash_map_free_struct(&vlmeta->storage.map);
+}
+
+/* Move the inline entries into a map. On failure the inline storage is left
+ * untouched: contents are copied instead of moved. */
+static int s_vlmeta_promote(blosc2_store_vlmeta* vlmeta) {
+    assert(vlmeta->type == VLMETA_INPLACE);
+    assert(vlmeta->storage.inplace.length == VLMETA_INLINE_CAPACITY);
+
+    hash_map map = {0};
+    int rc = hash_map_init_with_capacity(&map, sizeof(vlmeta_map_value),
+                                         VLMETA_MAP_INITIAL_CAPACITY,
+                                         s_vlmeta_map_value_free);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not create the vlmeta map");
+        return rc;
+    }
+
+    for (size_t i = 0; i < VLMETA_INLINE_CAPACITY; i++) {
+        blosc2_metalayer* source = &vlmeta->storage.inplace.inplace[i];
+        uint8_t* copy = malloc((size_t)source->content_len);
+        if (copy == NULL) {
+            BLOSC_TRACE_ERROR("Could not copy vlmeta content");
+            rc = BLOSC2_ERROR_MEMORY_ALLOC;
+            goto fail;
+        }
+        memcpy(copy, source->content, (size_t)source->content_len);
+        vlmeta_map_value value = {0};
+        value.content = copy;
+        value.content_len = (size_t)source->content_len;
+        rc = hash_map_set(&map, (const uint8_t*)source->name, &value);
+        if (rc < 0) {
+            free(copy);
+            goto fail;
+        }
+    }
+
+    for (size_t i = 0; i < VLMETA_INLINE_CAPACITY; i++) {
+        free(vlmeta->storage.inplace.inplace[i].name);
+        free(vlmeta->storage.inplace.inplace[i].content);
+    }
+    memset(vlmeta->storage.inplace.inplace, 0, sizeof(vlmeta->storage.inplace.inplace));
+    vlmeta->storage.map = map;
+    vlmeta->type = VLMETA_MAP;
+    return BLOSC2_ERROR_SUCCESS;
+
+fail:
+    hash_map_free_struct(&map);
+    return rc;
+}
+
+/* == Public API == */
+
+blosc2_store_vlmeta* blosc2_store_vlmeta_new(void) {
+    blosc2_store_vlmeta* vlmeta = calloc(1, sizeof(*vlmeta));
+    if (vlmeta == NULL) {
+        BLOSC_TRACE_ERROR("Could not allocate memory for blosc2_store_vlmeta");
+        return NULL;
+    }
+    vlmeta->type = VLMETA_INPLACE;
+    return vlmeta;
+}
+
+void blosc2_store_vlmeta_free(blosc2_store_vlmeta* vlmeta) {
+    if (vlmeta == NULL) return;
+    if (vlmeta->type == VLMETA_MAP) s_vlmeta_map_free(vlmeta);
+    else s_vlmeta_inplace_free(vlmeta);
+    free(vlmeta);
+}
+
+size_t blosc2_store_vlmeta_get_length(const blosc2_store_vlmeta* vlmeta) {
+    if (vlmeta == NULL) return 0;
+    if (vlmeta->type == VLMETA_MAP) return hash_map_get_length(&vlmeta->storage.map);
+    return s_vlmeta_inplace_length(vlmeta);
+}
+
+int blosc2_store_vlmeta_set(blosc2_store_vlmeta* vlmeta, const uint8_t* name,
+                            const uint8_t* content, int32_t content_len,
+                            const blosc2_cparams* cparams) {
+    if (vlmeta == NULL || content == NULL) {
+        BLOSC_TRACE_ERROR("Arguments must be different from NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+    int rc = s_vlmeta_validate_name(name);
+    if (rc < 0) return rc;
+    if (content_len <= 0) {
+        BLOSC_TRACE_ERROR("content_len must be greater than 0");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+
+    if (vlmeta->type == VLMETA_INPLACE) {
+        blosc2_metalayer* meta = s_vlmeta_inplace_find(vlmeta, (const char*)name);
+        if (meta != NULL || s_vlmeta_inplace_free_slot(vlmeta) >= 0) {
+            return s_vlmeta_inplace_set(vlmeta, (const char*)name, content, content_len, cparams);
+        }
+        rc = s_vlmeta_promote(vlmeta);
+        if (rc < 0) return rc;
+    }
+    return s_vlmeta_map_set(vlmeta, (const char*)name, content, content_len, cparams);
+}
+
+int blosc2_store_vlmeta_get(const blosc2_store_vlmeta* vlmeta, const uint8_t* name,
+                            uint8_t** content, size_t* content_len) {
+    if (content != NULL) *content = NULL;
+    if (content_len != NULL) *content_len = 0;
+    if (vlmeta == NULL || content == NULL || content_len == NULL) {
+        BLOSC_TRACE_ERROR("Arguments must be different from NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+    int rc = s_vlmeta_validate_name(name);
+    if (rc < 0) return rc;
+
+    const uint8_t* compressed = NULL;
+    size_t compressed_len = 0;
+    if (vlmeta->type == VLMETA_INPLACE) {
+        const blosc2_metalayer* meta = s_vlmeta_inplace_find((blosc2_store_vlmeta*)vlmeta,
+                                                             (const char*)name);
+        if (meta == NULL) return BLOSC2_ERROR_NOT_FOUND;
+        compressed = meta->content;
+        compressed_len = (size_t)meta->content_len;
+    } else {
+        const vlmeta_map_value* value = NULL;
+        rc = s_vlmeta_map_get(vlmeta, (const char*)name, &value);
+        if (rc < 0) return rc;
+        compressed = value->content;
+        compressed_len = value->content_len;
+    }
+
+    int32_t nbytes = 0;
+    int32_t cbytes = 0;
+    blosc2_cbuffer_sizes(compressed, &nbytes, &cbytes, NULL);
+    if ((size_t)cbytes != compressed_len || nbytes < 0 || compressed_len > INT32_MAX) {
+        BLOSC_TRACE_ERROR("User metalayer \"%s\" is corrupted.", (const char*)name);
+        return BLOSC2_ERROR_DATA;
+    }
+
+    uint8_t* decompressed = NULL;
+    if (nbytes > 0) {
+        decompressed = malloc((size_t)nbytes);
+        if (decompressed == NULL) {
+            BLOSC_TRACE_ERROR("Unable to allocate variable-length metalayer content buffer.");
+            return BLOSC2_ERROR_MEMORY_ALLOC;
+        }
+    }
+
+    blosc2_dparams dparams = blosc2_get_blosc2_dparams_defaults();
+    dparams.postfilter = NULL;
+    dparams.postparams = NULL;
+    blosc2_context* dctx = blosc2_create_dctx(dparams);
+    if (dctx == NULL) {
+        free(decompressed);
+        BLOSC_TRACE_ERROR("Error while creating the decompression context");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+    int nbytes_ = blosc2_decompress_ctx(dctx, compressed, (int32_t)compressed_len,
+                                        decompressed, nbytes);
+    blosc2_free_ctx(dctx);
+    if (nbytes_ != nbytes) {
+        free(decompressed);
+        BLOSC_TRACE_ERROR("User metalayer \"%s\" is corrupted.", (const char*)name);
+        return BLOSC2_ERROR_READ_BUFFER;
+    }
+
+    *content = decompressed;
+    *content_len = (size_t)nbytes;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+int blosc2_store_vlmeta_delete(blosc2_store_vlmeta* vlmeta, const uint8_t* name) {
+    if (vlmeta == NULL) {
+        BLOSC_TRACE_ERROR("The vlmeta handle cannot be NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+    int rc = s_vlmeta_validate_name(name);
+    if (rc < 0) return rc;
+    if (vlmeta->type == VLMETA_INPLACE) {
+        return s_vlmeta_inplace_delete(vlmeta, (const char*)name);
+    }
+    return s_vlmeta_map_delete(vlmeta, (const char*)name);
+}
+
+int blosc2_store_vlmeta_get_names(const blosc2_store_vlmeta* vlmeta, char** names) {
+    if (vlmeta == NULL || names == NULL) {
+        BLOSC_TRACE_ERROR("Arguments must be different from NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+    if (vlmeta->type == VLMETA_INPLACE) {
+        return s_vlmeta_inplace_get_names(vlmeta, names);
+    }
+    return s_vlmeta_map_get_names(vlmeta, names);
+}
+
+/* == Store vlmeta serialization == */
+
+#define B2_STORE_VLMETA_VERSION 1
+#define B2_STORE_VLMETA_HEADER_SIZE 12
+
+typedef struct {
+    uint8_t* data;
+    size_t size;
+    size_t capacity;
+} s_vlmeta_buffer;
+
+static void s_put_u16(uint8_t* out, uint16_t value) {
+    out[0] = (uint8_t)value;
+    out[1] = (uint8_t)(value >> 8);
+}
+
+static void s_put_u32(uint8_t* out, uint32_t value) {
+    out[0] = (uint8_t)value;
+    out[1] = (uint8_t)(value >> 8);
+    out[2] = (uint8_t)(value >> 16);
+    out[3] = (uint8_t)(value >> 24);
+}
+
+static uint16_t s_get_u16(const uint8_t* in) {
+    return (uint16_t)(in[0] | ((uint16_t)in[1] << 8));
+}
+
+static uint32_t s_get_u32(const uint8_t* in) {
+    return (uint32_t)in[0] | ((uint32_t)in[1] << 8) |
+           ((uint32_t)in[2] << 16) | ((uint32_t)in[3] << 24);
+}
+
+static int s_vlmeta_buffer_reserve(s_vlmeta_buffer* buffer, size_t extra) {
+    if (extra > SIZE_MAX - buffer->size) return BLOSC2_ERROR_INVALID_PARAM;
+    size_t needed = buffer->size + extra;
+    if (needed <= buffer->capacity) return BLOSC2_ERROR_SUCCESS;
+
+    size_t capacity = buffer->capacity == 0 ? 128 : buffer->capacity;
+    while (capacity < needed) {
+        if (capacity > SIZE_MAX / 2) {
+            capacity = needed;
+            break;
+        }
+        capacity *= 2;
+    }
+    uint8_t* grown = realloc(buffer->data, capacity);
+    if (grown == NULL) return BLOSC2_ERROR_MEMORY_ALLOC;
+    buffer->data = grown;
+    buffer->capacity = capacity;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+static int s_vlmeta_buffer_append(s_vlmeta_buffer* buffer, const void* data, size_t size) {
+    int rc = s_vlmeta_buffer_reserve(buffer, size);
+    if (rc < 0) return rc;
+    if (size > 0) memcpy(buffer->data + buffer->size, data, size);
+    buffer->size += size;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+/* Logical values are serialized (decompressed); the destination vlmeta
+ * compresses the whole document once. */
+static int s_vlmeta_serialize(const blosc2_store_vlmeta* vlmeta,
+                              uint8_t** out_buffer, size_t* out_size) {
+    assert(vlmeta != NULL && out_buffer != NULL && out_size != NULL);
+    *out_buffer = NULL;
+    *out_size = 0;
+
+    size_t count = blosc2_store_vlmeta_get_length(vlmeta);
+    if (count > UINT32_MAX) return BLOSC2_ERROR_INVALID_PARAM;
+
+    uint8_t header[B2_STORE_VLMETA_HEADER_SIZE] = {
+        'B', '2', 'V', 'M', B2_STORE_VLMETA_VERSION, 0, 0, 0, 0, 0, 0, 0
+    };
+    s_put_u32(header + 8, (uint32_t)count);
+
+    s_vlmeta_buffer buffer = {0};
+    int rc = s_vlmeta_buffer_append(&buffer, header, sizeof(header));
+    char** names = NULL;
+    if (rc == BLOSC2_ERROR_SUCCESS && count > 0) {
+        names = malloc(count * sizeof(*names));
+        if (names == NULL) rc = BLOSC2_ERROR_MEMORY_ALLOC;
+    }
+    if (rc == BLOSC2_ERROR_SUCCESS && count > 0) {
+        int written = blosc2_store_vlmeta_get_names(vlmeta, names);
+        if (written < 0) rc = written;
+        else if ((size_t)written != count) rc = BLOSC2_ERROR_FAILURE;
+    }
+
+    for (size_t i = 0; rc == BLOSC2_ERROR_SUCCESS && i < count; i++) {
+        uint8_t* content = NULL;
+        size_t content_len = 0;
+        rc = blosc2_store_vlmeta_get(vlmeta, (const uint8_t*)names[i],
+                                     &content, &content_len);
+        if (rc < 0) break;
+
+        size_t name_len = strlen(names[i]);
+        if (name_len > UINT16_MAX || content_len > UINT32_MAX) {
+            rc = BLOSC2_ERROR_INVALID_PARAM;
+        } else {
+            uint8_t name_length[2];
+            uint8_t content_length[4];
+            s_put_u16(name_length, (uint16_t)name_len);
+            s_put_u32(content_length, (uint32_t)content_len);
+            rc = s_vlmeta_buffer_append(&buffer, name_length, sizeof(name_length));
+            if (rc == BLOSC2_ERROR_SUCCESS)
+                rc = s_vlmeta_buffer_append(&buffer, names[i], name_len);
+            if (rc == BLOSC2_ERROR_SUCCESS)
+                rc = s_vlmeta_buffer_append(&buffer, content_length, sizeof(content_length));
+            if (rc == BLOSC2_ERROR_SUCCESS)
+                rc = s_vlmeta_buffer_append(&buffer, content, content_len);
+        }
+        free(content);
+    }
+    free(names);
+
+    if (rc == BLOSC2_ERROR_SUCCESS && buffer.size > INT32_MAX) {
+        rc = BLOSC2_ERROR_INVALID_PARAM;
+    }
+    if (rc < 0) {
+        free(buffer.data);
+        return rc;
+    }
+    *out_buffer = buffer.data;
+    *out_size = buffer.size;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+static bool s_vlmeta_has_bytes(size_t size, size_t position, size_t needed) {
+    return position <= size && needed <= size - position;
+}
+
+static int s_vlmeta_deserialize(const uint8_t* data, size_t size,
+                                blosc2_store_vlmeta** out_vlmeta) {
+    assert(out_vlmeta != NULL);
+    *out_vlmeta = NULL;
+    if (data == NULL || size < B2_STORE_VLMETA_HEADER_SIZE) {
+        BLOSC_TRACE_ERROR("Store vlmeta document is truncated");
+        return BLOSC2_ERROR_DATA;
+    }
+    if (memcmp(data, "B2VM", 4) != 0) {
+        BLOSC_TRACE_ERROR("Store vlmeta document has an invalid signature");
+        return BLOSC2_ERROR_DATA;
+    }
+    if (data[4] != B2_STORE_VLMETA_VERSION) {
+        BLOSC_TRACE_ERROR("Unsupported store vlmeta version: %u", data[4]);
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    uint32_t count = s_get_u32(data + 8);
+    if (count > BLOSC2_MAX_VLMETALAYERS) {
+        BLOSC_TRACE_ERROR("Store vlmeta document has too many entries");
+        return BLOSC2_ERROR_DATA;
+    }
+
+    blosc2_store_vlmeta* vlmeta = blosc2_store_vlmeta_new();
+    if (vlmeta == NULL) return BLOSC2_ERROR_MEMORY_ALLOC;
+
+    int rc = BLOSC2_ERROR_SUCCESS;
+    size_t position = B2_STORE_VLMETA_HEADER_SIZE;
+    for (uint32_t i = 0; rc == BLOSC2_ERROR_SUCCESS && i < count; i++) {
+        if (!s_vlmeta_has_bytes(size, position, 2)) {
+            rc = BLOSC2_ERROR_DATA;
+            break;
+        }
+        uint16_t name_len = s_get_u16(data + position);
+        position += 2;
+        if (name_len == 0 || name_len > BLOSC2_METALAYER_NAME_MAXLEN ||
+            !s_vlmeta_has_bytes(size, position, name_len)) {
+            rc = BLOSC2_ERROR_DATA;
+            break;
+        }
+        char name[BLOSC2_METALAYER_NAME_MAXLEN + 1];
+        memcpy(name, data + position, name_len);
+        name[name_len] = '\0';
+        position += name_len;
+
+        if (!s_vlmeta_has_bytes(size, position, 4)) {
+            rc = BLOSC2_ERROR_DATA;
+            break;
+        }
+        uint32_t content_len = s_get_u32(data + position);
+        position += 4;
+        if (content_len == 0 || content_len > INT32_MAX ||
+            !s_vlmeta_has_bytes(size, position, content_len)) {
+            rc = BLOSC2_ERROR_DATA;
+            break;
+        }
+        rc = blosc2_store_vlmeta_set(vlmeta, (const uint8_t*)name,
+                                     data + position, (int32_t)content_len, NULL);
+        position += content_len;
+    }
+    if (rc == BLOSC2_ERROR_SUCCESS && position != size) {
+        rc = BLOSC2_ERROR_DATA;
+    }
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Store vlmeta document is corrupted");
+        blosc2_store_vlmeta_free(vlmeta);
+        return rc;
+    }
+    *out_vlmeta = vlmeta;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+int b2_store_vlmeta_save(blosc2_embed_store* estore, const char* key,
+                         const blosc2_store_vlmeta* vlmeta) {
+    assert(estore != NULL && estore->schunk != NULL);
+    assert(key != NULL);
+
+    int exists = blosc2_vlmeta_exists(estore->schunk, key);
+    if (vlmeta == NULL) {
+        if (exists == BLOSC2_ERROR_NOT_FOUND) return BLOSC2_ERROR_SUCCESS;
+        if (exists < 0) return exists;
+        int rc = blosc2_vlmeta_delete(estore->schunk, key);
+        return rc < 0 ? rc : BLOSC2_ERROR_SUCCESS;
+    }
+    if (exists < 0 && exists != BLOSC2_ERROR_NOT_FOUND) return exists;
+
+    uint8_t* buffer = NULL;
+    size_t size = 0;
+    int rc = s_vlmeta_serialize(vlmeta, &buffer, &size);
+    if (rc < 0) return rc;
+
+    if (exists == BLOSC2_ERROR_NOT_FOUND)
+        rc = blosc2_vlmeta_add(estore->schunk, key, buffer, (int32_t)size, NULL);
+    else
+        rc = blosc2_vlmeta_update(estore->schunk, key, buffer, (int32_t)size, NULL);
+    free(buffer);
+    return rc < 0 ? rc : BLOSC2_ERROR_SUCCESS;
+}
+
+int b2_store_vlmeta_load(blosc2_embed_store* estore, const char* key,
+                         blosc2_store_vlmeta** vlmeta) {
+    assert(estore != NULL && estore->schunk != NULL);
+    assert(key != NULL && vlmeta != NULL);
+    *vlmeta = NULL;
+
+    int rc = blosc2_vlmeta_exists(estore->schunk, key);
+    if (rc == BLOSC2_ERROR_NOT_FOUND) return BLOSC2_ERROR_SUCCESS;
+    if (rc < 0) return rc;
+
+    uint8_t* content = NULL;
+    int32_t content_len = 0;
+    rc = blosc2_vlmeta_get(estore->schunk, key, &content, &content_len);
+    if (rc < 0) return rc;
+
+    rc = s_vlmeta_deserialize(content, (size_t)content_len, vlmeta);
+    free(content);
+    return rc;
+}
+
+const uint8_t* b2_store_schunk_extension(blosc2_schunk* schunk) {
+    assert(schunk != NULL);
+    if (blosc2_meta_exists(schunk, (const char*)batch_array_meta) >= 0)
+        return batch_array_extension;
+    if (blosc2_meta_exists(schunk, "b2nd") >= 0)
+        return b2nd_extension;
+    return schunk_extension;
+}
 
 void blosc2_store_value_free(blosc2_store_value* value) {
     if (value == NULL || !value->needs_free) {
@@ -58,8 +751,9 @@ int b2_store_persistence_init(
 
     assert(urlpath != NULL && urlpath[0] != '\0');
     assert(string_has_extension(urlpath, type == BLOSC2_STORE_B2Z ? b2z_extension : b2d_extension));
-    if (estore != NULL && estore->schunk == NULL) {
-        BLOSC_TRACE_ERROR("Cannot initialize storage with an invalid EmbedStore");
+    if (estore != NULL && (estore->schunk == NULL || estore->schunk->storage == NULL ||
+                           !estore->schunk->storage->contiguous)) {
+        BLOSC_TRACE_ERROR("Store persistence requires a contiguous EmbedStore");
         return BLOSC2_ERROR_INVALID_PARAM;
     }
 
@@ -89,37 +783,6 @@ int b2_store_persistence_init(
     storage->mode = mode;
     storage->storage_type = type;
     return BLOSC2_ERROR_SUCCESS;
-}
-
-int b2_store_persistence_set_embed_vlmeta(
-    b2_store_persistence* storage,
-    const uint8_t* vlmeta_key,
-    const uint8_t* content,
-    size_t content_size) {
-
-    assert(storage != NULL);
-    assert(storage->storage_type == BLOSC2_STORE_B2Z ||
-           storage->storage_type == BLOSC2_STORE_B2D);
-    assert(storage->estore != NULL);
-    assert(vlmeta_key != NULL);
-    assert(strcmp((const char*)vlmeta_key, b2embed) != 0);
-    assert(strcmp((const char*)vlmeta_key, b2embed_msgpack_vlmeta) != 0);
-    assert(content != NULL);
-    assert(content_size > 0);
-
-    /* blosc2_vlmeta_{add,update} take an int32_t content length. */
-    assert(content_size <= INT32_MAX);
-
-    int rc = blosc2_vlmeta_exists(storage->estore->schunk, (const char*)vlmeta_key);
-    if (rc == BLOSC2_ERROR_NOT_FOUND) {
-        rc = blosc2_vlmeta_add(storage->estore->schunk, (const char*)vlmeta_key,
-                               (uint8_t*)content, (int32_t)content_size, NULL);
-    } else if (rc >= 0) {
-        rc = blosc2_vlmeta_update(storage->estore->schunk, (const char*)vlmeta_key,
-                                  (uint8_t*)content, (int32_t)content_size, NULL);
-    }
-
-    return rc < 0 ? rc : BLOSC2_ERROR_SUCCESS;
 }
 
 int b2_store_persistence_set_embed_meta(
@@ -399,7 +1062,6 @@ static int s_store_storage_persist_embed_store(
 typedef struct {
     const char* directory;
     zip_archive* archive;
-    int64_t embed_size;
 } s_archive_context;
 
 static int s_archive_file(void* opaque, const char* relative, int64_t size) {
@@ -409,9 +1071,20 @@ static int s_archive_file(void* opaque, const char* relative, int64_t size) {
     if (rc < 0) return rc;
     bool ok;
     if (strcmp(relative, (const char*)b2e_name) == 0) {
-        ok = ctx->embed_size > 0 && ctx->embed_size <= size &&
+        /* Read the frame actually written to disk. A sparse source SChunk
+           only provides an estimate (possibly zero), whereas stat() includes
+           any Windows mmap padding. Neither is the serialized frame length. */
+        blosc2_schunk* serialized = blosc2_schunk_open(physical);
+        if (serialized == NULL) {
+            BLOSC_TRACE_ERROR("Could not read the serialized EmbedStore frame");
+            free(physical);
+            return BLOSC2_ERROR_FILE_OPEN;
+        }
+        int64_t embed_size = blosc2_schunk_frame_len(serialized);
+        blosc2_schunk_free(serialized);
+        ok = embed_size > 0 && embed_size <= size &&
              ziputils_writer_add_file_prefix(ctx->archive, (const uint8_t*)relative,
-                                             physical, ctx->embed_size);
+                                             physical, embed_size);
     } else {
         ok = ziputils_writer_add_file(ctx->archive, (const uint8_t*)relative, physical);
     }
@@ -423,14 +1096,13 @@ static int s_archive_file(void* opaque, const char* relative, int64_t size) {
     return rc;
 }
 
-static int s_archive_directory(const uint8_t* directory, const char* destination, int64_t embed_size) {
+static int s_archive_directory(const uint8_t* directory, const char* destination) {
     zip_archive archive = {0};
     if (!ziputils_writer_init_file(&archive, (const uint8_t*)destination)) {
         BLOSC_TRACE_ERROR("Could not create ZIP archive '%s'", destination);
         return BLOSC2_ERROR_FILE_OPEN;
     }
-    s_archive_context ctx = {.directory = (const char*)directory, .archive = &archive,
-                            .embed_size = embed_size};
+    s_archive_context ctx = {.directory = (const char*)directory, .archive = &archive};
     int rc = fs_directory_foreach(ctx.directory, true, s_archive_file, &ctx);
     if (rc >= 0 && !ziputils_writer_finalize_file(&archive)) {
         BLOSC_TRACE_ERROR("Could not finalize ZIP archive '%s'", destination);
@@ -476,8 +1148,7 @@ int b2_store_persistence_flush(b2_store_persistence* storage) {
     }
     CLOSE(fd);
 
-    rc = s_archive_directory(storage->tmpdir, temporary_archive,
-                             blosc2_schunk_frame_len(storage->estore->schunk));
+    rc = s_archive_directory(storage->tmpdir, temporary_archive);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not archive the B2Z working directory");
         blosc2_remove_urlpath(temporary_archive);
@@ -567,8 +1238,7 @@ int b2_store_persistence_to_b2z(
     }
     CLOSE(fd);
 
-    rc = s_archive_directory(storage->urlpath, temporary_archive,
-                             blosc2_schunk_frame_len(storage->estore->schunk));
+    rc = s_archive_directory(storage->urlpath, temporary_archive);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not archive B2D directory '%s'", (const char*)storage->urlpath);
         blosc2_remove_urlpath(temporary_archive);

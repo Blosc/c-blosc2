@@ -21,6 +21,11 @@ is escaped as ``%2e``. This replaces the legacy ``\xHH`` representation,
 which is not accepted by the current decoder. Python readers/writers must
 use the same encoding when exchanging externalized DictStore values.
 
+Externalized SChunks use ``.b2b`` when they have a ``batcharray`` metalayer,
+``.b2nd`` when they have a ``b2nd`` metalayer, and ``.b2f`` otherwise. The
+BatchArray marker takes precedence if both metalayers are present. DictStore
+and TreeStore use the same selection for disk writes and ZIP buffer exports.
+
 The stores produce member names, shared persistence coordinates disk and ZIP
 operations, and ``ziputils`` handles the ZIP format without directory traversal.
 The filesystem wrapper alone implements native path conversion and directory
@@ -35,6 +40,11 @@ its working directory until the owning store is freed. Destruction closes the
 EmbedStore's I/O resources (including mmap) before deleting that directory.
 The archived ``embed.b2e`` contains only the logical frame bytes, excluding
 any physical padding reserved by a writable mapping.
+
+DictStore and TreeStore require a contiguous backing SChunk for a supplied
+EmbedStore, regardless of whether the outer store uses memory, B2D or B2Z.
+Their constructors reject non-contiguous EmbedStores without taking ownership
+or creating the destination. Standalone EmbedStore storage remains unrestricted.
 
 Values
 ------
@@ -162,6 +172,22 @@ DictStore
 
 .. doxygenfunction:: blosc2_dict_store_remove
 
+Store metadata
+~~~~~~~~~~~~~~
+
+DictStore can carry an optional ``blosc2_store_vlmeta`` container with
+store-level metadata. The dictionary takes ownership when the container is
+attached and serializes it into a reserved vlmeta of its inner EmbedStore
+(``b2dict_vlmeta``). It is always rewritten on close and on export, so
+mutations made through the borrowed pointer are not lost. The serialized
+document is versioned and stores logical (decompressed) values.
+
+.. doxygenfunction:: blosc2_dict_store_set_vlmeta
+
+.. doxygenfunction:: blosc2_dict_store_get_vlmeta
+
+.. doxygenfunction:: blosc2_dict_store_delete_vlmeta
+
 .. doxygenfunction:: blosc2_dict_store_iter_new
 
 .. doxygenfunction:: blosc2_dict_store_iter_free
@@ -175,38 +201,6 @@ DictStore
 
 TreeStore
 ---------
-
-Group attributes
-~~~~~~~~~~~~~~~~
-
-The root and each group node can own independent named attributes. The
-``blosc2_tree_store_attr_*`` functions accept paths relative to the handle's
-root, so ``/`` addresses the current group when used through a subtree view.
-Values are opaque byte buffers; use Python-compatible MessagePack values to
-exchange attributes with Python's ``TreeStore.attrs``.
-
-Each group's attributes live in a separate SChunk, persisted as an internal
-``<group>/__vlmeta__`` value (externalized as ``__vlmeta__.b2f`` or embedded
-according to the threshold). These members are not leaves in the in-memory
-tree, do not contribute to its value count, and are hidden from listings and
-walkers. Public path APIs reject the reserved ``__vlmeta__`` segment and its
-ASCII case variants, preventing aliases on case-insensitive filesystems.
-
-Writes are persisted on close or export. Empty attribute containers are
-retained, allowing group nodes without data leaves to survive reopening and
-subtree export. Reading attributes does not create containers. Views share
-their owner's attributes and access restrictions; exporting a view rebases
-its root attributes as well as those of its descendant groups.
-
-.. doxygenfunction:: blosc2_tree_store_attr_set
-
-.. doxygenfunction:: blosc2_tree_store_attr_get
-
-.. doxygenfunction:: blosc2_tree_store_attr_remove
-
-.. doxygenfunction:: blosc2_tree_store_attr_exists
-
-.. doxygenfunction:: blosc2_tree_store_attr_get_names
 
 Store API
 ~~~~~~~~~

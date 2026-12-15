@@ -23,7 +23,6 @@ typedef struct {
     b2_store_persistence store_storage;              // Used to manage persistence
     size_t buffer_size;                              // Size of the borrowed contiguous ZIP buffer.
     bool closed;                                     // To make blosc2_tree_store_close be a function that can be called multiple times, like DictStore
-    bool attrs_dirty;                                // Group containers changed since the last persistence pass.
 }tstore_owner;
 
 typedef struct {

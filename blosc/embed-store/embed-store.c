@@ -262,14 +262,6 @@ cleanup:
     return rc;
 }
 
-int priv_embed_store_set_schunk(blosc2_embed_store* estore, const uint8_t* key,
-                                blosc2_schunk* schunk) {
-    assert(estore != NULL && key != NULL && schunk != NULL);
-    embed_store_private* es = priv_embed_store_private(estore);
-    assert(es->mode != BLOSC2_STORE_OPEN_MODE_RDONLY);
-    return s_embed_save_schunk(es, key, schunk);
-}
-
 static int s_embed_save_remote(embed_store_private* estore, const uint8_t* key, const uint8_t* urlbase, const uint8_t* path) {
     b2_es_value val = {0};
     val.tag = BLOSC2_STORE_VALUE_REMOTE;

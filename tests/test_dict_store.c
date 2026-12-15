@@ -34,6 +34,9 @@ int tests_run = 0;
 
 static blosc2_dict_store *ds = NULL;
 
+/* Temporary directory used by the store metadata tests. */
+static char* vlmeta_dir = NULL;
+
 static blosc2_cparams cparams;
 static blosc2_dparams dparams;
 static blosc2_io io;
@@ -148,6 +151,11 @@ static void s_teardown(void) {
     keep_file = false;
     /* b2d stores must not leak between tests either. */
     (void)fs_remove_dir_recursive((const char*)dir_path);
+    if (vlmeta_dir != NULL) {
+        (void)fs_remove_dir_recursive(vlmeta_dir);
+        free(vlmeta_dir);
+        vlmeta_dir = NULL;
+    }
 }
 
 /* Insert every global paths[i] -> b2_schunks[i] pair. Returns 0 or first error. */
@@ -1738,6 +1746,9 @@ static char* test_dict_store_close_b2z_preserves_original(void) {
 
     mu_assert("ERROR: close() must fail when the archive cannot be written",
         blosc2_dict_store_close(ds) != 0);
+    mu_assert("ERROR: Failed close marked the DictStore closed", !ds->closed);
+    mu_assert("ERROR: Retried close incorrectly reported success",
+        blosc2_dict_store_close(ds) != 0);
     blosc2_dict_store_free(ds);
     ds = NULL;
 
@@ -2054,8 +2065,12 @@ static char* test_dict_store_percent_keys(void) {
     };
     for (int backend = 0; backend < 2; backend++) {
         const uint8_t* path = backend ? archive_path : dir_path;
+        blosc2_embed_store* embed = NULL;
+        mu_assert("ERROR: Could not create contiguous EmbedStore",
+                  blosc2_embed_store_new(&embed, NULL,
+                      BLOSC2_EMBED_STORE_DEFAULT_CHUNKSIZE, BLOSC2_EMBED_STORE_DEFAULT_BLOCKSIZE) == 0);
         mu_assert("ERROR: Could not create percent-key store",
-                  blosc2_dict_store_new(&ds, path, NULL, 0) == 0);
+                  blosc2_dict_store_new(&ds, path, embed, 0) == 0);
         for (size_t i = 0; i < ARRAY_SIZE(keys); i++) {
             blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[i]};
             mu_assert("ERROR: Could not write percent-key value",
@@ -2094,6 +2109,31 @@ static char* test_dict_store_percent_keys(void) {
     return EXIT_SUCCESS;
 }
 
+static char* test_dict_store_close_retry(void) {
+    mu_assert("ERROR: Could not create close-retry store",
+              blosc2_dict_store_new(&ds, archive_path, NULL, 0) == 0);
+    blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]};
+    mu_assert("ERROR: Could not populate close-retry store",
+              blosc2_dict_store_set(ds, (const uint8_t*)paths[0], &value) == 0);
+    /* A directory at the destination prevents publishing the archive. */
+    mu_assert("ERROR: Could not block archive destination", fs_mkdir((const char*)archive_path) == 0);
+    int rc = blosc2_dict_store_close(ds);
+    bool remained_open = !ds->closed;
+    int cleanup_rc = fs_remove_dir_recursive((const char*)archive_path);
+    mu_assert("ERROR: Could not unblock archive destination", cleanup_rc == 0);
+    mu_assert("ERROR: Failed publication reported success", rc < 0);
+    mu_assert("ERROR: Failed publication marked store closed", remained_open);
+    mu_assert("ERROR: Could not retry close after fixing destination", blosc2_dict_store_close(ds) == 0);
+    mu_assert("ERROR: Successful retry did not mark store closed", ds->closed);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+    mu_assert("ERROR: Retried close did not publish archive",
+              blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: Retried close lost stored value",
+              blosc2_dict_store_contains_key(ds, (const uint8_t*)paths[0]));
+    return EXIT_SUCCESS;
+}
+
 static char* test_dict_store_can_close_multiple_times(void) {
     int rc = blosc2_dict_store_new(&ds, archive_path, NULL, 0);
     mu_assert("ERROR: Could not create DictStore", rc == 0);
@@ -2104,6 +2144,7 @@ static char* test_dict_store_can_close_multiple_times(void) {
     for (int i = 0; i < 100; i += 1) {
         rc = blosc2_dict_store_close(ds);
         mu_assert("ERROR: Could not close DictStore", rc == 0);
+        mu_assert("ERROR: Successful close did not mark store closed", ds->closed);
     }
 
     return EXIT_SUCCESS;
@@ -2160,7 +2201,275 @@ static char* test_dict_store_member_window(void) {
     return EXIT_SUCCESS;
 }
 
+/* == Store metadata tests == */
+
+static void s_vlmeta_fill(uint8_t* buffer, size_t size, uint8_t seed) {
+    for (size_t i = 0; i < size; i++) buffer[i] = (uint8_t)(seed + i);
+    if (size > 1) buffer[1] = 0;
+}
+
+static blosc2_store_vlmeta* s_vlmeta_make(const char* prefix) {
+    blosc2_store_vlmeta* meta = blosc2_store_vlmeta_new();
+    if (meta == NULL) return NULL;
+    for (int i = 0; i < 2; i++) {
+        char name[16];
+        uint8_t content[32];
+        snprintf(name, sizeof(name), "%s%d", prefix, i);
+        s_vlmeta_fill(content, sizeof(content), (uint8_t)(i + 1));
+        if (blosc2_store_vlmeta_set(meta, (const uint8_t*)name, content,
+                                    (int32_t)sizeof(content), NULL) < 0) {
+            blosc2_store_vlmeta_free(meta);
+            return NULL;
+        }
+    }
+    return meta;
+}
+
+static bool s_vlmeta_check(blosc2_store_vlmeta* meta, const char* prefix) {
+    if (meta == NULL || blosc2_store_vlmeta_get_length(meta) != 2) return false;
+    for (int i = 0; i < 2; i++) {
+        char name[16];
+        uint8_t expected[32];
+        uint8_t* content = NULL;
+        size_t content_len = 0;
+        snprintf(name, sizeof(name), "%s%d", prefix, i);
+        s_vlmeta_fill(expected, sizeof(expected), (uint8_t)(i + 1));
+        int rc = blosc2_store_vlmeta_get(meta, (const uint8_t*)name, &content, &content_len);
+        bool ok = rc == BLOSC2_ERROR_SUCCESS && content_len == sizeof(expected) &&
+                  memcmp(content, expected, sizeof(expected)) == 0;
+        free(content);
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static bool s_vlmeta_has_key(void) {
+    return ds != NULL && ds->store_storage.estore != NULL &&
+           blosc2_vlmeta_exists(ds->store_storage.estore->schunk, "b2dict_vlmeta") >= 0;
+}
+
+static char* test_dict_store_vlmeta_memory(void) {
+    mu_assert("ERROR: Could not create a memory DictStore",
+              blosc2_dict_store_new(&ds, NULL, NULL, 0) == 0);
+    mu_assert("ERROR: New DictStore has metadata", blosc2_dict_store_get_vlmeta(ds) == NULL);
+    mu_assert("ERROR: NULL metadata accepted",
+              blosc2_dict_store_set_vlmeta(ds, NULL) == BLOSC2_ERROR_NULL_POINTER);
+
+    blosc2_store_vlmeta* first = s_vlmeta_make("a");
+    mu_assert("ERROR: Could not build metadata", first != NULL);
+    mu_assert("ERROR: Could not attach metadata",
+              blosc2_dict_store_set_vlmeta(ds, first) == BLOSC2_ERROR_SUCCESS);
+    mu_assert("ERROR: Borrowed metadata differs", blosc2_dict_store_get_vlmeta(ds) == first);
+    mu_assert("ERROR: Attached metadata is wrong", s_vlmeta_check(first, "a"));
+    mu_assert("ERROR: Same-pointer set failed",
+              blosc2_dict_store_set_vlmeta(ds, first) == BLOSC2_ERROR_SUCCESS);
+
+    blosc2_store_vlmeta* second = s_vlmeta_make("b");
+    mu_assert("ERROR: Could not build replacement metadata", second != NULL);
+    mu_assert("ERROR: Could not replace metadata",
+              blosc2_dict_store_set_vlmeta(ds, second) == BLOSC2_ERROR_SUCCESS);
+    mu_assert("ERROR: Replacement was not adopted", blosc2_dict_store_get_vlmeta(ds) == second);
+    mu_assert("ERROR: Replacement metadata is wrong", s_vlmeta_check(second, "b"));
+
+    mu_assert("ERROR: Could not delete metadata",
+              blosc2_dict_store_delete_vlmeta(ds) == BLOSC2_ERROR_SUCCESS);
+    mu_assert("ERROR: Metadata still attached after delete", blosc2_dict_store_get_vlmeta(ds) == NULL);
+    mu_assert("ERROR: delete_vlmeta is not idempotent",
+              blosc2_dict_store_delete_vlmeta(ds) == BLOSC2_ERROR_SUCCESS);
+    mu_assert("ERROR: NULL store accepted by get", blosc2_dict_store_get_vlmeta(NULL) == NULL);
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_vlmeta_persist(void) {
+    mu_assert("ERROR: Could not create test directory", fs_create_tmp_dir(&vlmeta_dir) == 0);
+    for (int kind = 0; kind < 2; kind++) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/store.%s", vlmeta_dir, kind == 0 ? "b2d" : "b2z");
+        mu_assert("ERROR: Could not create a disk DictStore",
+                  blosc2_dict_store_new(&ds, (const uint8_t*)path, NULL, 0) == 0);
+        blosc2_store_vlmeta* meta = s_vlmeta_make("k");
+        mu_assert("ERROR: Could not build metadata", meta != NULL);
+        mu_assert("ERROR: Could not attach metadata",
+                  blosc2_dict_store_set_vlmeta(ds, meta) == BLOSC2_ERROR_SUCCESS);
+        mu_assert("ERROR: Metadata key was not written before close", !s_vlmeta_has_key());
+        mu_assert("ERROR: Could not close the DictStore", blosc2_dict_store_close(ds) == 0);
+        mu_assert("ERROR: Metadata key was not persisted", s_vlmeta_has_key());
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+
+        mu_assert("ERROR: Could not reopen the DictStore",
+                  blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+        mu_assert("ERROR: Metadata was not loaded", s_vlmeta_check(blosc2_dict_store_get_vlmeta(ds), "k"));
+        mu_assert("ERROR: Metadata key is missing after reopen", s_vlmeta_has_key());
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+    }
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_vlmeta_empty_and_delete(void) {
+    mu_assert("ERROR: Could not create test directory", fs_create_tmp_dir(&vlmeta_dir) == 0);
+    char path[512];
+    snprintf(path, sizeof(path), "%s/store.b2d", vlmeta_dir);
+    mu_assert("ERROR: Could not create a disk DictStore",
+              blosc2_dict_store_new(&ds, (const uint8_t*)path, NULL, 0) == 0);
+    blosc2_store_vlmeta* empty = blosc2_store_vlmeta_new();
+    mu_assert("ERROR: Could not create empty metadata", empty != NULL);
+    mu_assert("ERROR: Could not attach empty metadata",
+              blosc2_dict_store_set_vlmeta(ds, empty) == BLOSC2_ERROR_SUCCESS);
+    mu_assert("ERROR: Could not close with empty metadata", blosc2_dict_store_close(ds) == 0);
+    mu_assert("ERROR: Empty metadata key was not persisted", s_vlmeta_has_key());
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not reopen empty metadata",
+              blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: Empty metadata was not preserved",
+              blosc2_dict_store_get_vlmeta(ds) != NULL &&
+              blosc2_store_vlmeta_get_length(blosc2_dict_store_get_vlmeta(ds)) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not reopen for deletion",
+              blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+    mu_assert("ERROR: Could not delete metadata",
+              blosc2_dict_store_delete_vlmeta(ds) == BLOSC2_ERROR_SUCCESS);
+    mu_assert("ERROR: Could not close after deletion", blosc2_dict_store_close(ds) == 0);
+    mu_assert("ERROR: Metadata key was not removed", !s_vlmeta_has_key());
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not reopen after deletion",
+              blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: Deleted metadata reappeared", blosc2_dict_store_get_vlmeta(ds) == NULL);
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_vlmeta_buffer(void) {
+    mu_assert("ERROR: Could not create a memory DictStore",
+              blosc2_dict_store_new(&ds, NULL, NULL, 0) == 0);
+    blosc2_store_vlmeta* meta = s_vlmeta_make("m");
+    mu_assert("ERROR: Could not build metadata", meta != NULL);
+    mu_assert("ERROR: Could not attach metadata",
+              blosc2_dict_store_set_vlmeta(ds, meta) == BLOSC2_ERROR_SUCCESS);
+
+    void* buffer = NULL;
+    size_t size = 0;
+    mu_assert("ERROR: Could not serialize the DictStore",
+              blosc2_dict_store_to_buffer(ds, &buffer, &size) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not load the DictStore from a buffer",
+              blosc2_dict_store_from_buffer(&ds, buffer, size) == 0);
+    mu_assert("ERROR: Buffered metadata was not preserved",
+              s_vlmeta_check(blosc2_dict_store_get_vlmeta(ds), "m"));
+    free(buffer);
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_vlmeta_conversions(void) {
+    mu_assert("ERROR: Could not create test directory", fs_create_tmp_dir(&vlmeta_dir) == 0);
+    for (int kind = 0; kind < 2; kind++) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/converted.%s", vlmeta_dir, kind == 0 ? "b2z" : "b2d");
+        mu_assert("ERROR: Could not create a memory DictStore",
+                  blosc2_dict_store_new(&ds, NULL, NULL, 0) == 0);
+        blosc2_store_vlmeta* meta = s_vlmeta_make("c");
+        mu_assert("ERROR: Could not build metadata", meta != NULL);
+        mu_assert("ERROR: Could not attach metadata",
+                  blosc2_dict_store_set_vlmeta(ds, meta) == BLOSC2_ERROR_SUCCESS);
+        int rc = kind == 0
+                     ? blosc2_dict_store_to_b2z(ds, (const uint8_t*)path)
+                     : blosc2_dict_store_to_b2d(ds, (const uint8_t*)path);
+        mu_assert("ERROR: Could not convert the DictStore", rc == 0);
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+
+        mu_assert("ERROR: Could not reopen the converted DictStore",
+                  blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+        mu_assert("ERROR: Converted metadata was not preserved",
+                  s_vlmeta_check(blosc2_dict_store_get_vlmeta(ds), "c"));
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+    }
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_vlmeta_modes(void) {
+    mu_assert("ERROR: Could not create test directory", fs_create_tmp_dir(&vlmeta_dir) == 0);
+    char path[512];
+    snprintf(path, sizeof(path), "%s/modes.b2d", vlmeta_dir);
+    mu_assert("ERROR: Could not create a disk DictStore",
+              blosc2_dict_store_new(&ds, (const uint8_t*)path, NULL, 0) == 0);
+    blosc2_store_vlmeta* meta = s_vlmeta_make("r");
+    mu_assert("ERROR: Could not attach metadata",
+              blosc2_dict_store_set_vlmeta(ds, meta) == BLOSC2_ERROR_SUCCESS);
+    mu_assert("ERROR: Could not close the DictStore", blosc2_dict_store_close(ds) == 0);
+
+    blosc2_store_vlmeta* rejected = blosc2_store_vlmeta_new();
+    mu_assert("ERROR: Could not create rejected metadata", rejected != NULL);
+    mu_assert("ERROR: Closed set_vlmeta succeeded",
+              blosc2_dict_store_set_vlmeta(ds, rejected) == BLOSC2_ERROR_INVALID_PARAM);
+    blosc2_store_vlmeta_free(rejected);
+    mu_assert("ERROR: Closed delete_vlmeta succeeded",
+              blosc2_dict_store_delete_vlmeta(ds) == BLOSC2_ERROR_INVALID_PARAM);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not reopen read-only",
+              blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    mu_assert("ERROR: RDONLY metadata is missing", s_vlmeta_check(blosc2_dict_store_get_vlmeta(ds), "r"));
+    rejected = blosc2_store_vlmeta_new();
+    mu_assert("ERROR: Could not create rejected metadata", rejected != NULL);
+    mu_assert("ERROR: RDONLY set_vlmeta succeeded",
+              blosc2_dict_store_set_vlmeta(ds, rejected) == BLOSC2_ERROR_INVALID_PARAM);
+    mu_assert("ERROR: Rejected metadata was consumed",
+              blosc2_store_vlmeta_get_length(rejected) == 0);
+    blosc2_store_vlmeta_free(rejected);
+    mu_assert("ERROR: RDONLY delete_vlmeta succeeded",
+              blosc2_dict_store_delete_vlmeta(ds) == BLOSC2_ERROR_INVALID_PARAM);
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_vlmeta_mutate_through_get(void) {
+    mu_assert("ERROR: Could not create test directory", fs_create_tmp_dir(&vlmeta_dir) == 0);
+    char path[512];
+    snprintf(path, sizeof(path), "%s/mutate.b2d", vlmeta_dir);
+    mu_assert("ERROR: Could not create a disk DictStore",
+              blosc2_dict_store_new(&ds, (const uint8_t*)path, NULL, 0) == 0);
+    blosc2_store_vlmeta* meta = s_vlmeta_make("x");
+    mu_assert("ERROR: Could not attach metadata",
+              blosc2_dict_store_set_vlmeta(ds, meta) == BLOSC2_ERROR_SUCCESS);
+
+    blosc2_store_vlmeta* borrowed = blosc2_dict_store_get_vlmeta(ds);
+    uint8_t extra[16];
+    s_vlmeta_fill(extra, sizeof(extra), 77);
+    mu_assert("ERROR: Could not mutate borrowed metadata",
+              blosc2_store_vlmeta_set(borrowed, (const uint8_t*)"extra", extra,
+                                      (int32_t)sizeof(extra), NULL) == BLOSC2_ERROR_SUCCESS);
+    mu_assert("ERROR: Could not close after direct mutation", blosc2_dict_store_close(ds) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+
+    mu_assert("ERROR: Could not reopen after direct mutation",
+              blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    borrowed = blosc2_dict_store_get_vlmeta(ds);
+    mu_assert("ERROR: Direct mutation was not persisted",
+              borrowed != NULL && blosc2_store_vlmeta_get_length(borrowed) == 3);
+    uint8_t* content = NULL;
+    size_t content_len = 0;
+    mu_assert("ERROR: Could not read the mutated entry",
+              blosc2_store_vlmeta_get(borrowed, (const uint8_t*)"extra", &content, &content_len) ==
+              BLOSC2_ERROR_SUCCESS);
+    mu_assert("ERROR: Mutated entry changed",
+              content_len == sizeof(extra) && memcmp(content, extra, sizeof(extra)) == 0);
+    free(content);
+    return EXIT_SUCCESS;
+}
+
 static char* all_tests(void) {
+    RUN_TEST(test_dict_store_close_retry);
     RUN_TEST(test_dict_store_percent_keys);
     RUN_TEST(test_dict_store_member_window);
     /* Tests when the dict_store data structure only stores data in memory */
@@ -2205,6 +2514,16 @@ static char* all_tests(void) {
     RUN_TEST(test_dict_store_no_leftover_tmpdirs);
     RUN_TEST(test_dict_store_embed_threshold_key);
     RUN_TEST(test_dict_store_open_udio_with_embed);
+
+    /* Store metadata tests */
+    RUN_TEST(test_dict_store_vlmeta_memory);
+    RUN_TEST(test_dict_store_vlmeta_persist);
+    RUN_TEST(test_dict_store_vlmeta_empty_and_delete);
+    RUN_TEST(test_dict_store_vlmeta_buffer);
+    RUN_TEST(test_dict_store_vlmeta_conversions);
+    RUN_TEST(test_dict_store_vlmeta_modes);
+    RUN_TEST(test_dict_store_vlmeta_mutate_through_get);
+
     RUN_TEST(test_key_encode);
     RUN_TEST(test_dict_store_can_close_multiple_times);
 

@@ -17,10 +17,29 @@ extern const uint8_t b2e_name[];
 extern const uint8_t b2e_name_extensionless[];
 extern const uint8_t b2nd_extension[];
 extern const uint8_t schunk_extension[];
+extern const uint8_t object_array_extension[];
+extern const uint8_t object_array_old_meta[];
+extern const uint8_t object_array_new_meta[];
+extern const uint8_t batch_array_extension[];
+extern const uint8_t batch_array_meta[];
 extern const uint8_t b2z_extension[];
 extern const uint8_t b2d_extension[];
 extern const char b2embed[];
 extern const char b2embed_msgpack_vlmeta[];
+
+/* Borrow the extension selected by the SChunk's metalayers. BatchArray takes
+ * precedence over b2nd; untyped SChunks use b2f. schunk must be non-NULL. */
+const uint8_t* b2_store_schunk_extension(blosc2_schunk* schunk);
+
+/*
+ * Persist a store metadata container as a reserved vlmeta of the given
+ * EmbedStore. Passing NULL removes the key. The destination must be writable.
+ * Loading a missing key yields *vlmeta == NULL.
+ */
+int b2_store_vlmeta_save(blosc2_embed_store* estore, const char* key,
+                         const blosc2_store_vlmeta* vlmeta);
+int b2_store_vlmeta_load(blosc2_embed_store* estore, const char* key,
+                         blosc2_store_vlmeta** vlmeta);
 
 typedef enum {
     BLOSC2_STORE_SPARSE,
@@ -83,22 +102,6 @@ void b2_store_persistence_destroy(b2_store_persistence* storage);
  * it. Otherwise the EmbedStore is freed along with the other resources.
  */
 int b2_store_persistence_abort(b2_store_persistence* storage, blosc2_embed_store** out_estore);
-
-/*
- * Adds or updates a user-defined vlmeta field in the EmbedStore's backing
- * SChunk. The reserved "b2embed" version metalayer and "estore_metadata"
- * index vlmeta cannot be replaced through this function.
- *
- * The content buffer is borrowed: this function does not modify or take
- * ownership of it. The vlmeta API stores its own representation internally.
- *
- * @return BLOSC2_ERROR_SUCCESS on success, or a negative error code.
- */
-int b2_store_persistence_set_embed_vlmeta(
-    b2_store_persistence* storage,
-    const uint8_t* vlmeta_key,
-    const uint8_t* content,
-    size_t content_size);
 
 /*
  * Adds or updates a user-defined metalayer in the EmbedStore's backing

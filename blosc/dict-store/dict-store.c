@@ -30,6 +30,7 @@ typedef blosc2_dict_store dict_store;
 #define B2DICT_DEFAULT_VERSION 2
 
 static const char b2dict_meta[] = "b2dict";
+static const char b2dict_vlmeta[] = "b2dict_vlmeta";
 
 // Enum used to specify if a value was inserted in the EmbedStore successfully
 enum {
@@ -69,13 +70,9 @@ static void s_dict_store_iter_init(blosc2_dict_store_iter* iter, dict_store* dst
 
 // # END Dict functions
 
-static bool s_schunk_is_ndarray(blosc2_schunk *schunk) {
-    return blosc2_meta_exists(schunk, "b2nd") >= 0;
-}
-
 /* Return a malloc-ed copy of `key` with the schunk's extension appended. */
 static int s_add_extension_to_key(const uint8_t* key, blosc2_schunk* container, uint8_t** pkey_with_extension, size_t* length) {
-    int rc = string_append_extension(key, s_schunk_is_ndarray(container) ? b2nd_extension : schunk_extension, pkey_with_extension);
+    int rc = string_append_extension(key, b2_store_schunk_extension(container), pkey_with_extension);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not add extension to key");
         return rc;
@@ -774,12 +771,37 @@ static int s_dict_store_abort_new(dict_store* ds, bool caller_owns_estore, int e
         (void)fs_remove_dir_recursive((const char*)ds->store_storage.urlpath);
     }
 
+    blosc2_store_vlmeta_free(ds->vlmeta);
+    ds->vlmeta = NULL;
     blosc2_embed_store* recovered = NULL;
     (void)b2_store_persistence_abort(&ds->store_storage,
                                  caller_owns_estore ? &recovered : NULL);
     hash_map_free_struct(&ds->map);
     free(ds);
     return error;
+}
+
+static int s_dict_store_save_vlmeta(dict_store* ds) {
+    assert(ds != NULL);
+    if (ds->store_storage.estore == NULL ||
+        ds->store_storage.mode == BLOSC2_STORE_OPEN_MODE_RDONLY) {
+        return BLOSC2_ERROR_SUCCESS;
+    }
+    int rc = b2_store_vlmeta_save(ds->store_storage.estore, b2dict_vlmeta, ds->vlmeta);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not persist the DictStore metadata");
+    }
+    return rc;
+}
+
+static int s_dict_store_load_vlmeta(dict_store* ds) {
+    assert(ds != NULL);
+    if (ds->store_storage.estore == NULL) return BLOSC2_ERROR_SUCCESS;
+    int rc = b2_store_vlmeta_load(ds->store_storage.estore, b2dict_vlmeta, &ds->vlmeta);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not load the DictStore metadata");
+    }
+    return rc;
 }
 
 /* == END Static functions (and some constants) == */
@@ -790,6 +812,11 @@ int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, bl
         return BLOSC2_ERROR_NULL_POINTER;
     }
     *dstore = NULL;
+    if (estore != NULL && (estore->schunk == NULL || estore->schunk->storage == NULL ||
+                           !estore->schunk->storage->contiguous)) {
+        BLOSC_TRACE_ERROR("DictStore requires a contiguous EmbedStore");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
 
     b2_storage_type storage_type = BLOSC2_STORE_SPARSE;
     blosc2_store_open_mode open_mode = BLOSC2_STORE_OPEN_MODE_RDWR;
@@ -802,10 +829,6 @@ int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, bl
         ds->store_storage.mode = open_mode;
         ds->store_storage.threshold = threshold;
         if (estore != NULL) {
-            if (estore->schunk == NULL) {
-                blosc2_dict_store_free(ds);
-                return BLOSC2_ERROR_INVALID_PARAM;
-            }
             rc = s_ensure_meta_in_estore(estore, b2dict_meta);
             if (rc < 0) {
                 blosc2_dict_store_free(ds);
@@ -818,6 +841,10 @@ int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, bl
                 blosc2_dict_store_free(ds);
                 return rc;
             }
+        }
+        rc = s_dict_store_load_vlmeta(ds);
+        if (rc < 0) {
+            return s_dict_store_abort_new(ds, estore != NULL, rc);
         }
         *dstore = ds;
         return BLOSC2_ERROR_SUCCESS;
@@ -852,6 +879,10 @@ int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, bl
         return s_dict_store_abort_new(ds, estore != NULL, rc);
     }
     rc = s_ensure_meta_in_estore(ds->store_storage.estore, b2dict_meta);
+    if (rc < 0) {
+        return s_dict_store_abort_new(ds, estore != NULL, rc);
+    }
+    rc = s_dict_store_load_vlmeta(ds);
     if (rc < 0) {
         return s_dict_store_abort_new(ds, estore != NULL, rc);
     }
@@ -913,6 +944,12 @@ int blosc2_dict_store_open_udio(blosc2_dict_store** dstore, const uint8_t* urlpa
             return rc;
         }
     }
+    rc = s_dict_store_load_vlmeta(tmp_dstore);
+    if (rc < 0) {
+        b2_store_persistence_destroy(&tmp_dstore->store_storage);
+        blosc2_dict_store_free(tmp_dstore);
+        return rc;
+    }
     *dstore = tmp_dstore;
 
     return rc;
@@ -924,29 +961,35 @@ int blosc2_dict_store_close(blosc2_dict_store *dstore) {
         return BLOSC2_ERROR_NULL_POINTER;
     }
     if (dstore->closed) return BLOSC2_ERROR_SUCCESS;
-    dstore->closed = true;
+
+    int rc = s_dict_store_save_vlmeta(dstore);
+    if (rc < 0) return rc;
 
     switch (dstore->store_storage.storage_type) {
         case BLOSC2_STORE_CONTIGUOUS:
         case BLOSC2_STORE_SPARSE: {
-            return BLOSC2_ERROR_SUCCESS;
+            break;
         }
         case BLOSC2_STORE_B2Z:
-        case BLOSC2_STORE_B2D:
-            int rc = b2_store_persistence_flush(&dstore->store_storage);
+        case BLOSC2_STORE_B2D: {
+            rc = b2_store_persistence_flush(&dstore->store_storage);
             if (rc < 0) {
                 BLOSC_TRACE_ERROR("Could not flush disk-backed DictStore");
             }
-            return rc;
+            break;
+        }
         default: {
             BLOSC_TRACE_ERROR("DictStore storage is not initialized");
             return BLOSC2_ERROR_INVALID_PARAM;
         }
     }
+    if (rc == BLOSC2_ERROR_SUCCESS) dstore->closed = true;
+    return rc;
 }
 
 void blosc2_dict_store_free(blosc2_dict_store* dstore) {
     if (dstore == NULL) return;
+    blosc2_store_vlmeta_free(dstore->vlmeta);
     hash_map_free_struct(&dstore->map);
     if (dstore->store_storage.storage_type == BLOSC2_STORE_CONTIGUOUS) {
         dstore->store_storage.urlpath = NULL; // Borrowed from the caller.
@@ -1010,6 +1053,8 @@ int blosc2_dict_store_to_b2z(blosc2_dict_store *dstore, const uint8_t* destinati
         BLOSC_TRACE_ERROR("destination_urlpath does not contain b2z as an extension");
         return BLOSC2_ERROR_INVALID_PARAM;
     }
+    int rc = s_dict_store_save_vlmeta(dstore);
+    if (rc < 0) return rc;
     if (dstore->store_storage.storage_type == BLOSC2_STORE_B2D) {
         return b2_store_persistence_to_b2z(&dstore->store_storage, destination_urlpath);
     }
@@ -1055,12 +1100,21 @@ int blosc2_dict_store_to_b2d(blosc2_dict_store *dstore, const uint8_t* destinati
         BLOSC_TRACE_ERROR("destination_urlpath does not contain b2d as an extension");
         return BLOSC2_ERROR_INVALID_PARAM;
     }
+    int rc = s_dict_store_save_vlmeta(dstore);
+    if (rc < 0) return rc;
     if (dstore->store_storage.storage_type == BLOSC2_STORE_B2Z) {
         return b2_store_persistence_to_b2d(&dstore->store_storage, destination_urlpath);
     }
     if (fs_file_exists((const char*)destination_urlpath) == 0) {
         BLOSC_TRACE_ERROR("%s already exists in the filesystem, aborting...", (const char*)destination_urlpath);
         return BLOSC2_ERROR_FILE_WRITE;
+    }
+    if (dstore->store_storage.storage_type == BLOSC2_STORE_SPARSE ||
+        dstore->store_storage.storage_type == BLOSC2_STORE_CONTIGUOUS) {
+        /* A metadata-only store has no value files to create the directory. */
+        rc = fs_create_dir_recursive((const char*)destination_urlpath);
+        if (rc == 0) rc = fs_mkdir((const char*)destination_urlpath);
+        if (rc < 0) return rc;
     }
     int error_code = BLOSC2_ERROR_SUCCESS;
     switch (dstore->store_storage.storage_type) {
@@ -1114,7 +1168,13 @@ int blosc2_dict_store_to_buffer(blosc2_dict_store *dstore, void** pbuffer, size_
         return BLOSC2_ERROR_MEMORY_ALLOC;
     }
 
-    int error_code = s_zip_write_all_pairs(dstore, za);
+    int error_code = s_dict_store_save_vlmeta(dstore);
+    if (error_code < 0) {
+        ziputils_writer_end(za);
+        ziputils_archive_free(za);
+        return error_code;
+    }
+    error_code = s_zip_write_all_pairs(dstore, za);
 
     if (error_code == BLOSC2_ERROR_SUCCESS) {
         if (!ziputils_writer_finalize_heap(za, pbuffer, psize)) {
@@ -1195,6 +1255,9 @@ int blosc2_dict_store_from_buffer(blosc2_dict_store** dstore, void* buffer, size
     ds->store_storage.estore = estore;
     hash_map_remove(&ds->map, b2e_name_extensionless);
 
+    if (error_code == 0) {
+        error_code = s_dict_store_load_vlmeta(ds);
+    }
     if (error_code == 0) {
         free_dict_store = false;
         *dstore = ds;
@@ -1378,6 +1441,45 @@ int blosc2_dict_store_remove( blosc2_dict_store* ds, const uint8_t* key ) {
     }
 
     return error_code;
+}
+
+/* Store metadata API */
+int blosc2_dict_store_set_vlmeta(blosc2_dict_store* dstore, blosc2_store_vlmeta* vlmeta) {
+    if (dstore == NULL || vlmeta == NULL) {
+        BLOSC_TRACE_ERROR("Arguments must be different from NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+    if (dstore->closed ||
+        dstore->store_storage.mode == BLOSC2_STORE_OPEN_MODE_RDONLY) {
+        BLOSC_TRACE_ERROR("Cannot set DictStore metadata in this mode");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    if (dstore->vlmeta == vlmeta) return BLOSC2_ERROR_SUCCESS;
+
+    /* Ownership transfers only on success: checks above already passed. */
+    blosc2_store_vlmeta_free(dstore->vlmeta);
+    dstore->vlmeta = vlmeta;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+blosc2_store_vlmeta* blosc2_dict_store_get_vlmeta(const blosc2_dict_store* dstore) {
+    if (dstore == NULL) return NULL;
+    return dstore->vlmeta;
+}
+
+int blosc2_dict_store_delete_vlmeta(blosc2_dict_store* dstore) {
+    if (dstore == NULL) {
+        BLOSC_TRACE_ERROR("The DictStore cannot be NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+    if (dstore->closed ||
+        dstore->store_storage.mode == BLOSC2_STORE_OPEN_MODE_RDONLY) {
+        BLOSC_TRACE_ERROR("Cannot delete DictStore metadata in this mode");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    blosc2_store_vlmeta_free(dstore->vlmeta);
+    dstore->vlmeta = NULL;
+    return BLOSC2_ERROR_SUCCESS;
 }
 
 /* Iterator functions */

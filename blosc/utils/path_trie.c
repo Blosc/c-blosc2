@@ -72,7 +72,6 @@ static void node_free(path_trie* trie, path_trie_node* node) {
             node_free(trie, node->structural.children[i]);
         }
         free(node->structural.children);
-        if (node->structural.vlmeta != NULL) blosc2_schunk_free(node->structural.vlmeta);
         break;
     }
     free(node->segment);
@@ -382,23 +381,6 @@ static int dig_nodes_prefix(path_trie* trie, const uint8_t* prefix, const uint8_
     return BLOSC2_ERROR_SUCCESS;
 }
 
-int path_trie_ensure_group(path_trie* trie, const uint8_t* key, path_trie_node** node) {
-    if (node != NULL) *node = NULL;
-    if (trie == NULL || key == NULL || node == NULL) return BLOSC2_ERROR_NULL_POINTER;
-    if (trie->root == NULL || key[0] == '\0') return BLOSC2_ERROR_INVALID_PARAM;
-    return dig_nodes_from_node(trie->root, key, NODE_STRUCTURAL, node);
-}
-
-int path_trie_node_set_vlmeta(path_trie_node* node, blosc2_schunk* vlmeta) {
-    if (node == NULL || vlmeta == NULL) return BLOSC2_ERROR_NULL_POINTER;
-    if (!node_is_structural(node)) return BLOSC2_ERROR_INVALID_PARAM;
-    if (node->structural.vlmeta != vlmeta) {
-        if (node->structural.vlmeta != NULL) blosc2_schunk_free(node->structural.vlmeta);
-        node->structural.vlmeta = vlmeta;
-    }
-    return BLOSC2_ERROR_SUCCESS;
-}
-
 int path_trie_set(path_trie* trie, const uint8_t* key, void* value) {
     assert(trie != NULL);
     assert(trie->root != NULL);
@@ -621,8 +603,7 @@ int path_trie_remove(path_trie* trie, const uint8_t* key) {
 
     /* Prune groups left empty by the removal */
     while (parent != NULL && parent != trie->root &&
-           parent->type == NODE_STRUCTURAL && parent->structural.children_length == 0 &&
-           parent->structural.vlmeta == NULL) {
+           parent->type == NODE_STRUCTURAL && parent->structural.children_length == 0) {
         path_trie_node* grandparent = parent->parent;
         node_remove_child(grandparent, parent);
         node_free(trie, parent);

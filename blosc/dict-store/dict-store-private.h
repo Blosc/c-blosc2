@@ -35,6 +35,7 @@ struct blosc2_dict_store {
     hash_map map;
     b2_store_persistence store_storage;
     size_t buffer_size; // Used only when store_storage.urlpath is a borrowed contiguous buffer.
+    blosc2_store_vlmeta* vlmeta; // Optional
     bool closed;
 };
 
