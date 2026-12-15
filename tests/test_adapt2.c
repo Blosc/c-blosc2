@@ -1,0 +1,165 @@
+/* Adapt2 levels, stream formats and malformed payloads. BSD 3-Clause. */
+#include "blosc2.h"
+#include "blosc2/codecs-registry.h"
+#include "adapt2.h"
+#include "blosclz.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "Failed at line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
+
+enum { N = 262147 };
+static uint8_t input[N], output[N], buf[N + BLOSC2_MAX_OVERHEAD];
+
+static uint8_t random_byte(void) {
+  static uint32_t seed = 1234;
+  seed = seed * 1664525u + 1013904223u;
+  return (uint8_t)(seed >> 24);
+}
+
+static blosc2_cparams params(int level, int ts) {
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  cp.compcode = BLOSC_CODEC_ADAPT2;
+  cp.clevel = level;
+  cp.typesize = ts;
+  memset(cp.filters, 0, sizeof(cp.filters));
+  return cp;
+}
+
+static void check_levels(int ts, int threads) {
+  blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
+  dp.nthreads = threads;
+  blosc2_context* dc = blosc2_create_dctx(dp);
+  CHECK(dc);
+  for (int level = 0; level <= 9; ++level) {
+    blosc2_cparams cp = params(level, ts);
+    cp.blocksize = 32768 / ts * ts;
+    cp.nthreads = threads;
+    blosc2_context* cc = blosc2_create_cctx(cp);
+    CHECK(cc);
+    for (int pass = 0; pass < 2; ++pass) {
+      for (int i = 0; i < N; ++i) {
+        input[i] = pass || (ts > 1 && i % ts == 0) ? random_byte() : (uint8_t)(i / 80);
+      }
+      int n = blosc2_compress_ctx(cc, input, N, buf, sizeof(buf));
+      CHECK(n > 0 && n <= (int)sizeof(buf));
+      CHECK(blosc2_decompress_ctx(dc, buf, n, output, N) == N && !memcmp(input, output, N));
+      int start = cp.blocksize / ts - 3;
+      CHECK(blosc2_getitem_ctx(dc, buf, n, start, 17, output, 17 * ts) == 17 * ts);
+      CHECK(!memcmp(input + start * ts, output, 17 * ts));
+      CHECK(blosc2_compress_ctx(cc, input, N, buf, 64) <= 0);
+    }
+    blosc2_free_ctx(cc);
+  }
+  blosc2_free_ctx(dc);
+}
+
+static void check_tag(int level, int mode) {
+  enum { SIZE = 32768 };
+  for (int i = 0; i < SIZE; ++i) {
+    switch (mode) {
+      case ADAPT2_PALETTE: input[i] = (uint8_t)((random_byte() & 15) * 17); break;
+      case ADAPT2_SPARSE: input[i] = i % 313 ? 0 : (random_byte() | 1); break;
+      case ADAPT2_PLANES: input[i] = (uint8_t)((random_byte() & 63) * 197); break;
+      default: input[i] = (uint8_t)(i % 57);
+    }
+  }
+  blosc2_cparams cp = params(level, 1);
+  cp.blocksize = SIZE;
+  blosc2_context* cc = blosc2_create_cctx(cp);
+  blosc2_context* dc = blosc2_create_dctx(BLOSC2_DPARAMS_DEFAULTS);
+  CHECK(cc && dc);
+  int n = blosc2_compress_ctx(cc, input, SIZE, buf, SIZE + BLOSC2_MAX_OVERHEAD);
+  CHECK(n > 0 && n < SIZE && (buf[BLOSC2_CHUNK_FLAGS] & 0x10));
+  CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
+  // One block offset and one stream length precede this tag.
+  uint8_t* tag = buf + BLOSC_EXTENDED_HEADER_LENGTH + 8;
+  CHECK((*tag >> 3) == mode);
+  if (mode == ADAPT2_PLANES) {
+    CHECK(tag[1] == 2);  // rANS
+    tag[7] = tag[8] = 0;  // zero frequency
+    CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) < 0);
+    tag[1] = 255;
+    CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) < 0);
+  }
+  const uint8_t bad[] = {0, 3, 0x10, 0x1e, 0x38, 0x80};
+  for (size_t i = 0; i < sizeof(bad); ++i) {
+    *tag = bad[i];
+    CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) < 0);
+  }
+  blosc2_free_ctx(dc);
+  blosc2_free_ctx(cc);
+}
+
+static void check_plane_budget(void) {
+  // A constant high byte gets about 2x with LZ. Only level 9 should retry.
+  enum { SIZE = 65536 };
+  for (int i = 0; i < SIZE; i += 2) {
+    input[i] = (uint8_t)((random_byte() & 63) * 197);
+    input[i + 1] = 0;
+  }
+  int previous = SIZE;
+  for (int level = 8; level <= 9; ++level) {
+    blosc2_cparams cp = params(level, 2);
+    cp.blocksize = SIZE;
+    blosc2_context* cc = blosc2_create_cctx(cp);
+    CHECK(cc);
+    int n = blosc2_compress_ctx(cc, input, SIZE, buf, SIZE + BLOSC2_MAX_OVERHEAD);
+    CHECK(n > 0 && n < previous);
+    previous = n;
+    int mode = buf[BLOSC_EXTENDED_HEADER_LENGTH + 8] >> 3;
+    CHECK(mode == (level == 8 ? ADAPT2_BLOSC2LZ : ADAPT2_PLANES));
+    CHECK(blosc2_decompress(buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
+    blosc2_free_ctx(cc);
+  }
+}
+
+static void check_tokens(void) {
+  static blosclz_state state;
+  // Cross the literal limit and multiple 16-bit match extensions.
+  for (int i = 0; i < N; ++i) input[i] = i < 70000 ? random_byte() : 42;
+  int n = blosc2lz_compress(input, N, buf, N, &state);
+  CHECK(n > 0 && n < 71000);
+  CHECK(blosc2lz_decompress(buf, n, output, N) == N && !memcmp(input, output, N));
+  CHECK(blosc2lz_decompress(buf, n, output, N - 1) == 0);
+  CHECK(blosc2lz_decompress(buf, n - 1, output, N) != N);
+  CHECK(blosc2lz_compress(input, N, buf, n - 1, &state) == 0);
+  const uint8_t literal[] = {0x3f, 255, 0};
+  const uint8_t match[] = {0x20, 42, 0xe0, 255, 255, 255, 0};
+  CHECK(!blosc2lz_decompress(literal, sizeof(literal), output, N));
+  CHECK(!blosc2lz_decompress(match, sizeof(match), output, N));
+  const uint8_t palette[] = {3, 11, 12, 13, 3};
+  const uint8_t sparse[] = {255, 255};
+  CHECK(!adapt2_decode_payload(ADAPT2_PALETTE << 3, palette, sizeof(palette), output, 4, 1));
+  CHECK(!adapt2_decode_payload(ADAPT2_SPARSE << 3, sparse, sizeof(sparse), output, N, 1));
+}
+
+int main(void) {
+  blosc2_init();
+  CHECK(blosc2_compname_to_compcode("adapt2") == BLOSC_CODEC_ADAPT2);
+  check_tokens();
+  for (int level = 1; level <= 5; ++level) check_tag(level, BLOSC_ADAPT1_BLOSCLZ);
+  check_tag(6, ADAPT2_BLOSC2LZ);
+  check_tag(7, ADAPT2_PALETTE);
+  check_tag(7, ADAPT2_SPARSE);
+  check_tag(8, ADAPT2_PLANES);
+  check_tag(9, ADAPT2_PLANES);
+  check_plane_budget();
+  const int widths[] = {1, 2, 3, 4, 8};
+  for (size_t i = 0; i < sizeof(widths) / sizeof(*widths); ++i) {
+    check_levels(widths[i], 1);
+    check_levels(widths[i], 4);
+  }
+  for (int i = 0; i < 3; ++i) {
+    blosc2_cparams cp = params(9, 4);
+    if (i == 0) cp.filters[BLOSC2_MAX_FILTERS - 1] = BLOSC_SHUFFLE;
+    if (i == 1) cp.compcode_meta = 1;
+    if (i == 2) cp.splitmode = BLOSC_ALWAYS_SPLIT;
+    blosc2_context* cc = blosc2_create_cctx(cp);
+    CHECK(cc && blosc2_compress_ctx(cc, input, N, buf, sizeof(buf)) < 0);
+    blosc2_free_ctx(cc);
+  }
+  blosc2_destroy();
+  return 0;
+}

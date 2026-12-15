@@ -43,6 +43,7 @@ enum {
     //!< High Throughput JPEG 2000 compressor plugin.
     //!< See https://github.com/Blosc/blosc2_htj2k
     BLOSC_CODEC_ADAPT1 = 42,  //!< Experimental per-stream filtering. Clear all outer filters.
+    BLOSC_CODEC_ADAPT2 = 43,  //!< Experimental unsplit adaptive codec. Clear all outer filters.
 };
 
 // Experimental Adapt1 compcode_meta values. Zero defaults to BloscLZ.

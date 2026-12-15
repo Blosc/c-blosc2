@@ -185,6 +185,7 @@ endif()
 list(APPEND SOURCES
     blosc/blosc2.c
     blosc/adapt1.c
+    blosc/adapt2.c
     # Adapt1 needs the ByteDelta implementation even without plugin registration.
     plugins/filters/bytedelta/bytedelta.c
     blosc/blosclz.c
