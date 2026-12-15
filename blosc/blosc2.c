@@ -29,8 +29,7 @@
 #include "delta.h"
 #include "trunc-prec.h"
 #include "blosclz.h"
-#include "adapt1.h"
-#include "adapt2.h"
+#include "blosc2lz.h"
 #include "stune.h"
 #include "blosc2/codecs-registry.h"
 #include "blosc2/filters-registry.h"
@@ -436,6 +435,8 @@ static int compname_to_clibcode(const char* compname) {
     return BLOSC_ZLIB_LIB;
   if (strcmp(compname, BLOSC_ZSTD_COMPNAME) == 0)
     return BLOSC_ZSTD_LIB;
+  if (strcmp(compname, BLOSC_BLOSC2LZ_COMPNAME) == 0)
+    return BLOSC_BLOSC2LZ_LIB;
   for (int i = 0; i < g_ncodecs; ++i) {
     if (strcmp(compname, g_codecs[i].compname) == 0)
       return g_codecs[i].complib;
@@ -449,6 +450,7 @@ static const char* clibcode_to_clibname(int clibcode) {
   if (clibcode == BLOSC_LZ4_LIB) return BLOSC_LZ4_LIBNAME;
   if (clibcode == BLOSC_ZLIB_LIB) return BLOSC_ZLIB_LIBNAME;
   if (clibcode == BLOSC_ZSTD_LIB) return BLOSC_ZSTD_LIBNAME;
+  if (clibcode == BLOSC_BLOSC2LZ_LIB) return BLOSC_BLOSC2LZ_LIBNAME;
   for (int i = 0; i < g_ncodecs; ++i) {
     if (clibcode == g_codecs[i].complib)
       return g_codecs[i].compname;
@@ -485,6 +487,9 @@ int blosc2_compcode_to_compname(int compcode, const char** compname) {
     code = BLOSC_ZSTD;
 #endif /* HAVE_ZSTD */
     name = BLOSC_ZSTD_COMPNAME;
+  } else if (compcode == BLOSC_BLOSC2LZ) {
+    code = BLOSC_BLOSC2LZ;
+    name = BLOSC_BLOSC2LZ_COMPNAME;
   } else {
     for (int i = 0; i < g_ncodecs; ++i) {
       if (compcode == g_codecs[i].compcode) {
@@ -505,6 +510,9 @@ int blosc2_compname_to_compcode(const char* compname) {
 
   if (strcmp(compname, BLOSC_BLOSCLZ_COMPNAME) == 0) {
     code = BLOSC_BLOSCLZ;
+  }
+  else if (strcmp(compname, BLOSC_BLOSC2LZ_COMPNAME) == 0) {
+    code = BLOSC_BLOSC2LZ;
   }
   else if (strcmp(compname, BLOSC_LZ4_COMPNAME) == 0) {
     code = BLOSC_LZ4;
@@ -549,6 +557,7 @@ static int32_t find_codec_max_expansion(int compcode) {
 static int compcode_to_compformat(int compcode) {
   switch (compcode) {
     case BLOSC_BLOSCLZ: return BLOSC_BLOSCLZ_FORMAT;
+    case BLOSC_BLOSC2LZ: return BLOSC_BLOSC2LZ_FORMAT;
     case BLOSC_LZ4:     return BLOSC_LZ4_FORMAT;
     case BLOSC_LZ4HC:   return BLOSC_LZ4HC_FORMAT;
 
@@ -573,6 +582,8 @@ static int compcode_to_compversion(int compcode) {
   switch (compcode) {
     case BLOSC_BLOSCLZ:
       return BLOSC_BLOSCLZ_VERSION_FORMAT;
+    case BLOSC_BLOSC2LZ:
+      return BLOSC_BLOSC2LZ_VERSION_FORMAT;
     case BLOSC_LZ4:
       return BLOSC_LZ4_VERSION_FORMAT;
     case BLOSC_LZ4HC:
@@ -1867,44 +1878,6 @@ static int blosclz_wrap_compress(struct thread_context* worker, int level, const
 }
 
 
-static int adapt_compress(struct thread_context* worker, const uint8_t* src, int len,
-                          uint8_t* dest, int cap, int planes, int shuffle, uint8_t* tmp, uint8_t* scratch) {
-  const blosc2_context* ctx = worker->parent_context;
-  if (cap <= 1) {
-    return 0;
-  }
-  bool adapt2 = ctx->compcode == BLOSC_CODEC_ADAPT2;
-  uint8_t meta = adapt2 ? BLOSC_ADAPT1_AUTO_SHUFFLE : ctx->compcode_meta;
-  int level = ctx->clevel;
-  int inner = adapt2 ? (level < 5 ? 2 * level - 1 : 9) : level;
-  int probe = adapt2 && level >= 6 ? 9 : level;
-  const uint8_t* original = src;
-  if (meta & BLOSC_ADAPT1_AUTO_SHUFFLE) {
-    // Auto mode is unsplit. Keep the original input available for raw copies.
-    shuffle = adapt1_choose_shuffle(src, len, planes, probe, meta);
-    if (shuffle == BLOSC_BITSHUFFLE &&
-        adapt1_skip_bitshuffle(src, len, planes, inner, meta, scratch)) {
-      return 0;
-    }
-    if (shuffle != BLOSC_NOSHUFFLE) {
-      int n = shuffle == BLOSC_SHUFFLE ? blosc2_shuffle(planes, len, src, tmp) :
-              bitshuffle(planes, len, src, tmp, scratch);
-      if (n != len) return BLOSC2_ERROR_FILTER_PIPELINE;
-      src = tmp;
-    }
-  }
-  const uint8_t* filtered = adapt1_filter(src, len, planes, probe, meta, shuffle, scratch, dest);
-  if (adapt2 && level >= 6) {
-    return adapt2_compress(worker, original, filtered, len, dest, cap, tmp, scratch);
-  }
-  // The leading byte counts against the stream budget. A tie is a raw copy.
-  int n = adapt1_inner_codec(meta) == BLOSC_ADAPT1_LZ4 ?
-          lz4_wrap_compress((const char*)filtered, len, (char*)dest + 1, cap - 1, 10 - ctx->clevel, worker) :
-          blosclz_wrap_compress(worker, inner, filtered, len, dest + 1, cap - 1);
-  return n > 0 ? n + 1 : n;
-}
-
-
 /* Shuffle & compress a single block */
 static int blosc_c(struct thread_context* thread_context, int32_t bsize,
                    int32_t leftoverblock, int32_t nblock, int32_t ntbytes, int32_t destsize,
@@ -1942,26 +1915,7 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
     blosc_set_timestamp(&last);
   }
 
-  // Transpose once inside Adapt1, before the stream loop, so each split
-  // is a byte plane and raw/RLE streams participate in the same layout.
-  int layout = BLOSC_NOSHUFFLE;
-  if (context->compcode == BLOSC_CODEC_ADAPT1) {
-    if (last_filter_index >= 0 || context->prefilter || !adapt1_valid_meta(context->compcode_meta) ||
-        ((context->compcode_meta & BLOSC_ADAPT1_AUTO_SHUFFLE) && !dont_split)) {
-      return BLOSC2_ERROR_CODEC_PARAM;
-    }
-    layout = adapt1_shuffle(context->compcode_meta, typesize);
-    _src = src + offset;
-    if (layout != BLOSC_NOSHUFFLE) {
-      int n = layout == BLOSC_SHUFFLE ? blosc2_shuffle(typesize, bsize, _src, tmp) :
-              bitshuffle(typesize, bsize, _src, tmp, tmp2);
-      if (n != bsize) {
-        return BLOSC2_ERROR_FILTER_PIPELINE;
-      }
-      _src = tmp;
-    }
-  }
-  else if (last_filter_index >= 0 || context->prefilter != NULL) {
+  if (last_filter_index >= 0 || context->prefilter != NULL) {
     /* Apply the filter pipeline just for the prefilter */
     if (memcpyed && context->prefilter != NULL) {
       // We only need the prefilter output
@@ -2086,9 +2040,8 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
                                  (char*)dest, (size_t)maxout, accel,
                                  thread_context);
     }
-    else if (context->compcode == BLOSC_CODEC_ADAPT1 || context->compcode == BLOSC_CODEC_ADAPT2) {
-      cbytes = adapt_compress(thread_context, _src + j * neblock, neblock, dest, maxout,
-                              nstreams == 1 ? typesize : 1, layout, tmp, tmp2);
+    else if (context->compcode == BLOSC_BLOSC2LZ) {
+      cbytes = blosc2lz_compress(thread_context, _src, neblock, dest, maxout, tmp, tmp2);
     }
     else if (context->compcode == BLOSC_LZ4HC) {
       cbytes = lz4hc_wrap_compress((char*)_src + j * neblock, (size_t)neblock,
@@ -2858,25 +2811,16 @@ static int blosc_d(
   }
 
   int last_filter_index = last_filter(context, 'd');
-  bool fuse_delta = false;
-  bool adapt2 = compformat == BLOSC_UDCODEC_FORMAT && context->compcode == BLOSC_CODEC_ADAPT2;
-  bool adapt = adapt2 || (compformat == BLOSC_UDCODEC_FORMAT && context->compcode == BLOSC_CODEC_ADAPT1);
-  uint8_t adapt_meta = adapt2 ? BLOSC_ADAPT1_AUTO_SHUFFLE : context->compcode_meta;
-  int layout = BLOSC_NOSHUFFLE;
-  if (adapt) {
-    if (last_filter_index >= 0 || (adapt2 && context->compcode_meta != 0) || !adapt1_valid_meta(adapt_meta) ||
-        ((adapt_meta & BLOSC_ADAPT1_AUTO_SHUFFLE) && !dont_split)) {
-      return BLOSC2_ERROR_CODEC_PARAM;
-    }
-    layout = adapt1_shuffle(adapt_meta, typesize);
+  if (compformat == BLOSC_BLOSC2LZ_FORMAT &&
+      (last_filter_index >= 0 || context->compcode_meta != 0 || !dont_split)) {
+    return BLOSC2_ERROR_CODEC_PARAM;
   }
   if (instr_codec) {
     // If instrumented, we don't want to run the filters
     _dest = dest + dest_offset;
   }
-  else if (adapt || ((last_filter_index >= 0) &&
-       (next_filter(context, BLOSC2_MAX_FILTERS, 'd') != BLOSC_DELTA)) ||
-    context->postfilter != NULL) {
+  else if ((last_filter_index >= 0 && next_filter(context, BLOSC2_MAX_FILTERS, 'd') != BLOSC_DELTA) ||
+           context->postfilter != NULL) {
     // We are making use of some filter, so use a temp for destination
     _dest = tmp;
   }
@@ -3007,12 +2951,10 @@ static int blosc_d(
                                       (char*)_dest, (size_t)neblock, context->use_dict);
       }
   #endif /*  HAVE_ZSTD */
-      else if (adapt) {
-        // Reuse the start of the final output as scratch while tmp2 holds
-        // wrapped input. All decoded planes go into tmp until unshuffle.
-        nbytes = adapt_decode(src, cbytes, _dest, neblock, nstreams == 1 ? typesize : 1,
-                              adapt_meta, adapt2, &layout,
-                              (secondary || wrapped_chunk) ? dest + dest_offset : tmp2, &fuse_delta);
+      else if (compformat == BLOSC_BLOSC2LZ_FORMAT) {
+        // With a postfilter, tmp holds its input and the final output is free for scratch.
+        nbytes = blosc2lz_decompress(src, cbytes, _dest, neblock, typesize,
+                                     _dest == tmp ? dest + dest_offset : tmp, tmp2);
       }
       else if (compformat == BLOSC_UDCODEC_FORMAT) {
         bool getcell = false;
@@ -3101,18 +3043,6 @@ static int blosc_d(
 
   if (secondary && srcsize != 0) return BLOSC2_ERROR_DATA;
   if (!instr_codec) {
-    if (adapt) {
-      uint8_t* output = context->postfilter ? tmp2 : dest + dest_offset;
-      int n = adapt1_finish(tmp, output, bsize, typesize, layout, fuse_delta,
-                            context->postfilter ? NULL : tmp2);
-      if (n != bsize) {
-        return BLOSC2_ERROR_FILTER_PIPELINE;
-      }
-      if (context->postfilter) {
-        tmp2 = tmp;
-        tmp = output;
-      }
-    }
     if (last_filter_index >= 0 || context->postfilter != NULL) {
       /* Apply regular filter pipeline */
       int errcode = pipeline_backward(thread_context, bsize, dest, dest_offset, tmp, tmp2, tmp3,
@@ -3596,10 +3526,10 @@ static int initialize_context_compression(
     return BLOSC2_ERROR_CODEC_PARAM;
   }
 
-  if (context->compcode == BLOSC_CODEC_ADAPT2 &&
+  if (context->compcode == BLOSC_BLOSC2LZ &&
       (context->compcode_meta != 0 || context->prefilter || last_filter(context, 'c') >= 0 ||
        context->splitmode == BLOSC_ALWAYS_SPLIT)) {
-    BLOSC_TRACE_ERROR("Adapt2 requires zero metadata, no outer filters and unsplit blocks.");
+    BLOSC_TRACE_ERROR("Blosc2LZ requires zero metadata, no outer filters and unsplit blocks.");
     return BLOSC2_ERROR_CODEC_PARAM;
   }
 
@@ -7286,7 +7216,7 @@ const char* blosc2_list_compressors(void) {
 #if defined(HAVE_ZSTD)
          "," BLOSC_ZSTD_COMPNAME
 #endif /* HAVE_ZSTD */
-         ;
+         "," BLOSC_BLOSC2LZ_COMPNAME;
 }
 
 
@@ -7307,6 +7237,9 @@ int blosc2_get_complib_info(const char* compname, char** complib, char** version
   /* complib version */
   if (clibcode == BLOSC_BLOSCLZ_LIB) {
     clibversion = BLOSCLZ_VERSION_STRING;
+  }
+  else if (clibcode == BLOSC_BLOSC2LZ_LIB) {
+    clibversion = BLOSC2_VERSION_STRING;
   }
   else if (clibcode == BLOSC_LZ4_LIB) {
     int _sn = snprintf(sbuffer, sizeof(sbuffer), "%d.%d.%d",
@@ -7542,16 +7475,6 @@ static void blosc2_init_locked(void) {
   g_ncodecs = 0;
   g_nfilters = 0;
   g_ntuners = 0;
-
-  // Both codecs dispatch directly in the core, including builds without plugins.
-  blosc2_codec adapt = BLOSC2_CODEC_DEFAULTS;
-  adapt.compcode = adapt.complib = BLOSC_CODEC_ADAPT1;
-  adapt.version = 1;
-  adapt.compname = "adapt1";
-  register_codec_private(&adapt);
-  adapt.compcode = adapt.complib = BLOSC_CODEC_ADAPT2;
-  adapt.compname = "adapt2";
-  register_codec_private(&adapt);
 
 #if defined(HAVE_PLUGINS)
   #include "blosc2/blosc2-common.h"

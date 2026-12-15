@@ -146,8 +146,8 @@ int blosclz_compress_avx2(const int clevel, const void* input, int length,
 int blosclz_compress_state_avx2(const int clevel, const void* input, int length,
                                 void* output, int maxout, blosclz_state* state);
 int blosclz_decompress_avx2(const void* input, int length, void* output, int maxout);
-int blosc2lz_compress_avx2(const void* input, int length, void* output, int maxout, blosclz_state* state);
-int blosc2lz_decompress_avx2(const void* input, int length, void* output, int maxout);
+int blosclz_compress_extended_avx2(const void* input, int length, void* output, int maxout, blosclz_state* state);
+int blosclz_decompress_extended_avx2(const void* input, int length, void* output, int maxout);
 #endif
 
 #if defined(__AVX2__)
@@ -828,7 +828,7 @@ BLOSCLZ_ALWAYS_INLINE uint8_t* emit_long_match(uint8_t* op, const uint8_t* limit
   *op++ = (uint8_t)((7U << 5U) + (is_far ? 31 : distance >> 8));
   len -= 7;
   if (extended && len >= 255) {
-    // Blosc2LZ continues in 16-bit units after the first 255.
+    // The extended token format continues in 16-bit units after the first 255.
     if (op == limit) return NULL;
     *op++ = 255;
     len -= 255;
@@ -1015,7 +1015,7 @@ static const double probe_min_ratio[10] = {0, 1.3, 1.25, 1.2, 1.2, 1.2, 1.2, 1.1
 enum { PROBE_HASHLOG = 11, MIN_MATCH_LEN = 4, MATCH_SHIFT = 3 };
 
 #ifndef BLOSCLZ_BUILD_AVX2
-/* Adapt1 can produce one probe window without transposing the entire block. */
+/* Blosc2LZ can produce one probe window without transposing the entire block. */
 bool blosclz_probe_passes(uint8_t* sample, int length, int clevel) {
   uint32_t table[1U << PROBE_HASHLOG] = {0};
   return get_cratio(sample, length, MIN_MATCH_LEN, MATCH_SHIFT, table, PROBE_HASHLOG, 0, 0)
@@ -2221,8 +2221,8 @@ BLOSCLZ_NOINLINE const uint8_t *blosclz_decode_ext_len(
   return ip;
 }
 
-BLOSCLZ_ALWAYS_INLINE const uint8_t* blosc2lz_literal(const uint8_t* ip, const uint8_t* limit,
-                                                     uint8_t** op, uint8_t* op_limit) {
+BLOSCLZ_ALWAYS_INLINE const uint8_t* blosclz_extended_literal(const uint8_t* ip, const uint8_t* limit,
+                                                              uint8_t** op, uint8_t* op_limit) {
   if (ip == limit) return NULL;
   unsigned extra = *ip++;
   if (extra == 255) {
@@ -2289,7 +2289,7 @@ BLOSCLZ_NOINLINE int blosclz_decompress_tail(
       op = blosclz_copy_match_dispatch(op, ref, len, op_limit);
     }
     else if (extended && ctrl == MAX_COPY - 1) {
-      ip = blosc2lz_literal(ip, ip_limit, &op, op_limit);
+      ip = blosclz_extended_literal(ip, ip_limit, &op, op_limit);
       if (!ip) return 0;
       if (ip == ip_limit) break;
       ctrl = *ip++;
@@ -2331,7 +2331,7 @@ BLOSCLZ_ALWAYS_INLINE int blosclz_decompress_impl(const void* input, int length,
     while (ip < ip_fast_limit && op < op_fast_limit) {
       if (ctrl < 32) {
         if (extended && ctrl == MAX_COPY - 1) {
-          ip = blosc2lz_literal(ip, ip_limit, &op, op_limit);
+          ip = blosclz_extended_literal(ip, ip_limit, &op, op_limit);
           if (!ip) return 0;
           if (ip == ip_limit) return (int)(op - out_base);
           ctrl = *ip++;
@@ -2420,11 +2420,11 @@ BLOSCLZ_ALWAYS_INLINE int blosclz_decompress_impl(const void* input, int length,
 
 #if defined(BLOSCLZ_BUILD_AVX2)
 
-int blosc2lz_compress_avx2(const void* input, int length, void* output, int maxout, blosclz_state* state) {
+int blosclz_compress_extended_avx2(const void* input, int length, void* output, int maxout, blosclz_state* state) {
   return compress_impl(9, input, length, output, maxout, state->htab, state, 0, 1, true);
 }
 
-int blosc2lz_decompress_avx2(const void* input, int length, void* output, int maxout) {
+int blosclz_decompress_extended_avx2(const void* input, int length, void* output, int maxout) {
   return blosclz_decompress_impl(input, length, output, maxout, true);
 }
 
@@ -2469,17 +2469,17 @@ int blosclz_decompress(const void* input, int length, void* output, int maxout) 
   return blosclz_decompress_impl(input, length, output, maxout, false);
 }
 
-int blosc2lz_compress(const void* input, int length, void* output, int maxout, blosclz_state* state) {
+int blosclz_compress_extended(const void* input, int length, void* output, int maxout, blosclz_state* state) {
 #if defined(BLOSCLZ_AVX2_ENABLED) && !defined(__AVX2__)
-  if (blosc_cpu_has_avx2()) return blosc2lz_compress_avx2(input, length, output, maxout, state);
+  if (blosc_cpu_has_avx2()) return blosclz_compress_extended_avx2(input, length, output, maxout, state);
 #endif
   return compress_impl(9, input, length, output, maxout, state->htab, state, 0, 1, true);
 }
 
-int blosc2lz_decompress(const void* input, int length, void* output, int maxout) {
+int blosclz_decompress_extended(const void* input, int length, void* output, int maxout) {
   if (length <= 0 || maxout <= 0) return 0;
 #if defined(BLOSCLZ_AVX2_ENABLED) && !defined(__AVX2__)
-  if (blosc_cpu_has_avx2()) return blosc2lz_decompress_avx2(input, length, output, maxout);
+  if (blosc_cpu_has_avx2()) return blosclz_decompress_extended_avx2(input, length, output, maxout);
 #endif
   return blosclz_decompress_impl(input, length, output, maxout, true);
 }

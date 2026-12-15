@@ -125,8 +125,12 @@ The static and dynamic version of the Blosc library, together with header files,
 Once you have compiled your Blosc library, you can easily link your apps with it as shown in the `examples/ directory <https://github.com/Blosc/c-blosc2/blob/main/examples>`_.
 
 
-Handling support for codecs (LZ4, LZ4HC, Zstd, Zlib, ZFP)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Handling support for codecs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+BloscLZ and `Blosc2LZ <bench/blosc2lz.md>`_ are built in. Blosc2LZ chooses filters
+for each block. Set ``compcode`` to ``BLOSC_BLOSC2LZ`` and clear the default shuffle
+filter in ``cparams.filters``. Blosc2LZ works with Zstd and plugins disabled.
 
 C-Blosc2 can either fetch pinned upstream codec releases via CMake ``FetchContent`` or use codec libraries already installed on the system.  The top-level switch is ``BLOSC_DEPENDENCY_MODE``:
 

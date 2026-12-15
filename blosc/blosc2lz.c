@@ -1,9 +1,9 @@
-/* Experimental unsplit adaptive codec. BSD 3-Clause (see LICENSE.txt). */
+/* Blosc2LZ adaptive block codec. BSD 3-Clause (see LICENSE.txt). */
 #if defined(USING_CMAKE)
 #include "config.h"
 #endif
-#include "adapt2.h"
-#include "adapt1.h"
+#include "blosc2lz.h"
+#include "../plugins/filters/bytedelta/bytedelta.h"
 #include "blosclz.h"
 #include "blosc-private.h"
 #include "shuffle.h"
@@ -17,6 +17,127 @@ enum { MASK_BITS_PER_BYTE = 4 };
 #endif
 enum { MASK_BITS_PER_BYTE = 1 };
 #endif
+
+enum { SHUFFLE_MASK = 3, DELTA_FLAG = 4, CODEC_SHIFT = 3, RESERVED_MASK = 0xc0 };
+
+int blosc2lz_choose_shuffle(const uint8_t* src, int len, int typesize, int clevel) {
+  // Sample 64 elements. Constant bytes are already cheap after byte shuffle.
+  // Count the extra constant bits that only bitshuffle can isolate.
+  int plain = typesize == 1 ? BLOSC_NOSHUFFLE : BLOSC_SHUFFLE;
+  if (len < 64 * typesize) {
+    return plain;
+  }
+  int stable = 0, repeated = 0;
+  bool keep_bits = false;
+  unsigned steps = 0;
+  for (int p = 0; p < typesize; ++p) {
+    uint8_t prev = src[p];
+    unsigned varying = 0;
+    int same = 0;
+    for (int i = 1; i < 64; ++i) {
+      uint8_t cur = src[i * typesize + p];
+      same += cur == prev;
+      varying |= cur ^ prev;
+      steps |= (uint8_t)(cur - prev);
+      prev = cur;
+    }
+    // At most five changes in 63 pairs leave long runs of zero byte deltas.
+    bool repetitive = same >= 58;
+    repeated += repetitive;
+    // Preserve stable bits in busy planes even when other bytes are padding.
+    keep_bits |= !repetitive && varying != 0xff;
+    if (varying) {
+      for (unsigned bits = varying ^ 255u; bits; bits &= bits - 1) {
+        ++stable;
+      }
+    }
+  }
+  // Higher levels require three quarters of the planes to repeat before preferring bytes.
+  int quarters = clevel <= 3 ? 2 : 3;
+  if (!keep_bits && 4 * repeated >= quarters * typesize) {
+    return plain;
+  }
+  // Small nonnegative increments across all planes favor ByteDelta.
+  // Otherwise require at least one such bit per 32 input bits.
+  return steps > 3 && stable * 4 >= typesize ? BLOSC_BITSHUFFLE : plain;
+}
+
+/* Materialize only the requested bit plane, in bitshuffle's packing order. */
+static inline void pack_plane(const uint8_t* src, uint8_t* dst, int n, int ts, int shift) {
+  for (int i = 0; i < n; ++i) {
+    unsigned bits = 0;
+    for (int j = 0; j < 8; ++j) {
+      bits |= ((src[(8 * i + j) * ts] >> shift) & 1u) << j;
+    }
+    dst[i] = (uint8_t)bits;
+  }
+}
+
+static inline bool reject_bitplanes(const uint8_t* src, int len, int ts, int clevel, uint8_t* scratch) {
+  pack_plane(src, scratch, BLOSCLZ_PROBE_HEAD, ts, 0);
+  if (blosclz_probe_passes(scratch, BLOSCLZ_PROBE_HEAD, clevel)) {
+    return false;
+  }
+  const uint8_t* tail = src + len - 8 * BLOSCLZ_PROBE_TAIL * ts;
+  pack_plane(tail + ts - 1, scratch, BLOSCLZ_PROBE_TAIL, ts, 7);
+  return !blosclz_probe_passes(scratch, BLOSCLZ_PROBE_TAIL, clevel);
+}
+
+bool blosc2lz_skip_bitshuffle(const uint8_t* src, int len, int typesize, int clevel,
+                             uint8_t* scratch) {
+  /* Only BloscLZ below level 9 probes. Both windows must fit within
+   * single planes, with no trailing unshuffled elements. */
+  if (clevel >= 9 ||
+      (typesize != 2 && typesize != 4 && typesize != 8) ||
+      len < 8 * BLOSCLZ_PROBE_HEAD * typesize || len % (8 * typesize) != 0) {
+    return false;
+  }
+
+  /* Avoid a second probe on likely matches. Preview only if the outer
+   * bits change at least eight times in 64 elements at each end. */
+  int first = 0, last = 0;
+  for (int i = 0; i < 63 * typesize; i += typesize) {
+    first += (src[i] ^ src[i + typesize]) & 1;
+    last += (src[len - 1 - i] ^ src[len - 1 - i - typesize]) >> 7;
+  }
+  if (first < 8 || last < 8) {
+    return false;
+  }
+  // Constant strides let the compiler vectorize the bit gathers.
+  switch (typesize) {
+    case 2: return reject_bitplanes(src, len, 2, clevel, scratch);
+    case 4: return reject_bitplanes(src, len, 4, clevel, scratch);
+    default: return reject_bitplanes(src, len, 8, clevel, scratch);
+  }
+}
+
+/* Count zero deltas without materializing the sample. Each plane starts
+ * with a predictor of zero. Unsplit blocks share the budget across planes. */
+static bool sense_delta(const uint8_t* src, int len, int planes, int clevel) {
+  int budget = clevel <= 3 ? 256 : clevel <= 6 ? 512 : 1024;
+  int stride = len / planes;
+  int sample = (len < budget ? len : budget) / planes;
+  if (sample < 2) {
+    return false;
+  }
+  int zeros = 0;
+  for (int p = 0; p < planes; ++p, src += stride) {
+    zeros += src[0] == 0;
+    for (int i = 1; i < sample; ++i) {
+      zeros += src[i] == src[i - 1];
+    }
+  }
+  return zeros * 8 >= sample * planes;
+}
+
+static const uint8_t* filter_bytes(const uint8_t* src, int len, int typesize, int clevel,
+                                   int layout, uint8_t* tmp, uint8_t* tag) {
+  *tag = (uint8_t)layout;
+  if (layout == BLOSC_BITSHUFFLE || !sense_delta(src, len, typesize, clevel)) return src;
+  *tag |= DELTA_FLAG;
+  bytedelta_forward(src, tmp, len, (uint8_t)typesize, NULL, 0);
+  return tmp;
+}
 
 // Four short windows avoid classifying a whole plane from a single run.
 typedef struct {
@@ -156,7 +277,7 @@ static inline int pack_gaps(const uint8_t* src, int len, uint8_t* out, int cap, 
 // Separating positions from values exposes repeated label transitions even
 // when adjacent rows have different run lengths. Equal lengths mean raw data.
 static int store_sparse_stream(const uint8_t* src, int len, uint8_t* out, blosclz_state* state) {
-  int n = len >= 16 ? blosc2lz_compress(src, len, out, len - 1, state) : 0;
+  int n = len >= 16 ? blosclz_compress_extended(src, len, out, len - 1, state) : 0;
   if (n > 0) return n;
   memcpy(out, src, len);
   return len;
@@ -193,7 +314,7 @@ static int pack_separated(const uint8_t* src, int len, int limit, uint8_t* works
 
 static const uint8_t* read_sparse_stream(const uint8_t* src, int size, uint8_t* tmp, int len) {
   if (size == len) return src;
-  if (size > len || blosc2lz_decompress(src, size, tmp, len) != len) return NULL;
+  if (size > len || blosclz_decompress_extended(src, size, tmp, len) != len) return NULL;
   return tmp;
 }
 
@@ -485,7 +606,7 @@ static int pack_planes(const uint8_t* src, int stride, int planes, uint8_t* out,
     // Entropy coding targets skewed bytes without long runs.
     bool entropy = stats.symbols >= 2 && stats.symbols < 135 && stats.repeats < 220;
     int n = entropy ? rans_encode(src, stride, out + pos, space) :
-                      blosc2lz_compress(src, stride, out + pos, space, state);
+                      blosclz_compress_extended(src, stride, out + pos, space, state);
     header[0] = entropy ? PLANE_RANS : PLANE_LZ;
     // Sparse planes can beat either encoder. Only keep a strictly smaller payload.
     if (stats.zeros >= 224 && stats.zeros < 256 && (!n || n > stride / 128)) {
@@ -525,7 +646,7 @@ static int unpack_planes(const uint8_t* src, int size, uint8_t* out, int len, in
         memcpy(out, src, stride);
         break;
       case PLANE_LZ:
-        if (blosc2lz_decompress(src, n, out, stride) != stride) return 0;
+        if (blosclz_decompress_extended(src, n, out, stride) != stride) return 0;
         break;
       case PLANE_STEPS:
         if (unpack_steps(src, n, out, stride) != stride) return 0;
@@ -569,36 +690,58 @@ static int try_separated(struct thread_context* worker, const uint8_t* src, int 
   uint8_t* trial = early && budget >= limit + SEPARATED_HEADER ? dest + 1 : workspace + len / 2;
   int n = pack_separated(src, len, limit, workspace, trial, worker->blosclz_state, early);
   if (!n || n > budget) return 0;
-  dest[0] = (uint8_t)((ADAPT2_SEPARATED << 3) | (tag & 7));
+  dest[0] = (uint8_t)((BLOSC2LZ_SEPARATED << CODEC_SHIFT) | tag);
   if (trial != dest + 1) memcpy(dest + 1, trial, n);
   return n + 1;
 }
 
-int adapt2_compress(struct thread_context* worker, const uint8_t* src, const uint8_t* filtered,
-                    int len, uint8_t* dest, int cap, uint8_t* tmp, uint8_t* scratch) {
+int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len,
+                      uint8_t* dest, int cap, uint8_t* tmp, uint8_t* scratch) {
+  if (cap <= 1) return 0;
   int level = worker->parent_context->clevel;
   int typesize = worker->parent_context->typesize;
-  uint8_t tag = dest[0];  // The shared filter pass already recorded the layout.
-  int layout = tag & 3;
+  int inner = level < 5 ? 2 * level - 1 : 9;
+  int probe = level >= 6 ? 9 : level;
+  int layout = blosc2lz_choose_shuffle(src, len, typesize, probe);
+  if (layout == BLOSC_BITSHUFFLE && blosc2lz_skip_bitshuffle(src, len, typesize, inner, scratch)) {
+    return 0;
+  }
+
+  // Keep the original bytes available for raw blocks and sparse retries.
+  const uint8_t* transposed = src;
+  if (layout != BLOSC_NOSHUFFLE) {
+    int n = layout == BLOSC_SHUFFLE ? blosc2_shuffle(typesize, len, src, tmp) :
+            bitshuffle(typesize, len, src, tmp, scratch);
+    if (n != len) return BLOSC2_ERROR_FILTER_PIPELINE;
+    transposed = tmp;
+  }
+  uint8_t tag;
+  const uint8_t* filtered = filter_bytes(transposed, len, typesize, probe, layout, scratch, &tag);
   if (!worker->blosclz_state) worker->blosclz_state = calloc(1, sizeof(blosclz_state));
   blosclz_state* state = worker->blosclz_state;
+  if (level <= 5) {
+    dest[0] = (uint8_t)((BLOSC2LZ_BLOSCLZ << CODEC_SHIFT) | tag);
+    int n = state ? blosclz_compress_state(inner, filtered, len, dest + 1, cap - 1, state) :
+                    blosclz_compress(inner, filtered, len, dest + 1, cap - 1, worker->parent_context);
+    return n > 0 ? n + 1 : n;
+  }
   if (!state) return BLOSC2_ERROR_MEMORY_ALLOC;
 
   // Only try an early exit when the desired byte layout is already available.
   int stride = len / typesize;
   bool delta = false;
   bool sampled = level >= 8 && stride >= 256 && len % typesize == 0 &&
-                 (typesize == 1 ? (tag & 7) == 4 : layout == BLOSC_SHUFFLE);
+                 (typesize == 1 ? tag == DELTA_FLAG : layout == BLOSC_SHUFFLE);
   bool sparse = sampled && probe_sparse(src, stride, typesize, &delta);
-  if (sparse && (delta ? (tag & 4) != 0 : typesize > 1)) {
+  if (sparse && (delta ? (tag & DELTA_FLAG) != 0 : typesize > 1)) {
     int n = try_separated(worker, delta ? filtered : tmp, len, dest, cap - 1,
                           delta ? tag : BLOSC_SHUFFLE, true);
     if (n) return n;
   }
 
   // The actual LZ result limits the work and the byte budget of later attempts.
-  int best = blosc2lz_compress(filtered, len, dest + 1, cap - 1, state);
-  dest[0] = (uint8_t)((ADAPT2_BLOSC2LZ << 3) | (tag & 7));
+  int best = blosclz_compress_extended(filtered, len, dest + 1, cap - 1, state);
+  dest[0] = (uint8_t)((BLOSC2LZ_EXTENDED_LZ << CODEC_SHIFT) | tag);
   if (level < 7 || stride < 256 || len % typesize != 0) return best ? best + 1 : 0;
 
   uint8_t* candidate = worker->tmp4;
@@ -614,20 +757,20 @@ int adapt2_compress(struct thread_context* worker, const uint8_t* src, const uin
         int packed = pack_separated(src, len, limit, filtered == tmp ? scratch : tmp,
                                     candidate, state, false);
         if (packed && packed <= budget) {
-          dest[0] = ADAPT2_SEPARATED << 3;
+          dest[0] = BLOSC2LZ_SEPARATED << CODEC_SHIFT;
           memcpy(dest + 1, candidate, packed);
           return packed + 1;
         }
       }
-      mode = ADAPT2_SPARSE;
+      mode = BLOSC2LZ_SPARSE;
       n = pack_gaps(src, len, candidate, budget, false, NULL);
     }
     else if (stats.symbols <= 16) {
-      mode = ADAPT2_PALETTE;
+      mode = BLOSC2LZ_PALETTE;
       n = pack_palette(src, len, candidate, budget);
     }
     if (n) {
-      dest[0] = (uint8_t)(mode << 3);
+      dest[0] = (uint8_t)(mode << CODEC_SHIFT);
       memcpy(dest + 1, candidate, n);
       best = n;
     }
@@ -657,9 +800,10 @@ int adapt2_compress(struct thread_context* worker, const uint8_t* src, const uin
       sparse_tag = BLOSC_SHUFFLE;
       bytes = tmp;
     }
-    else if (!(tag & 4)) {
-      bytes = adapt1_filter(tmp, len, typesize, 9, BLOSC_ADAPT1_ALWAYS_DELTA,
-                            BLOSC_SHUFFLE, scratch, &sparse_tag);
+    else if (!(tag & DELTA_FLAG)) {
+      bytedelta_forward(tmp, scratch, len, (uint8_t)typesize, NULL, 0);
+      bytes = scratch;
+      sparse_tag = BLOSC_SHUFFLE | DELTA_FLAG;
     }
     if (level >= 8) {
       int n = try_separated(worker, bytes, len, dest, budget, sparse_tag, false);
@@ -667,7 +811,7 @@ int adapt2_compress(struct thread_context* worker, const uint8_t* src, const uin
     }
     int n = pack_gaps(bytes, len, candidate, budget, false, NULL);
     if (n) {
-      dest[0] = (uint8_t)((ADAPT2_SPARSE << 3) | (sparse_tag & 7));
+      dest[0] = (uint8_t)((BLOSC2LZ_SPARSE << CODEC_SHIFT) | sparse_tag);
       memcpy(dest + 1, candidate, n);
       return n + 1;
     }
@@ -675,14 +819,13 @@ int adapt2_compress(struct thread_context* worker, const uint8_t* src, const uin
   if (planes) {
     if (layout == BLOSC_BITSHUFFLE) {
       layout = typesize == 1 ? BLOSC_NOSHUFFLE : BLOSC_SHUFFLE;
-      filtered = adapt1_filter(typesize == 1 ? src : tmp, len, typesize, 9,
-                               BLOSC_ADAPT1_AUTO_SHUFFLE, layout, scratch, &tag);
+      filtered = filter_bytes(typesize == 1 ? src : tmp, len, typesize, 9, layout, scratch, &tag);
     }
     // Try signed steps in the idle filter buffer, preserving the first result.
     int n = pack_planes(filtered, stride, typesize, candidate, budget, state,
                         filtered == tmp ? scratch : tmp);
     if (n) {
-      dest[0] = (uint8_t)((ADAPT2_PLANES << 3) | (tag & 7));
+      dest[0] = (uint8_t)((BLOSC2LZ_PLANES << CODEC_SHIFT) | tag);
       memcpy(dest + 1, candidate, n);
       best = n;
     }
@@ -690,25 +833,62 @@ int adapt2_compress(struct thread_context* worker, const uint8_t* src, const uin
   return best ? best + 1 : 0;
 }
 
-int adapt2_decode_payload(uint8_t tag, const uint8_t* src, int size, uint8_t* dest, int len,
-                          int typesize, uint8_t* scratch) {
+int blosc2lz_decode_payload(uint8_t tag, const uint8_t* src, int size, uint8_t* dest, int len,
+                            int typesize, uint8_t* scratch) {
   if (size <= 0 || len <= 0 || typesize <= 0) return 0;
-  switch (tag >> 3) {
-    case ADAPT2_BLOSC2LZ:
-      return blosc2lz_decompress(src, size, dest, len);
-    case ADAPT2_PALETTE:
+  switch (tag >> CODEC_SHIFT) {
+    case BLOSC2LZ_BLOSCLZ:
+      return blosclz_decompress(src, size, dest, len);
+    case BLOSC2LZ_EXTENDED_LZ:
+      return blosclz_decompress_extended(src, size, dest, len);
+    case BLOSC2LZ_PALETTE:
       if (typesize != 1 || (tag & 7)) return 0;
       return unpack_palette(src, size, dest, len);
-    case ADAPT2_SPARSE:
-      if (typesize == 1 ? (tag & 7) != 0 : (tag & 3) != BLOSC_SHUFFLE) return 0;
+    case BLOSC2LZ_SPARSE:
+      if (typesize == 1 ? (tag & 7) != 0 : (tag & SHUFFLE_MASK) != BLOSC_SHUFFLE) return 0;
       return unpack_sparse(src, size, dest, len);
-    case ADAPT2_SEPARATED:
-      if ((tag & 3) != (typesize == 1 ? BLOSC_NOSHUFFLE : BLOSC_SHUFFLE)) return 0;
+    case BLOSC2LZ_SEPARATED:
+      if ((tag & SHUFFLE_MASK) != (typesize == 1 ? BLOSC_NOSHUFFLE : BLOSC_SHUFFLE)) return 0;
       return unpack_separated(src, size, dest, len, scratch);
-    case ADAPT2_PLANES:
-      if ((tag & 3) == BLOSC_BITSHUFFLE) return 0;
+    case BLOSC2LZ_PLANES:
+      if ((tag & SHUFFLE_MASK) == BLOSC_BITSHUFFLE) return 0;
       return unpack_planes(src, size, dest, len, typesize);
     default:
       return 0;
   }
+}
+
+int blosc2lz_decompress(const uint8_t* src, int size, uint8_t* dest, int len, int typesize,
+                        uint8_t* tmp, uint8_t* scratch) {
+  if (size <= 1) return BLOSC2_ERROR_DATA;
+  uint8_t tag = *src++;
+  int layout = tag & SHUFFLE_MASK;
+  bool delta = (tag & DELTA_FLAG) != 0;
+  int byte_layout = typesize == 1 ? BLOSC_NOSHUFFLE : BLOSC_SHUFFLE;
+  if ((tag & RESERVED_MASK) || (layout != byte_layout && layout != BLOSC_BITSHUFFLE) ||
+      (layout == BLOSC_BITSHUFFLE && delta)) {
+    return BLOSC2_ERROR_DATA;
+  }
+
+  bool fused = false;
+#ifdef BLOSC_FUSED_SHUFFLE_BYTEDELTA
+  fused = delta && layout == BLOSC_SHUFFLE && (typesize == 2 || typesize == 4 || typesize == 8) &&
+          shuffle_bytedelta_available();
+#endif
+  // The secondary codec or wrapper can still hold the input in scratch.
+  // Decode using only tmp and dest until the entire payload has been consumed.
+  uint8_t* planes = layout == BLOSC_NOSHUFFLE ? dest : tmp;
+  uint8_t* other = planes == dest ? tmp : dest;
+  uint8_t* decoded = delta && !fused ? other : planes;
+  int n = blosc2lz_decode_payload(tag, src, size - 1, decoded, len, typesize, decoded == tmp ? dest : tmp);
+  if (n != len) return BLOSC2_ERROR_DATA;
+  if (fused) {
+    return shuffle_bytedelta_backward(tmp, dest, len, typesize) ? len : BLOSC2_ERROR_FILTER_PIPELINE;
+  }
+  if (delta) bytedelta_backward(decoded, planes, len, (uint8_t)typesize, NULL, 0);
+  if (layout == BLOSC_BITSHUFFLE) {
+    return bitunshuffle(typesize, len, tmp, dest, scratch, BLOSC2_VERSION_FORMAT);
+  }
+  if (layout == BLOSC_SHUFFLE) return blosc2_unshuffle(typesize, len, tmp, dest);
+  return len;
 }

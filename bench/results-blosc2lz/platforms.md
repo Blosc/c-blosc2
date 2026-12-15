@@ -1,4 +1,6 @@
-# Adapt2 on the M4 Pro, Zen 4 and Raptor Lake
+# Blosc2LZ rANS measurements on the M4 Pro, Zen 4 and Raptor Lake
+
+These measurements cover the rANS optimizations through revision `32a94663`. They predate the sparse encoding changes. See the [benchmark guide](../blosc2lz.md) to measure the current codec.
 
 The best balance came from keeping the four-histogram encoder and choosing the decoder's table width at compile time. The x86-64 build uses a 16 KiB table and tests the updated state for refill. The M4 Pro keeps a 32 KiB table that supplies the refill threshold before the multiply finishes. Both consume a 64-bit load one 16-bit word at a time in lane order.
 
@@ -6,7 +8,7 @@ All 648 runs of the standard benchmark produced the same byte counts, block size
 
 ## Measuring the effect
 
-Each percentage is the median of the six real datasets' percentage changes. Each dataset contributes equally regardless of its byte count. The first two columns of gains compare the final version to the original Adapt2 implementation. The last column isolates the new decoder against the previously optimized version.
+Each percentage is the median of the six real datasets' percentage changes. Each dataset contributes equally regardless of its byte count. The first two columns of gains compare the final version to the original implementation. The last column isolates the new decoder against the previously optimized version.
 
 | CPU | Threads | Level | Encode vs original | Decode vs original | Decode vs previous |
 |---|---:|---:|---:|---:|---:|
@@ -63,9 +65,9 @@ Level 8 is the better starting point for these arrays. Level 9 leaves Qwen and G
 
 - The original implementation was `e6d34ac5`. The previous version was `864eb2b9`, which includes the four-state decoder in `3f7fb36c` and the optimized encoder. The final version was `32a94663`. The intervening `fc4cee38` fixes a Windows macro collision.
 - Release builds used Apple Clang 21 on the Mac, GCC 16.2 on the Ryzen 7 7800X3D, and GCC 15.2 on the Core i9-13900K. One-thread Linux measurements ran on CPU 0. All other runs were unpinned. The Clang check used Clang 23 on AMD and 21 on Intel for the codec objects only.
-- Runs use 8 MiB chunks, automatic 128 KiB full-chunk blocks, no outer filters and no splitting. Inputs came from `bench/adapt1/inputs.py` and were checked against its SHA-256 values. The level grid includes the three synthetic switch controls. These controls are excluded from the six-dataset medians.
+- Runs use 8 MiB chunks, automatic 128 KiB full-chunk blocks, no outer filters and no splitting. The [input script](../blosc2lz/inputs.py) verifies the six arrays against their SHA-256 hashes. The level grid includes the three synthetic switch controls. These controls are excluded from the six-dataset medians.
 - [levels.csv](levels.csv) contains the final standard benchmark, with a warmup then the median of three encode and five decode passes. [platforms.csv](platforms.csv) contains the paired results for levels 8 and 9. Its speed comparisons are factors, so 1.10 means 10% faster. The previous decoder is labeled `published` there.
-- The paired runner links three revisions of `adapt2.c` into one program. Each round varies execution order. Each rate is the median of five rounds at one thread and seven rounds at higher counts. Multithread rounds take the median of three passes. The runner compares encoded headers and payloads in logical block order and checks decoded bytes against the original input. Timing excludes these checks.
+- The paired runner links three revisions of the codec into one program. Each round varies execution order. Each rate is the median of five rounds at one thread and seven rounds at higher counts. Multithread rounds take the median of three passes. The runner compares encoded headers and payloads in logical block order and checks decoded bytes against the original input. Timing excludes these checks.
 - For one thread, the concatenated level 8 and 9 compressed chunks from all six inputs yielded the same SHA-256 digest on all three platforms, `98c275ea9136a7e3aaa843b21fabc89711e0104bd629f6b0026d9ec204967e16`.
 - The sweep also tried eight histograms, a variable shift in the encoder, a smaller table on all architectures, and several refill strategies. Eight histograms helped Zen 4 by about 2% at level 9 but failed to deliver consistent gains elsewhere. A uniform 16 KiB table with the shifting loop cost the M4 Pro about 3% at one thread in the four-input screen. These are measurements on three machines, with no attempt to infer results for untested CPU families.
 
@@ -75,21 +77,4 @@ The [initial M4 Pro sweep](summary.csv) covers 60 inputs before the rANS optimiz
 
 ## Reproducing the runs
 
-Extract [the replay archive](platform-evidence.tar.gz) into a temporary directory. Set `repo` to an absolute path to the Git checkout with the three revisions. Run the following in the temporary directory using Bash, CMake, GCC or Clang, Python with NumPy, and curl. Set `native` to the logical thread count. The example uses 16 on Linux. On the Mac use 12. The helper links against the default bundled dependencies.
-
-```bash
-mkdir src
-git -C "$repo" archive 32a94663 | tar -xf - -C src
-git -C "$repo" show e6d34ac5:blosc/adapt2.c > stock.c
-git -C "$repo" show 864eb2b9:blosc/adapt2.c > head.c
-cp src/blosc/adapt2.c chosen.c
-python3 src/bench/adapt1/inputs.py inputs --fetch
-cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON -DBUILD_BENCHMARKS=ON -DBUILD_EXAMPLES=OFF
-cmake --build build --parallel 8
-ln -s build/_deps deps
-native=16
-bash pair-run.sh "$native"
-bash official.sh "$native" > grid.csv
-```
-
-The archive includes the timing rows for the paired tests in `measurements/`. The columns are dataset, level, threads, operation, variant, round, input bytes, stored bytes, first block bytes and GB/s. The names `stock`, `head` and `chosen` correspond to the three revisions above. The archive excludes the input arrays, build products and source trees.
+The [timing archive](measurements.tar.gz) contains the original paired runs. The names `stock`, `head` and `chosen` correspond to `e6d34ac5`, `864eb2b9` and `32a94663`. The [original benchmark commit](https://github.com/Blosc/c-blosc2/commit/212df2d13fad7c290bce9ab0e71c3ca2ee05b871) contains the replay scripts and build instructions for those revisions.

@@ -1,4 +1,4 @@
-"""Generate Adapt1 controls locally. Pass --fetch to also get the six real arrays."""
+"""Generate synthetic controls locally. Pass --fetch to also get the six real arrays."""
 import argparse
 import gzip
 import hashlib

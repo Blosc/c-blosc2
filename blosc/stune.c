@@ -64,7 +64,7 @@ int blosc_stune_next_blocksize(blosc2_context *context) {
   int32_t nbytes = context->sourcesize;
   bool thread_aware = clevel > 0 && context->tuner_id == BLOSC_STUNE &&
                       (context->compcode == BLOSC_BLOSCLZ || context->compcode == BLOSC_LZ4 ||
-                       context->compcode == BLOSC_CODEC_ADAPT1 || context->compcode == BLOSC_CODEC_ADAPT2);
+                       context->compcode == BLOSC_BLOSC2LZ);
   // On reuse, the previous chunk's tuned size is not a user override.
   int32_t user_blocksize = thread_aware && context->auto_blocksize ? 0 : context->blocksize;
   int32_t blocksize = nbytes;
@@ -230,14 +230,7 @@ int split_block(blosc2_context *context, int32_t typesize, int32_t blocksize) {
   }
 
   int compcode = context->compcode;
-  if (compcode == BLOSC_CODEC_ADAPT2) return 0;
-  if (compcode == BLOSC_CODEC_ADAPT1) {
-    if (context->compcode_meta & BLOSC_ADAPT1_AUTO_SHUFFLE) {
-      return 0;  // A single stream tag describes the whole block's layout.
-    }
-    // Adapt1 shuffles internally and makes a separate decision per plane.
-    return typesize <= MAX_STREAMS && blocksize / typesize >= BLOSC_MIN_BUFFERSIZE;
-  }
+  if (compcode == BLOSC_BLOSC2LZ) return 0;
   if (compcode == BLOSC_CODEC_OPENZL) {
     // Never split blocks for OpenZL, as it has its own block mechanisms
     return 0;

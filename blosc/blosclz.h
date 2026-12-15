@@ -36,9 +36,9 @@ typedef struct {
 int blosclz_compress_state(int clevel, const void* input, int length,
                            void* output, int maxout, blosclz_state* state);
 
-/* Adapt2 uses the level-9 parser with a distinct long-token format. */
-int blosc2lz_compress(const void* input, int length, void* output, int maxout, blosclz_state* state);
-int blosc2lz_decompress(const void* input, int length, void* output, int maxout);
+/* Internal extended tokens for the Blosc2LZ pipeline, using the level-9 parser. */
+int blosclz_compress_extended(const void* input, int length, void* output, int maxout, blosclz_state* state);
+int blosclz_decompress_extended(const void* input, int length, void* output, int maxout);
 
 /**
   Compress a block of data in the input buffer and returns the size of

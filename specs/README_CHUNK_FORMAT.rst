@@ -107,7 +107,8 @@ for encoding blocks with a filter pipeline::
     :``4``:
         ``zstd``
     :``5``:
-        Reserved
+        ``blosc2lz`` (codec ID 6, format version 1). Uses the extended header,
+        one stream per block, zero codec metadata and no outer filters.
     :``6``:
         The compressor is defined in the user-defined codec slot (see below).
     :``7``:

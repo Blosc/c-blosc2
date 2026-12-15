@@ -47,53 +47,48 @@ int main(void) {
   int dsize = SIZE * sizeof(float), csize;
   int16_t nthreads, pnthreads;
   int i;
-  char* compressors[] = {"blosclz", "lz4", "lz4hc", "zlib", "zstd"};
-  int ccode, rcode;
+  const char* compressors[] = {"blosclz", "lz4", "lz4hc", "zlib", "zstd", "blosc2lz"};
+  int rcode;
 
   for (i = 0; i < SIZE; i++) {
     data[i] = i;
   }
 
-  /* Register the filter with the library */
   printf("Blosc version info: %s (%s)\n",
          BLOSC2_VERSION_STRING, BLOSC2_VERSION_DATE);
 
   /* Initialize the Blosc compressor */
-  blosc_init();
+  blosc2_init();
 
   nthreads = 4;
-  pnthreads = blosc_set_nthreads(nthreads);
+  pnthreads = blosc2_set_nthreads(nthreads);
   printf("Using %d threads (previously using %d)\n", nthreads, pnthreads);
 
-  /* Tell Blosc to use some number of threads */
-  for (ccode = 0; ccode < 5; ccode++) {
+  for (size_t ccode = 0; ccode < sizeof(compressors) / sizeof(compressors[0]); ccode++) {
 
-    rcode = blosc_set_compressor(compressors[ccode]);
+    rcode = blosc1_set_compressor(compressors[ccode]);
     if (rcode < 0) {
-      printf("Error setting %s compressor.  It really exists?",
-             compressors[ccode]);
-      return rcode;
+      printf("Skipping unavailable compressor %s\n", compressors[ccode]);
+      continue;
     }
     printf("Using %s compressor\n", compressors[ccode]);
 
-    /* Compress with clevel=5 and shuffle active  */
-    csize = blosc_compress(5, 1, sizeof(float), isize, data, data_out, osize);
-    if (csize < 0) {
+    /* Blosc2LZ chooses its own shuffle per block. */
+    int shuffle = rcode == BLOSC_BLOSC2LZ ? BLOSC_NOSHUFFLE : BLOSC_SHUFFLE;
+    csize = blosc2_compress(5, shuffle, sizeof(float), data, isize, data_out, osize);
+    if (csize <= 0) {
       printf("Compression error.  Error code: %d\n", csize);
-      return csize;
+      return 1;
     }
 
     printf("Compression: %d -> %d (%.1fx)\n", isize, csize, (1. * isize) / csize);
 
     /* Decompress  */
-    dsize = blosc_decompress(data_out, data_dest, dsize);
-    if (dsize < 0) {
+    dsize = blosc2_decompress(data_out, csize, data_dest, isize);
+    if (dsize != isize) {
       printf("Decompression error.  Error code: %d\n", dsize);
-      return dsize;
+      return 1;
     }
-
-    /* After using it, destroy the Blosc environment */
-    blosc_destroy();
 
     for (i = 0; i < SIZE; i++) {
       if (data[i] != data_dest[i]) {
@@ -105,5 +100,6 @@ int main(void) {
     printf("Successful roundtrip!\n");
   }
 
+  blosc2_destroy();
   return 0;
 }

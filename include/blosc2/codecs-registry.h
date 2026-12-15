@@ -42,18 +42,6 @@ enum {
     BLOSC_CODEC_HTJ2K = 40,
     //!< High Throughput JPEG 2000 compressor plugin.
     //!< See https://github.com/Blosc/blosc2_htj2k
-    BLOSC_CODEC_ADAPT1 = 42,  //!< Experimental per-stream filtering. Clear all outer filters.
-    BLOSC_CODEC_ADAPT2 = 43,  //!< Experimental unsplit adaptive codec. Clear all outer filters.
-};
-
-// Experimental Adapt1 compcode_meta values. Zero defaults to BloscLZ.
-enum {
-    BLOSC_ADAPT1_BLOSCLZ = 1,
-    BLOSC_ADAPT1_LZ4 = 2,
-    BLOSC_ADAPT1_BITSHUFFLE = 4,
-    BLOSC_ADAPT1_NEVER_DELTA = 8,
-    BLOSC_ADAPT1_ALWAYS_DELTA = 16,
-    BLOSC_ADAPT1_AUTO_SHUFFLE = 32,  //!< Unsplit only. Select the transpose per block.
 };
 
 void register_codecs(void);
