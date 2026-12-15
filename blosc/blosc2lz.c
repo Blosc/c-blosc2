@@ -277,7 +277,7 @@ static inline int pack_gaps(const uint8_t* src, int len, uint8_t* out, int cap, 
 // Separating positions from values exposes repeated label transitions even
 // when adjacent rows have different run lengths. Equal lengths mean raw data.
 static int store_sparse_stream(const uint8_t* src, int len, uint8_t* out, blosclz_state* state) {
-  int n = len >= 16 ? blosclz_compress_extended(src, len, out, len - 1, state) : 0;
+  int n = len >= 16 ? blosclz_compress_extended(9, src, len, out, len - 1, state) : 0;
   if (n > 0) return n;
   memcpy(out, src, len);
   return len;
@@ -606,7 +606,7 @@ static int pack_planes(const uint8_t* src, int stride, int planes, uint8_t* out,
     // Entropy coding targets skewed bytes without long runs.
     bool entropy = stats.symbols >= 2 && stats.symbols < 135 && stats.repeats < 220;
     int n = entropy ? rans_encode(src, stride, out + pos, space) :
-                      blosclz_compress_extended(src, stride, out + pos, space, state);
+                      blosclz_compress_extended(9, src, stride, out + pos, space, state);
     header[0] = entropy ? PLANE_RANS : PLANE_LZ;
     // Sparse planes can beat either encoder. Only keep a strictly smaller payload.
     if (stats.zeros >= 224 && stats.zeros < 256 && (!n || n > stride / 128)) {
@@ -719,12 +719,6 @@ int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len
   const uint8_t* filtered = filter_bytes(transposed, len, typesize, probe, layout, scratch, &tag);
   if (!worker->blosclz_state) worker->blosclz_state = calloc(1, sizeof(blosclz_state));
   blosclz_state* state = worker->blosclz_state;
-  if (level <= 5) {
-    dest[0] = (uint8_t)((BLOSC2LZ_BLOSCLZ << CODEC_SHIFT) | tag);
-    int n = state ? blosclz_compress_state(inner, filtered, len, dest + 1, cap - 1, state) :
-                    blosclz_compress(inner, filtered, len, dest + 1, cap - 1, worker->parent_context);
-    return n > 0 ? n + 1 : n;
-  }
   if (!state) return BLOSC2_ERROR_MEMORY_ALLOC;
 
   // Only try an early exit when the desired byte layout is already available.
@@ -740,7 +734,7 @@ int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len
   }
 
   // The actual LZ result limits the work and the byte budget of later attempts.
-  int best = blosclz_compress_extended(filtered, len, dest + 1, cap - 1, state);
+  int best = blosclz_compress_extended(inner, filtered, len, dest + 1, cap - 1, state);
   dest[0] = (uint8_t)((BLOSC2LZ_EXTENDED_LZ << CODEC_SHIFT) | tag);
   if (level < 7 || stride < 256 || len % typesize != 0) return best ? best + 1 : 0;
 
@@ -837,8 +831,6 @@ int blosc2lz_decode_payload(uint8_t tag, const uint8_t* src, int size, uint8_t* 
                             int typesize, uint8_t* scratch) {
   if (size <= 0 || len <= 0 || typesize <= 0) return 0;
   switch (tag >> CODEC_SHIFT) {
-    case BLOSC2LZ_BLOSCLZ:
-      return blosclz_decompress(src, size, dest, len);
     case BLOSC2LZ_EXTENDED_LZ:
       return blosclz_decompress_extended(src, size, dest, len);
     case BLOSC2LZ_PALETTE:

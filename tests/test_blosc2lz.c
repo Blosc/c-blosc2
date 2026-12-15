@@ -114,6 +114,11 @@ static void check_auto_shuffle(void) {
   blosc2_free_ctx(cc);
 
   // The secondary decoder and postfilter both need scratch during this round trip.
+  // Vary the step every 16 elements so the encoded matches repeat enough for LZ4.
+  for (int i = 0; i < B / 2; ++i) {
+    int step = i / 16;
+    input[2 * i] = (uint8_t)(step * (step + 1) / 2);
+  }
   cp.second_codec = BLOSC2_SECOND_CODEC_LZ4;
   blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
   blosc2_postfilter_params postparams = {0};
@@ -295,7 +300,7 @@ static void check_tag(int level, int mode) {
     tag[1] = 255;
     CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) < 0);
   }
-  const uint8_t bad[] = {0, 3, 0x10, 0x1e, 0x38, 0x80};
+  const uint8_t bad[] = {0, 3, 0x08, 0x10, 0x1e, 0x38, 0x80};
   for (size_t i = 0; i < sizeof(bad); ++i) {
     *tag = bad[i];
     CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) < 0);
@@ -364,7 +369,7 @@ static void check_separated_payload(void) {
   static blosclz_state state;
   payload[6] = 255;
   memset(input, 42, VALUES);
-  int n = blosclz_compress_extended(input, VALUES, payload + 6 + GAPS, VALUES, &state);
+  int n = blosclz_compress_extended(9, input, VALUES, payload + 6 + GAPS, VALUES, &state);
   CHECK(n > 0 && n + 6 < VALUES);
   int size = 6 + GAPS + n;
   CHECK(blosc2lz_decode_payload(tag, payload, size, output, SIZE, 1, tmp) == SIZE);
@@ -471,14 +476,32 @@ static void check_tokens(void) {
   static blosclz_state state;
   // Cross the literal limit and multiple 16-bit match extensions.
   for (int i = 0; i < N; ++i) input[i] = i < 70000 ? random_byte() : 42;
-  int n = blosclz_compress_extended(input, N, buf, N, &state);
-  CHECK(n > 0 && n < 71000);
-  CHECK(blosclz_decompress_extended(buf, n, output, N) == N && !memcmp(input, output, N));
-  CHECK(blosclz_decompress_extended(buf, n, output, N - 1) == 0);
-  CHECK(blosclz_decompress_extended(buf, n - 1, output, N) != N);
-  CHECK(blosclz_compress_extended(input, N, buf, n - 1, &state) == 0);
-  const uint8_t literal[] = {0x3f, 255, 0};
-  const uint8_t match[] = {0x20, 42, 0xe0, 255, 255, 255, 0};
+  for (int level = 1; level <= 9; level += 2) {
+    int n = blosclz_compress_extended(level, input, N, buf, N, &state);
+    CHECK(n > 0 && n < 71000);
+    CHECK(blosclz_decompress_extended(buf, n, output, N) == N && !memcmp(input, output, N));
+    CHECK(blosclz_decompress_extended(buf, n, output, N - 1) == 0);
+    CHECK(blosclz_decompress_extended(buf, n - 1, output, N) != N);
+    CHECK(blosclz_compress_extended(level, input, N, buf, n - 1, &state) == 0);
+  }
+  // The random prefix is a single literal run. Check both length boundaries.
+  const int lengths[] = {31, 32, 63, 64, 318, 319};
+  for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); ++i) {
+    int len = lengths[i];
+    int n = blosclz_compress_extended(9, input, len, buf, N, &state);
+    CHECK(n == len + (len < 64 ? 1 : len < 319 ? 2 : 4));
+    CHECK(blosclz_decompress_extended(buf, n, output, len) == len && !memcmp(input, output, len));
+    CHECK(!blosclz_decompress_extended(buf, n - 1, output, len));
+  }
+  // The last one-byte length (264) and first two-byte length (265) at distance one.
+  const uint8_t boundary[] = {0x40, 42, 0xe0, 255, 0, 0x60, 0, 0, 0, 0, 43};
+  memset(input, 42, 530);
+  input[530] = 43;
+  CHECK(blosclz_decompress_extended(boundary, sizeof(boundary), output, 531) == 531);
+  CHECK(!memcmp(input, output, 531));
+  CHECK(!blosclz_decompress_extended(boundary, sizeof(boundary), output, 529));
+  const uint8_t literal[] = {0x7f, 255, 0};
+  const uint8_t match[] = {0x40, 42, 0x60, 255, 255, 0};
   CHECK(!blosclz_decompress_extended(literal, sizeof(literal), output, N));
   CHECK(!blosclz_decompress_extended(match, sizeof(match), output, N));
   const uint8_t palette[] = {3, 11, 12, 13, 3};
@@ -497,8 +520,7 @@ int main(void) {
   check_auto_blocksize(5, 12, 128);
   check_auto_blocksize(9, 16, 64);
   check_tokens();
-  for (int level = 1; level <= 5; ++level) check_tag(level, BLOSC2LZ_BLOSCLZ);
-  check_tag(6, BLOSC2LZ_EXTENDED_LZ);
+  for (int level = 1; level <= 6; ++level) check_tag(level, BLOSC2LZ_EXTENDED_LZ);
   check_tag(7, BLOSC2LZ_PALETTE);
   check_tag(7, BLOSC2LZ_SPARSE);
   check_tag(8, BLOSC2LZ_PLANES);

@@ -1,6 +1,6 @@
 # Blosc2LZ
 
-Blosc2LZ is a built-in adaptive codec. It chooses byte shuffle, byte shuffle with ByteDelta, or bitshuffle for each block. Each block has one stream. Raw blocks stay in input order. At higher levels an internal LZ encoder uses the BloscLZ level 9 match search with extended lengths for long literals and matches.
+Blosc2LZ is a built-in adaptive codec. It chooses byte shuffle, byte shuffle with ByteDelta, or bitshuffle for each block. Each block has one stream. Raw blocks stay in input order. All levels use the same internal LZ format with extended lengths for long literals and matches.
 
 Select `"blosc2lz"` or `BLOSC_BLOSC2LZ` (codec ID 6). The Blosc2 chunk header uses compressor format 5 and codec version 1.
 
@@ -19,11 +19,13 @@ blosc2_context *cc = blosc2_create_cctx(cp);
 
 Clear the default shuffle filter as shown above and leave metadata at zero. The codec rejects outer filters, prefilters and forced splitting. Leave `blocksize` at zero for automatic sizing. Decompression needs no level setting.
 
+Blosc2LZ shares the match search with BloscLZ. It repurposes two control codes left unused by the six-byte minimum match. One allows a single header byte to describe up to 63 literal bytes. The other selects a 16-bit length for matches of 265 bytes or more, saving an escape byte.
+
 | Level | Encoder |
 |---|---|
 | 0 | Existing Blosc copy path |
-| 1–5 | BloscLZ levels 1, 3, 5, 7 and 9 respectively, with the outer level controlling filter sampling |
-| 6 | Extended LZ tokens with the level 9 filter probe |
+| 1–5 | LZ search levels 1, 3, 5, 7 and 9 respectively, with the outer level controlling filter sampling |
+| 6 | Level 9 LZ search with the larger level 9 filter sample |
 | 7 | Also try sparse gaps on whole blocks and a packed palette on one-byte elements |
 | 8 | Also try separate gap and value streams. Try independent byte planes, including sparse signed steps, if the best payload still exceeds 75% of the block |
 | 9 | Keep the separated streams and extend the plane retry to payloads over 25% of the block |
@@ -75,3 +77,11 @@ echo "$work"
 ```
 
 The harness takes the element width, raw file, threads, trial-order seed and chunk size in KiB. Use `u8` for one-byte data. It runs all nine levels, warms up both directions and checks decoded bytes. Rates are median decimal GB/s of original data over three encode and five decode passes. Compare the median across seeds per level and input. The CSV's first field identifies the width argument, so keep the input name in the filename.
+
+## Internal LZ comparison
+
+The [paired measurements](results-blosc2lz/internal-lz.csv) compare revision `d7d3a3fd` with the internal LZ format at all levels. Both builds used 8 MiB chunks, automatic block sizing and no outer filters. The six real inputs above ran at one thread and at full concurrency on each CPU. The x86 single-thread runs used CPU 0.
+
+Each real input and level has six alternating pairs. Single-thread timings alternated the two libraries in one process. Full-thread timings used separate benchmark processes with matching seeds. The `check` columns give a second full-thread measurement with 20 pairs in one process. The `long` columns cover selected cases, including all full-thread slowdowns of at least 5% in either run, with at least 512 MiB processed per timing. Rates are medians. Percentage changes are medians of paired changes, so they can differ from the change between the two displayed rates.
+
+The synthetic rows use 8 MiB of one-byte elements and 16 single-thread pairs. `runN` repeats each random byte N times. `litN` alternates N random bytes with 96 zero bytes. These stress the match and literal length boundaries. For example, `lit64` at level 1 improved ratio by 1.38% and reduced decode speed by 24.7% on M4 Pro, 7.2% on Zen 4 and 0.5% on the i9-13900K.

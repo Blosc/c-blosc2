@@ -36,8 +36,9 @@ typedef struct {
 int blosclz_compress_state(int clevel, const void* input, int length,
                            void* output, int maxout, blosclz_state* state);
 
-/* Internal extended tokens for the Blosc2LZ pipeline, using the level-9 parser. */
-int blosclz_compress_extended(const void* input, int length, void* output, int maxout, blosclz_state* state);
+/* Blosc2LZ uses the same match search with extended tokens at every level. */
+int blosclz_compress_extended(int clevel, const void* input, int length,
+                              void* output, int maxout, blosclz_state* state);
 int blosclz_decompress_extended(const void* input, int length, void* output, int maxout);
 
 /**
