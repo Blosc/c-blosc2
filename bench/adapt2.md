@@ -25,13 +25,17 @@ Leave metadata at zero. The codec rejects outer filters, prefilters and forced s
 | 0 | Existing Blosc copy path |
 | 1–5 | BloscLZ levels 1, 3, 5, 7 and 9 respectively, with the outer level controlling filter sampling |
 | 6 | Blosc2LZ with the level 9 filter probe |
-| 7 | Also try a packed palette or sparse gaps on one-byte elements |
-| 8 | Also try independent byte planes if the best payload still exceeds 75% of the block |
+| 7 | Also try sparse gaps on whole blocks and a packed palette on one-byte elements |
+| 8 | Also try independent byte planes, including sparse signed steps, if the best payload still exceeds 75% of the block |
 | 9 | Extend the same retry to payloads over 25% of the block |
 
 At levels 7–9 each candidate must beat the best actual payload size. A histogram alone misses patterns such as a repeating tile of random bytes. The one-byte probe looks at the original data before differencing can turn an isolated nonzero into two changes. It samples four spans of 64 bytes, tries sparse encoding at 205 or more zeros and otherwise tries a palette at 16 or fewer symbols.
 
+For multi-byte elements, a Blosc2LZ payload at most 25% of the input leaves room to try sparse encoding where the plane retry would normally stop. Four windows of 32 elements estimate how many nonzero bytes remain with and without ByteDelta. If at least seven eighths of the bytes would be zero, Adapt2 tries the sparser layout across the concatenated byte planes. Each nonzero is stored as a gap and a value, with a continuation for every 255 zeros. The sparse payload can also be tried when the caller's output buffer was too small for the initial LZ result.
+
 The plane alternative uses byte shuffle and the adaptive ByteDelta probe even if the first pass selected bitshuffle. Each complete plane with 256 to 16,777,215 bytes gets the same four-window sample. With 2–134 observed symbols and fewer than 220 equal adjacent pairs it tries standalone rANS. Other planes try Blosc2LZ. Either can fall back to raw bytes. The rANS implementation uses four interleaved states, 12-bit probabilities and 16-bit refills. It has no Zstd dependency.
+
+Planes with 224–255 zeros in the sample can also try signed steps. A single byte encodes a gap of up to 126 zeros followed by +1 or −1. A zero token skips 127 zeros. Token 255 introduces a gap byte and another nonzero value. Both sparse formats omit trailing zeros.
 
 ## Reproduce the six real inputs
 
