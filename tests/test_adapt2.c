@@ -118,13 +118,61 @@ static void check_sparse_blocks(void) {
       CHECK(cc);
       int n = blosc2_compress_ctx(cc, input, SIZE, buf, sizeof(buf));
       CHECK(n > 0 && n < SIZE);
+      int mode = level == 7 ? ADAPT2_SPARSE : ADAPT2_SEPARATED;
       CHECK(buf[BLOSC_EXTENDED_HEADER_LENGTH + 8] ==
-            ((ADAPT2_SPARSE << 3) | BLOSC_SHUFFLE | (delta << 2)));
+            ((mode << 3) | BLOSC_SHUFFLE | (delta << 2)));
       CHECK(blosc2_compress_ctx(cc, input, SIZE, buf, n) == n);
       CHECK(blosc2_decompress(buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
       blosc2_free_ctx(cc);
     }
   }
+}
+
+static void check_separated_bytes(void) {
+  enum { SIZE = 65536 };
+  for (int delta = 0; delta <= 1; ++delta) {
+    for (int i = 0; i < SIZE; ++i) {
+      input[i] = delta ? (uint8_t)(i / 48) : (i % 32 != 1 ? 0 : (random_byte() | 1));
+    }
+    for (int level = 8; level <= 9; ++level) {
+      blosc2_cparams cp = params(level, 1);
+      cp.blocksize = SIZE;
+      blosc2_context* cc = blosc2_create_cctx(cp);
+      CHECK(cc);
+      int n = blosc2_compress_ctx(cc, input, SIZE, buf, sizeof(buf));
+      CHECK(n > 0 && n < SIZE);
+      CHECK(buf[BLOSC_EXTENDED_HEADER_LENGTH + 8] == ((ADAPT2_SEPARATED << 3) | (delta << 2)));
+      CHECK(blosc2_compress_ctx(cc, input, SIZE, buf, n) == n);
+      CHECK(blosc2_decompress(buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
+      blosc2_free_ctx(cc);
+    }
+  }
+}
+
+static void check_separated_payload(void) {
+  // Raw gaps, one continuation and 129 compressed values. Exercise both
+  // four-value groups and the scalar tail, including an exact final position.
+  enum { VALUES = 129, GAPS = VALUES + 1, SIZE = VALUES + 255 };
+  const uint8_t tag = ADAPT2_SEPARATED << 3;
+  uint8_t payload[6 + GAPS + VALUES] = {GAPS, 0, VALUES, 0, GAPS, 0};
+  uint8_t tmp[SIZE];
+  static blosclz_state state;
+  payload[6] = 255;
+  memset(input, 42, VALUES);
+  int n = blosc2lz_compress(input, VALUES, payload + 6 + GAPS, VALUES, &state);
+  CHECK(n > 0 && n + 6 < VALUES);
+  int size = 6 + GAPS + n;
+  CHECK(adapt2_decode_payload(tag, payload, size, output, SIZE, 1, tmp) == SIZE);
+  for (int i = 0; i < SIZE; ++i) CHECK(output[i] == (i < 255 ? 0 : 42));
+  CHECK(!adapt2_decode_payload(tag, payload, size, output, SIZE - 1, 1, tmp));
+  CHECK(!adapt2_decode_payload(tag, payload, size - 1, output, SIZE, 1, tmp));
+  CHECK(!adapt2_decode_payload(tag, payload, 5, output, SIZE, 1, tmp));
+  payload[7] = 255;  // More continuations than the declared lengths allow.
+  CHECK(!adapt2_decode_payload(tag, payload, size, output, SIZE, 1, tmp));
+  payload[6] = payload[7] = 0;  // One gap left over.
+  CHECK(!adapt2_decode_payload(tag, payload, size, output, SIZE, 1, tmp));
+  payload[4] = 0;
+  CHECK(!adapt2_decode_payload(tag, payload, size, output, SIZE, 1, tmp));
 }
 
 static void check_sparse_planes(void) {
@@ -161,15 +209,15 @@ static void check_sparse_planes(void) {
   const uint8_t tag = ADAPT2_PLANES << 3;
   // Gap 126, then 127, then an escaped value.
   uint8_t plane[] = {3, 6, 0, 0, 253, 0, 2, 255, 0, 42};
-  CHECK(adapt2_decode_payload(tag, plane, sizeof(plane), output, 256, 1) == 256);
+  CHECK(adapt2_decode_payload(tag, plane, sizeof(plane), output, 256, 1, NULL) == 256);
   CHECK(output[126] == 1 && output[254] == 255 && output[255] == 42);
-  CHECK(!adapt2_decode_payload(tag, plane, sizeof(plane), output, 255, 1));
+  CHECK(!adapt2_decode_payload(tag, plane, sizeof(plane), output, 255, 1, NULL));
   plane[8] = 127;
-  CHECK(!adapt2_decode_payload(tag, plane, sizeof(plane), output, 256, 1));
+  CHECK(!adapt2_decode_payload(tag, plane, sizeof(plane), output, 256, 1, NULL));
   plane[1] = 4;
-  CHECK(!adapt2_decode_payload(tag, plane, 8, output, 256, 1));
+  CHECK(!adapt2_decode_payload(tag, plane, 8, output, 256, 1, NULL));
   plane[1] = 2;
-  CHECK(!adapt2_decode_payload(tag, plane, 6, output, 256, 1));
+  CHECK(!adapt2_decode_payload(tag, plane, 6, output, 256, 1, NULL));
 }
 
 static void check_rans_refills(void) {
@@ -182,12 +230,12 @@ static void check_rans_refills(void) {
     0, 248, 0, 0, 0, 248, 0, 0
   };
   const uint8_t tag = ADAPT2_PLANES << 3;
-  CHECK(adapt2_decode_payload(tag, plane, sizeof(plane), output, 67, 1) == 67);
+  CHECK(adapt2_decode_payload(tag, plane, sizeof(plane), output, 67, 1, NULL) == 67);
   for (int i = 0; i < 67; ++i) CHECK(output[i] == (i & 1));
   // Truncate inside the plane, keeping the outer length consistent.
   for (int missing = 1; missing <= 8; ++missing) {
     --plane[1];
-    CHECK(!adapt2_decode_payload(tag, plane, sizeof(plane) - missing, output, 67, 1));
+    CHECK(!adapt2_decode_payload(tag, plane, sizeof(plane) - missing, output, 67, 1, NULL));
   }
 }
 
@@ -230,8 +278,8 @@ static void check_tokens(void) {
   CHECK(!blosc2lz_decompress(match, sizeof(match), output, N));
   const uint8_t palette[] = {3, 11, 12, 13, 3};
   const uint8_t sparse[] = {255, 255};
-  CHECK(!adapt2_decode_payload(ADAPT2_PALETTE << 3, palette, sizeof(palette), output, 4, 1));
-  CHECK(!adapt2_decode_payload(ADAPT2_SPARSE << 3, sparse, sizeof(sparse), output, N, 1));
+  CHECK(!adapt2_decode_payload(ADAPT2_PALETTE << 3, palette, sizeof(palette), output, 4, 1, NULL));
+  CHECK(!adapt2_decode_payload(ADAPT2_SPARSE << 3, sparse, sizeof(sparse), output, N, 1, NULL));
 }
 
 int main(void) {
@@ -248,6 +296,8 @@ int main(void) {
   check_plane_budget();
   check_sparse_blocks();
   check_sparse_planes();
+  check_separated_bytes();
+  check_separated_payload();
   const int widths[] = {1, 2, 3, 4, 8};
   for (size_t i = 0; i < sizeof(widths) / sizeof(*widths); ++i) {
     check_levels(widths[i], 1);

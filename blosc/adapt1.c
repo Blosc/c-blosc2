@@ -206,7 +206,8 @@ int adapt_decode(const uint8_t* src, int n, uint8_t* dest, int len, int planes,
       break;
     default:
       if (!adapt2) return BLOSC2_ERROR_DATA;
-      size = adapt2_decode_payload(tag, src, n - 1, decoded, len, planes);
+      // The buffer not receiving the decoded bytes is free until undelta.
+      size = adapt2_decode_payload(tag, src, n - 1, decoded, len, planes, delta ? dest : tmp);
       break;
   }
   if (size != len) {

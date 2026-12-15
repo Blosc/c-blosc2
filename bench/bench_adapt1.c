@@ -50,7 +50,7 @@ static void inspect(const uint8_t* p, int stored, int size, int block, trial t, 
         if (t.pipeline >= LOCAL) {
           int mode = p[off] >> 3;
           if (t.codec == BLOSC_CODEC_ADAPT2 && t.level >= 6) {
-            int limit = t.level == 6 ? ADAPT2_BLOSC2LZ : t.level == 7 ? ADAPT2_SPARSE : ADAPT2_PLANES;
+            int limit = t.level == 6 ? ADAPT2_BLOSC2LZ : t.level == 7 ? ADAPT2_SPARSE : ADAPT2_SEPARATED;
             CHECK(mode >= ADAPT2_BLOSC2LZ && mode <= limit);
           }
           else {

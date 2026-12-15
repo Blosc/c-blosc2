@@ -103,9 +103,13 @@ static inline uint64_t nonzero_mask(const uint8_t* src, int n) {
 }
 
 // Unsigned pairs store a gap and a value. Signed steps fold +1 or -1 into
-// the gap byte and escape other values. Both formats omit trailing zeros.
-static inline int pack_gaps(const uint8_t* src, int len, uint8_t* out, int cap, bool steps) {
+// the gap byte and escape other values. With nvalues, write values separately
+// at out + cap and return the gap byte count. Both streams share the budget.
+static inline int pack_gaps(const uint8_t* src, int len, uint8_t* out, int cap, bool steps,
+                            int* nvalues) {
   int pos = 0, start = 0, span = steps ? 127 : 255;
+  uint8_t* values = nvalues ? out + cap : NULL;
+  int count = 0;
   for (int off = 0; off < len;) {
     int width = len - off < 16 ? len - off : 16;
     uint64_t bits = nonzero_mask(src + off, width);
@@ -134,12 +138,120 @@ static inline int pack_gaps(const uint8_t* src, int len, uint8_t* out, int cap, 
         if (cap - pos < (steps ? 3 : 2)) return 0;
         if (steps) out[pos++] = 255;
         out[pos++] = (uint8_t)gap;
-        out[pos++] = x;
+        if (nvalues) {
+          values[count++] = x;
+          --cap;
+        }
+        else {
+          out[pos++] = x;
+        }
       }
     }
     off += width;
   }
+  if (nvalues) *nvalues = count;
   return pos;
+}
+
+// Separating positions from values exposes repeated label transitions even
+// when adjacent rows have different run lengths. Equal lengths mean raw data.
+static int store_sparse_stream(const uint8_t* src, int len, uint8_t* out, blosclz_state* state) {
+  int n = len >= 16 ? blosc2lz_compress(src, len, out, len - 1, state) : 0;
+  if (n > 0) return n;
+  memcpy(out, src, len);
+  return len;
+}
+
+enum { SEPARATED_HEADER = 6 };
+
+// Each half of the workspace can hold limit bytes. The destination needs
+// room for the original pairs plus the header, even if neither stream shrinks.
+static int pack_separated(const uint8_t* src, int len, int limit, uint8_t* workspace,
+                          uint8_t* out, blosclz_state* state, bool early) {
+  int nvalues = 0;
+  int ngaps = pack_gaps(src, len, workspace, limit, false, &nvalues);
+  int raw = ngaps + nvalues;
+  if (!nvalues || ngaps > UINT16_MAX || raw < 64) return 0;
+  // Skipping full-block LZ requires both sparse input and a clear saving.
+  if (early && raw > len / 6) return 0;
+
+  uint8_t* payload = out + SEPARATED_HEADER;
+  int stored = store_sparse_stream(workspace, ngaps, payload, state);
+  int size = SEPARATED_HEADER + stored +
+             store_sparse_stream(workspace + limit, nvalues, payload + stored, state);
+  if (size >= raw || (early && size > raw - raw / 8)) return 0;
+
+  // Three little-endian lengths. The remaining bytes hold the value stream.
+  out[0] = (uint8_t)ngaps;
+  out[1] = (uint8_t)(ngaps >> 8);
+  out[2] = (uint8_t)nvalues;
+  out[3] = (uint8_t)(nvalues >> 8);
+  out[4] = (uint8_t)stored;
+  out[5] = (uint8_t)(stored >> 8);
+  return size;
+}
+
+static const uint8_t* read_sparse_stream(const uint8_t* src, int size, uint8_t* tmp, int len) {
+  if (size == len) return src;
+  if (size > len || blosc2lz_decompress(src, size, tmp, len) != len) return NULL;
+  return tmp;
+}
+
+static inline bool has_zero_byte(uint32_t x) {
+  return ((x - 0x01010101u) & ~x & 0x80808080u) != 0;
+}
+
+static int unpack_separated(const uint8_t* src, int size, uint8_t* out, int len, uint8_t* tmp) {
+  if (size <= SEPARATED_HEADER || !tmp || tmp == out) return 0;
+  int ngaps = src[0] | (src[1] << 8);
+  int nvalues = src[2] | (src[3] << 8);
+  int stored = src[4] | (src[5] << 8);
+  if (!nvalues || nvalues > ngaps || ngaps + nvalues > len || size >= ngaps + nvalues ||
+      !stored || stored >= size - SEPARATED_HEADER) return 0;
+  src += SEPARATED_HEADER;
+  const uint8_t* gaps = read_sparse_stream(src, stored, tmp, ngaps);
+  const uint8_t* values = read_sparse_stream(src + stored, size - SEPARATED_HEADER - stored,
+                                              tmp + ngaps, nvalues);
+  if (!gaps || !values) return 0;
+
+  memset(out, 0, len);
+  int pos = 0;
+  // Reserve one terminating gap byte per remaining value. Only a 255
+  // continuation may consume an extra byte.
+  int extra = ngaps - nvalues;
+  while (nvalues > 0) {
+    if (nvalues >= 4) {
+      uint32_t g, v;
+      memcpy(&g, gaps, sizeof(g));
+      if (!has_zero_byte(~g)) {
+        // Four ordinary gaps need only one bounds check.
+        memcpy(&v, values, sizeof(v));
+        int a = gaps[0], b = a + 1 + gaps[1], c = b + 1 + gaps[2], d = c + 1 + gaps[3];
+        if (has_zero_byte(v) || d >= len - pos) return 0;
+        out[pos + a] = values[0];
+        out[pos + b] = values[1];
+        out[pos + c] = values[2];
+        out[pos + d] = values[3];
+        pos += d + 1;
+        gaps += 4;
+        values += 4;
+        nvalues -= 4;
+        continue;
+      }
+    }
+    int gap = *gaps++;
+    if (gap >= len - pos) return 0;
+    pos += gap;
+    if (gap == 255) {
+      if (!extra) return 0;
+      --extra;
+      continue;
+    }
+    if (!*values) return 0;
+    out[pos++] = *values++;
+    --nvalues;
+  }
+  return extra == 0 ? len : 0;
 }
 
 static int unpack_sparse(const uint8_t* src, int size, uint8_t* out, int len) {
@@ -377,7 +489,7 @@ static int pack_planes(const uint8_t* src, int stride, int planes, uint8_t* out,
     header[0] = entropy ? PLANE_RANS : PLANE_LZ;
     // Sparse planes can beat either encoder. Only keep a strictly smaller payload.
     if (stats.zeros >= 224 && stats.zeros < 256 && (!n || n > stride / 128)) {
-      int m = pack_gaps(src, stride, trial, n ? n - 1 : space, true);
+      int m = pack_gaps(src, stride, trial, n ? n - 1 : space, true, NULL);
       if (m) {
         memcpy(out + pos, trial, m);
         n = m;
@@ -447,6 +559,21 @@ static bool probe_sparse(const uint8_t* src, int stride, int typesize, bool* del
   return (*delta ? changes : nonzero) * 8 <= SAMPLE_WINDOWS * PAIRS_PER_WINDOW * typesize;
 }
 
+// Allow raw pairs up to a quarter of a block even when the final payload
+// must be smaller. The second half of tmp4 holds the trial if LZ already
+// occupies dest or the caller supplied an exact-size output buffer.
+static int try_separated(struct thread_context* worker, const uint8_t* src, int len,
+                         uint8_t* dest, int budget, uint8_t tag, bool early) {
+  int limit = len / 4;
+  uint8_t* workspace = worker->tmp4;
+  uint8_t* trial = early && budget >= limit + SEPARATED_HEADER ? dest + 1 : workspace + len / 2;
+  int n = pack_separated(src, len, limit, workspace, trial, worker->blosclz_state, early);
+  if (!n || n > budget) return 0;
+  dest[0] = (uint8_t)((ADAPT2_SEPARATED << 3) | (tag & 7));
+  if (trial != dest + 1) memcpy(dest + 1, trial, n);
+  return n + 1;
+}
+
 int adapt2_compress(struct thread_context* worker, const uint8_t* src, const uint8_t* filtered,
                     int len, uint8_t* dest, int cap, uint8_t* tmp, uint8_t* scratch) {
   int level = worker->parent_context->clevel;
@@ -457,10 +584,21 @@ int adapt2_compress(struct thread_context* worker, const uint8_t* src, const uin
   blosclz_state* state = worker->blosclz_state;
   if (!state) return BLOSC2_ERROR_MEMORY_ALLOC;
 
+  // Only try an early exit when the desired byte layout is already available.
+  int stride = len / typesize;
+  bool delta = false;
+  bool sampled = level >= 8 && stride >= 256 && len % typesize == 0 &&
+                 (typesize == 1 ? (tag & 7) == 4 : layout == BLOSC_SHUFFLE);
+  bool sparse = sampled && probe_sparse(src, stride, typesize, &delta);
+  if (sparse && (delta ? (tag & 4) != 0 : typesize > 1)) {
+    int n = try_separated(worker, delta ? filtered : tmp, len, dest, cap - 1,
+                          delta ? tag : BLOSC_SHUFFLE, true);
+    if (n) return n;
+  }
+
   // The actual LZ result limits the work and the byte budget of later attempts.
   int best = blosc2lz_compress(filtered, len, dest + 1, cap - 1, state);
   dest[0] = (uint8_t)((ADAPT2_BLOSC2LZ << 3) | (tag & 7));
-  int stride = len / typesize;
   if (level < 7 || stride < 256 || len % typesize != 0) return best ? best + 1 : 0;
 
   uint8_t* candidate = worker->tmp4;
@@ -470,8 +608,19 @@ int adapt2_compress(struct thread_context* worker, const uint8_t* src, const uin
     int budget = best ? best - 1 : cap - 1;
     int mode = 0, n = 0;
     if (stats.zeros >= 205) {
+      if (level >= 8) {
+        // The unfiltered one-byte input can use the idle transform buffer.
+        int limit = best && budget < len / 2 ? budget : len / 2;
+        int packed = pack_separated(src, len, limit, filtered == tmp ? scratch : tmp,
+                                    candidate, state, false);
+        if (packed && packed <= budget) {
+          dest[0] = ADAPT2_SEPARATED << 3;
+          memcpy(dest + 1, candidate, packed);
+          return packed + 1;
+        }
+      }
       mode = ADAPT2_SPARSE;
-      n = pack_gaps(src, len, candidate, budget, false);
+      n = pack_gaps(src, len, candidate, budget, false, NULL);
     }
     else if (stats.symbols <= 16) {
       mode = ADAPT2_PALETTE;
@@ -482,13 +631,16 @@ int adapt2_compress(struct thread_context* worker, const uint8_t* src, const uin
       memcpy(dest + 1, candidate, n);
       best = n;
     }
+    else if (sparse && delta && (!best || best <= len / 4)) {
+      n = try_separated(worker, filtered, len, dest, budget, tag, false);
+      if (n) return n;
+    }
   }
 
   // At 4x or better the normal plane retry stops. Also allow an exact-size
   // destination where the initial LZ result may not have fit.
-  bool delta = false;
-  bool sparse = typesize > 1 && (best ? best <= len / 4 : cap < len) &&
-                probe_sparse(src, stride, typesize, &delta);
+  sparse = typesize > 1 && (best ? best <= len / 4 : cap < len) &&
+           (sampled ? sparse : probe_sparse(src, stride, typesize, &delta));
   bool planes = level >= 8 && stride < (1 << 24) &&
                 (!best || best > (level == 8 ? len - len / 4 : len / 4));
   if (!sparse && !planes) return best ? best + 1 : 0;
@@ -509,7 +661,11 @@ int adapt2_compress(struct thread_context* worker, const uint8_t* src, const uin
       bytes = adapt1_filter(tmp, len, typesize, 9, BLOSC_ADAPT1_ALWAYS_DELTA,
                             BLOSC_SHUFFLE, scratch, &sparse_tag);
     }
-    int n = pack_gaps(bytes, len, candidate, budget, false);
+    if (level >= 8) {
+      int n = try_separated(worker, bytes, len, dest, budget, sparse_tag, false);
+      if (n) return n;
+    }
+    int n = pack_gaps(bytes, len, candidate, budget, false, NULL);
     if (n) {
       dest[0] = (uint8_t)((ADAPT2_SPARSE << 3) | (sparse_tag & 7));
       memcpy(dest + 1, candidate, n);
@@ -534,7 +690,8 @@ int adapt2_compress(struct thread_context* worker, const uint8_t* src, const uin
   return best ? best + 1 : 0;
 }
 
-int adapt2_decode_payload(uint8_t tag, const uint8_t* src, int size, uint8_t* dest, int len, int typesize) {
+int adapt2_decode_payload(uint8_t tag, const uint8_t* src, int size, uint8_t* dest, int len,
+                          int typesize, uint8_t* scratch) {
   if (size <= 0 || len <= 0 || typesize <= 0) return 0;
   switch (tag >> 3) {
     case ADAPT2_BLOSC2LZ:
@@ -545,6 +702,9 @@ int adapt2_decode_payload(uint8_t tag, const uint8_t* src, int size, uint8_t* de
     case ADAPT2_SPARSE:
       if (typesize == 1 ? (tag & 7) != 0 : (tag & 3) != BLOSC_SHUFFLE) return 0;
       return unpack_sparse(src, size, dest, len);
+    case ADAPT2_SEPARATED:
+      if ((tag & 3) != (typesize == 1 ? BLOSC_NOSHUFFLE : BLOSC_SHUFFLE)) return 0;
+      return unpack_separated(src, size, dest, len, scratch);
     case ADAPT2_PLANES:
       if ((tag & 3) == BLOSC_BITSHUFFLE) return 0;
       return unpack_planes(src, size, dest, len, typesize);

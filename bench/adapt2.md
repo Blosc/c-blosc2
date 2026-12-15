@@ -26,12 +26,16 @@ Leave metadata at zero. The codec rejects outer filters, prefilters and forced s
 | 1–5 | BloscLZ levels 1, 3, 5, 7 and 9 respectively, with the outer level controlling filter sampling |
 | 6 | Blosc2LZ with the level 9 filter probe |
 | 7 | Also try sparse gaps on whole blocks and a packed palette on one-byte elements |
-| 8 | Also try independent byte planes, including sparse signed steps, if the best payload still exceeds 75% of the block |
-| 9 | Extend the same retry to payloads over 25% of the block |
+| 8 | Also try separate gap and value streams. Try independent byte planes, including sparse signed steps, if the best payload still exceeds 75% of the block |
+| 9 | Keep the separated streams and extend the plane retry to payloads over 25% of the block |
 
-At levels 7–9 each candidate must beat the best actual payload size. A histogram alone misses patterns such as a repeating tile of random bytes. The one-byte probe looks at the original data before differencing can turn an isolated nonzero into two changes. It samples four spans of 64 bytes, tries sparse encoding at 205 or more zeros and otherwise tries a palette at 16 or fewer symbols.
+At levels 8 and 9 the encoder can skip the full-block Blosc2LZ pass when a sample predicts sparse data in an available layout. It accepts this early result only if the raw gap and value pairs occupy at most one sixth of the input and compressing them saves about one eighth or more, including the header. This shortcut can miss a smaller full-block LZ representation. Otherwise candidates compete on actual payload size.
+
+The one-byte probe looks at the original data before differencing can turn an isolated nonzero into two changes. It samples four spans of 64 bytes, tries sparse encoding at 205 or more zeros and otherwise tries a palette at 16 or fewer symbols. Levels 8 and 9 can also encode sparse byte differences on one-byte inputs.
 
 For multi-byte elements, a Blosc2LZ payload at most 25% of the input leaves room to try sparse encoding where the plane retry would normally stop. Four windows of 32 elements estimate how many nonzero bytes remain with and without ByteDelta. If at least seven eighths of the bytes would be zero, Adapt2 tries the sparser layout across the concatenated byte planes. Each nonzero is stored as a gap and a value, with a continuation for every 255 zeros. The sparse payload can also be tried when the caller's output buffer was too small for the initial LZ result.
+
+Mode 7 separates gap bytes from values so that similar label transitions can match even when their positions differ. Each stream uses Blosc2LZ only if it shrinks. The six-byte header contains three little-endian uint16 lengths in order, the original gap bytes, the number of values and the stored gap bytes. The rest of the payload after the stored gaps holds the values. A stored length equal to its original length denotes raw bytes.
 
 The plane alternative uses byte shuffle and the adaptive ByteDelta probe even if the first pass selected bitshuffle. Each complete plane with 256 to 16,777,215 bytes gets the same four-window sample. With 2–134 observed symbols and fewer than 220 equal adjacent pairs it tries standalone rANS. Other planes try Blosc2LZ. Either can fall back to raw bytes. The rANS implementation uses four interleaved states, 12-bit probabilities and 16-bit refills. It has no Zstd dependency.
 
