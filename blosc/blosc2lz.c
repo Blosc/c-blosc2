@@ -695,6 +695,53 @@ static int try_separated(struct thread_context* worker, const uint8_t* src, int 
   return n + 1;
 }
 
+// Probe original bytes before differencing turns isolated values into pairs.
+static int pack_byte_candidate(struct thread_context* worker, const uint8_t* src, int len,
+                               uint8_t* workspace, int budget, bool have_best, int* mode) {
+  sample_stats stats = sample_bytes(src, len);
+  uint8_t* candidate = worker->tmp4;
+  if (stats.zeros >= 205) {
+    if (worker->parent_context->clevel >= 8) {
+      // If LZ didn't fit, the raw pairs can exceed the final output budget.
+      int limit = have_best && budget < len / 2 ? budget : len / 2;
+      int n = pack_separated(src, len, limit, workspace, candidate, worker->blosclz_state, false);
+      if (n && n <= budget) {
+        *mode = BLOSC2LZ_SEPARATED;
+        return n;
+      }
+    }
+    *mode = BLOSC2LZ_SPARSE;
+    return pack_gaps(src, len, candidate, budget, false, NULL);
+  }
+  if (stats.symbols <= 16) {
+    *mode = BLOSC2LZ_PALETTE;
+    return pack_palette(src, len, candidate, budget);
+  }
+  return 0;
+}
+
+// The first pass may already have produced byte deltas in scratch.
+static int try_sparse_planes(struct thread_context* worker, const uint8_t* shuffled, int len,
+                             uint8_t* scratch, uint8_t* dest, int budget, uint8_t tag, bool delta) {
+  const uint8_t* bytes = shuffled;
+  if (delta) {
+    if (!(tag & DELTA_FLAG)) {
+      bytedelta_forward(shuffled, scratch, len, (uint8_t)worker->parent_context->typesize, NULL, 0);
+    }
+    bytes = scratch;
+  }
+  uint8_t sparse_tag = BLOSC_SHUFFLE | (delta ? DELTA_FLAG : 0);
+  if (worker->parent_context->clevel >= 8) {
+    int n = try_separated(worker, bytes, len, dest, budget, sparse_tag, false);
+    if (n) return n;
+  }
+  int n = pack_gaps(bytes, len, worker->tmp4, budget, false, NULL);
+  if (!n) return 0;
+  dest[0] = (uint8_t)((BLOSC2LZ_SPARSE << CODEC_SHIFT) | sparse_tag);
+  memcpy(dest + 1, worker->tmp4, n);
+  return n + 1;
+}
+
 int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len,
                       uint8_t* dest, int cap, uint8_t* tmp, uint8_t* scratch) {
   if (cap <= 1) return 0;
@@ -707,7 +754,8 @@ int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len
     return 0;
   }
 
-  // Keep the original bytes available for raw blocks and sparse retries.
+  // Keep src intact for retries. tmp holds the shuffle and scratch holds any
+  // byte deltas. Build alternatives in tmp4 so dest keeps the best result.
   const uint8_t* transposed = src;
   if (layout != BLOSC_NOSHUFFLE) {
     int n = layout == BLOSC_SHUFFLE ? blosc2_shuffle(typesize, len, src, tmp) :
@@ -717,8 +765,7 @@ int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len
   }
   uint8_t tag;
   const uint8_t* filtered = filter_bytes(transposed, len, typesize, probe, layout, scratch, &tag);
-  if (!worker->blosclz_state) worker->blosclz_state = calloc(1, sizeof(blosclz_state));
-  blosclz_state* state = worker->blosclz_state;
+  blosclz_state* state = blosclz_get_state(worker);
   if (!state) return BLOSC2_ERROR_MEMORY_ALLOC;
 
   // Only try an early exit when the desired byte layout is already available.
@@ -738,35 +785,17 @@ int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len
   dest[0] = (uint8_t)((BLOSC2LZ_EXTENDED_LZ << CODEC_SHIFT) | tag);
   if (level < 7 || stride < 256 || len % typesize != 0) return best ? best + 1 : 0;
 
-  uint8_t* candidate = worker->tmp4;
+  int budget = best ? best - 1 : cap - 1;
   if (typesize == 1) {
-    // Probe original bytes before differencing turns isolated values into pairs.
-    sample_stats stats = sample_bytes(src, len);
-    int budget = best ? best - 1 : cap - 1;
-    int mode = 0, n = 0;
-    if (stats.zeros >= 205) {
-      if (level >= 8) {
-        // The unfiltered one-byte input can use the idle transform buffer.
-        int limit = best && budget < len / 2 ? budget : len / 2;
-        int packed = pack_separated(src, len, limit, filtered == tmp ? scratch : tmp,
-                                    candidate, state, false);
-        if (packed && packed <= budget) {
-          dest[0] = BLOSC2LZ_SEPARATED << CODEC_SHIFT;
-          memcpy(dest + 1, candidate, packed);
-          return packed + 1;
-        }
-      }
-      mode = BLOSC2LZ_SPARSE;
-      n = pack_gaps(src, len, candidate, budget, false, NULL);
-    }
-    else if (stats.symbols <= 16) {
-      mode = BLOSC2LZ_PALETTE;
-      n = pack_palette(src, len, candidate, budget);
-    }
+    int mode;
+    int n = pack_byte_candidate(worker, src, len, filtered == tmp ? scratch : tmp,
+                                budget, best != 0, &mode);
     if (n) {
       dest[0] = (uint8_t)(mode << CODEC_SHIFT);
-      memcpy(dest + 1, candidate, n);
+      memcpy(dest + 1, worker->tmp4, n);
+      if (mode == BLOSC2LZ_SEPARATED) return n + 1;
       best = n;
+      budget = best - 1;
     }
     else if (sparse && delta && (!best || best <= len / 4)) {
       n = try_separated(worker, filtered, len, dest, budget, tag, false);
@@ -786,29 +815,9 @@ int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len
   if (layout == BLOSC_BITSHUFFLE && typesize > 1 && blosc2_shuffle(typesize, len, src, tmp) != len) {
     return BLOSC2_ERROR_FILTER_PIPELINE;
   }
-  int budget = best ? best - 1 : cap - 1;
   if (sparse) {
-    uint8_t sparse_tag = tag;
-    const uint8_t* bytes = filtered;
-    if (!delta) {
-      sparse_tag = BLOSC_SHUFFLE;
-      bytes = tmp;
-    }
-    else if (!(tag & DELTA_FLAG)) {
-      bytedelta_forward(tmp, scratch, len, (uint8_t)typesize, NULL, 0);
-      bytes = scratch;
-      sparse_tag = BLOSC_SHUFFLE | DELTA_FLAG;
-    }
-    if (level >= 8) {
-      int n = try_separated(worker, bytes, len, dest, budget, sparse_tag, false);
-      if (n) return n;
-    }
-    int n = pack_gaps(bytes, len, candidate, budget, false, NULL);
-    if (n) {
-      dest[0] = (uint8_t)((BLOSC2LZ_SPARSE << CODEC_SHIFT) | sparse_tag);
-      memcpy(dest + 1, candidate, n);
-      return n + 1;
-    }
+    int n = try_sparse_planes(worker, tmp, len, scratch, dest, budget, tag, delta);
+    if (n) return n;
   }
   if (planes) {
     if (layout == BLOSC_BITSHUFFLE) {
@@ -816,11 +825,11 @@ int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len
       filtered = filter_bytes(typesize == 1 ? src : tmp, len, typesize, 9, layout, scratch, &tag);
     }
     // Try signed steps in the idle filter buffer, preserving the first result.
-    int n = pack_planes(filtered, stride, typesize, candidate, budget, state,
+    int n = pack_planes(filtered, stride, typesize, worker->tmp4, budget, state,
                         filtered == tmp ? scratch : tmp);
     if (n) {
       dest[0] = (uint8_t)((BLOSC2LZ_PLANES << CODEC_SHIFT) | tag);
-      memcpy(dest + 1, candidate, n);
+      memcpy(dest + 1, worker->tmp4, n);
       best = n;
     }
   }

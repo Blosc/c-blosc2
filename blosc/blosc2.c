@@ -1866,18 +1866,6 @@ static int compress_secondary_block(blosc2_context* ctx, const char* input, int3
 }
 
 
-static int blosclz_wrap_compress(struct thread_context* worker, int level, const uint8_t* src,
-                                 int len, uint8_t* dest, int cap) {
-  blosc2_context* ctx = worker->parent_context;
-  if (worker->blosclz_state == NULL) {
-    worker->blosclz_state = calloc(1, sizeof(blosclz_state));
-  }
-  return worker->blosclz_state != NULL ?
-         blosclz_compress_state(level, src, len, dest, cap, worker->blosclz_state) :
-         blosclz_compress(level, src, len, dest, cap, ctx);
-}
-
-
 /* Shuffle & compress a single block */
 static int blosc_c(struct thread_context* thread_context, int32_t bsize,
                    int32_t leftoverblock, int32_t nblock, int32_t ntbytes, int32_t destsize,
@@ -2033,7 +2021,10 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
       cbytes = (int32_t)neblock;
     }
     else if (context->compcode == BLOSC_BLOSCLZ) {
-      cbytes = blosclz_wrap_compress(thread_context, context->clevel, _src + j * neblock, neblock, dest, maxout);
+      blosclz_state* state = blosclz_get_state(thread_context);
+      const uint8_t* stream = _src + j * neblock;
+      cbytes = state ? blosclz_compress_state(context->clevel, stream, neblock, dest, maxout, state) :
+                       blosclz_compress(context->clevel, stream, neblock, dest, maxout, context);
     }
     else if (context->compcode == BLOSC_LZ4) {
       cbytes = lz4_wrap_compress((char*)_src + j * neblock, (size_t)neblock,

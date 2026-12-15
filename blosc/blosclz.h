@@ -33,6 +33,13 @@ typedef struct {
   uint32_t htab[1U << 14];
 } blosclz_state;
 
+static inline blosclz_state* blosclz_get_state(struct thread_context* worker) {
+  if (worker->blosclz_state == NULL) {
+    worker->blosclz_state = calloc(1, sizeof(blosclz_state));
+  }
+  return (blosclz_state*)worker->blosclz_state;
+}
+
 int blosclz_compress_state(int clevel, const void* input, int length,
                            void* output, int maxout, blosclz_state* state);
 

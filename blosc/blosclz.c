@@ -1013,7 +1013,12 @@ BLOSCLZ_ALWAYS_INLINE uint32_t htab_reset(uint32_t htab[], uint8_t hashlog, blos
 }
 
 static const double probe_min_ratio[10] = {0, 1.3, 1.25, 1.2, 1.2, 1.2, 1.2, 1.15, 1.1, 1.0};
-enum { PROBE_HASHLOG = 11, MIN_MATCH_LEN = 4, MATCH_SHIFT = 3 };
+enum { PROBE_HASHLOG = 11, MATCH_SHIFT = 3 };
+// Match codes store length minus two. Blosc2LZ uses 1 for literals and 3 for wide lengths.
+#define MIN_MATCH_LEN 4
+#if MIN_MATCH_LEN < 4
+#error "Blosc2LZ requires matches of at least six bytes"
+#endif
 
 #ifndef BLOSCLZ_BUILD_AVX2
 /* Blosc2LZ can produce one probe window without transposing the entire block. */
@@ -1110,13 +1115,9 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
   /* Initialize the hash table for the full pass */
   if (use_htab16) {
     if (state != NULL) {
-      /* Preserve state->base wrap semantics while invalidating tagged reuse. */
+      // Force a full reset before tagged lookups can read pairs of 16-bit offsets.
       state->tagged = 0;
-      if (state->base > UINT32_MAX - (uint32_t)length) {
-        memset(state->htab, 0, sizeof(state->htab));
-        state->base = 0;
-      }
-      state->base += (uint32_t)length;
+      state->base = UINT32_MAX;
     }
     memset(htab16, 0, (1U << HASH_LOG) * sizeof(uint16_t));
     base = 0;
