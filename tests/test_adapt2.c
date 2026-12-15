@@ -66,7 +66,6 @@ static void check_tag(int level, int mode) {
     }
   }
   blosc2_cparams cp = params(level, 1);
-  cp.blocksize = SIZE;
   blosc2_context* cc = blosc2_create_cctx(cp);
   blosc2_context* dc = blosc2_create_dctx(BLOSC2_DPARAMS_DEFAULTS);
   CHECK(cc && dc);
@@ -77,6 +76,14 @@ static void check_tag(int level, int mode) {
   uint8_t* tag = buf + BLOSC_EXTENDED_HEADER_LENGTH + 8;
   CHECK((*tag >> 3) == mode);
   if (mode == ADAPT2_PLANES) {
+    // Exercise every initial lane and the exact output budget for a single plane.
+    for (int size = SIZE - 3; size <= SIZE; ++size) {
+      n = blosc2_compress_ctx(cc, input, size, buf, size + BLOSC2_MAX_OVERHEAD);
+      CHECK(n > 0 && n < size && (*tag >> 3) == ADAPT2_PLANES);
+      CHECK(blosc2_compress_ctx(cc, input, size, buf, n - 1) <= 0);
+      CHECK(blosc2_compress_ctx(cc, input, size, buf, n) == n);
+      CHECK(blosc2_decompress_ctx(dc, buf, n, output, size) == size && !memcmp(input, output, size));
+    }
     CHECK(tag[1] == 2);  // rANS
     tag[7] = tag[8] = 0;  // zero frequency
     CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) < 0);

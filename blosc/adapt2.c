@@ -112,47 +112,88 @@ static int unpack_sparse(const uint8_t* src, int size, uint8_t* out, int len) {
 }
 
 // Four interleaved rANS states, 12-bit probabilities and little-endian 16-bit refills.
-enum { RANS_BITS = 12, RANS_SCALE = 1 << RANS_BITS, RANS_MIN = 1 << 15 };
+enum {
+  RANS_BITS = 12, RANS_SCALE = 1 << RANS_BITS, RANS_MIN = 1 << 15,
+  RANS_RECIP_BITS = 31 + RANS_BITS
+};
+
+typedef struct {
+  uint64_t reciprocal;
+  uint32_t threshold;
+  uint16_t start, complement;
+} rans_symbol;
+
+static inline uint32_t rans_put(uint32_t x, const rans_symbol* sym, uint8_t* out, int* end) {
+  // Only advance the output pointer if the state needs to emit this word.
+  bool emit = x >= sym->threshold;
+  out[*end - 2] = (uint8_t)x;
+  out[*end - 1] = (uint8_t)(x >> 8);
+  *end -= 2 * emit;
+  x = emit ? x >> 16 : x;
+  uint32_t q = (uint32_t)((x * sym->reciprocal) >> RANS_RECIP_BITS);
+  return x + sym->start + q * sym->complement;
+}
 
 static int rans_encode(const uint8_t* src, int len, uint8_t* out, int cap) {
-  uint32_t hist[256] = {0}, freq[256], start[256];
+  // Separate counters avoid serial increments on repeated symbols.
+  uint32_t hist[4][256] = {0};
+  int k = 0;
+  for (; k <= len - 4; k += 4) {
+    ++hist[0][src[k]];
+    ++hist[1][src[k + 1]];
+    ++hist[2][src[k + 2]];
+    ++hist[3][src[k + 3]];
+  }
+  for (; k < len; ++k) ++hist[0][src[k]];
   int count = 0;
-  for (int i = 0; i < len; ++i) {
-    if (hist[src[i]]++ == 0) ++count;
+  for (int b = 0; b < 256; ++b) {
+    hist[0][b] += hist[1][b] + hist[2][b] + hist[3][b];
+    count += hist[0][b] != 0;
   }
   int header = 1 + 3 * count + 16;
   if (count < 2 || cap < header) return 0;
   out[0] = (uint8_t)(count - 1);
+  rans_symbol table[256];
   uint32_t sum = 0, base = 0, symbols = 0;
   int pos = 1;
   for (int b = 0; b < 256; ++b) {
-    if (!hist[b]) continue;
+    if (!hist[0][b]) continue;
     // Reserve one slot per symbol, then distribute the rest by cumulative count.
-    start[b] = base;
-    sum += hist[b];
+    uint32_t start = base;
+    sum += hist[0][b];
     ++symbols;
     base = (uint32_t)((uint64_t)sum * (RANS_SCALE - count) / len) + symbols;
-    freq[b] = base - start[b];
+    uint32_t f = base - start;
+    table[b].start = (uint16_t)start;
+    table[b].complement = (uint16_t)(RANS_SCALE - f);
+    table[b].threshold = f * ((RANS_MIN / RANS_SCALE) << 16);
+    // After renormalization x < f * 2^19 < 2^31, so the product fits in 64 bits.
+    // Rounding up the reciprocal adds < 2^-12 to x/f, less than one step of 1/f.
+    table[b].reciprocal = ((UINT64_C(1) << RANS_RECIP_BITS) + f - 1) / f;
     out[pos++] = (uint8_t)b;
-    out[pos++] = (uint8_t)freq[b];
-    out[pos++] = (uint8_t)(freq[b] >> 8);
+    out[pos++] = (uint8_t)f;
+    out[pos++] = (uint8_t)(f >> 8);
   }
 
   uint32_t state[4] = {RANS_MIN, RANS_MIN, RANS_MIN, RANS_MIN};
   int end = cap;
-  for (int i = len - 1; i >= 0; --i) {
-    uint8_t b = src[i];
-    uint32_t x = state[i & 3], f = freq[b];
-    if (x >= f * ((RANS_MIN / RANS_SCALE) << 16)) {
-      if (end < header + 2) return 0;
-      end -= 2;
-      out[end] = (uint8_t)x;
-      out[end + 1] = (uint8_t)(x >> 8);
-      x >>= 16;
-    }
-    state[i & 3] = (x / f << RANS_BITS) + start[b] + x % f;
+  // Start at the end so each full group uses states 3, 2, 1, 0 in that order.
+  int i = len;
+  while (i & 3) {
+    --i;
+    state[i & 3] = rans_put(state[i & 3], &table[src[i]], out, &end);
   }
-  for (int i = 0; i < 4; ++i) _sw32(out + pos + 4 * i, (int32_t)state[i]);
+  // The reserved state space (16 bytes) covers a group of four speculative
+  // writes (8 bytes), so one capacity check per group suffices.
+  if (end < header) return 0;
+  while (i > 0) {
+    i -= 4;
+    for (int j = 3; j >= 0; --j) {
+      state[j] = rans_put(state[j], &table[src[i + j]], out, &end);
+    }
+    if (end < header) return 0;
+  }
+  for (int j = 0; j < 4; ++j) _sw32(out + pos + 4 * j, (int32_t)state[j]);
   memmove(out + header, out + end, cap - end);
   return header + (cap - end);
 }
