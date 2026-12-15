@@ -3814,6 +3814,10 @@ static int initialize_context_decompression(blosc2_context* context, blosc_heade
   }
 
   if (vlblocks && is_lazy && !context->special_type && !memcpyed) {
+    if (context->schunk == NULL || context->schunk->frame == NULL) {
+      BLOSC_TRACE_ERROR("Lazy VL block needs an associated super-chunk with a frame.");
+      return BLOSC2_ERROR_INVALID_PARAM;
+    }
     size_t block_csizes_nbytes;
     size_t trailer_meta_nbytes;
     size_t lazy_trailer_end;
@@ -3900,6 +3904,12 @@ static int initialize_context_decompression(blosc2_context* context, blosc_heade
         if (context->blockcbytes[i] > max_csize) {
           max_csize = context->blockcbytes[i];
         }
+      }
+      // Bound the on-disk spans before using them to size worker buffers.
+      int32_t max_plain = context->sourcesize < BLOSC2_MAXBLOCKSIZE ? context->sourcesize : BLOSC2_MAXBLOCKSIZE;
+      if (max_plain <= 0 || max_csize > scratch_ebsize(context, max_plain)) {
+        BLOSC_TRACE_ERROR("Lazy VL block exceeds the maximum encoded size.");
+        return BLOSC2_ERROR_INVALID_HEADER;
       }
       context->blocksize = max_csize;
       context->leftover = 0;
@@ -5351,10 +5361,6 @@ static int decompress_single_vlblock(blosc2_context* context, int32_t nblock,
   // stored as the first 4 bytes of the block span on disk, not in the in-memory
   // header.  Peek at the file to resolve it before we can allocate the output buffer.
   if (context->blocknbytes[nblock] == 0) {
-    if (context->schunk == NULL || context->schunk->frame == NULL) {
-      BLOSC_TRACE_ERROR("Lazy VL block needs an associated super-chunk with a frame.");
-      return BLOSC2_ERROR_INVALID_PARAM;
-    }
     blosc2_frame_s* frame = (blosc2_frame_s*)context->schunk->frame;
     blosc2_io_cb *io_cb = blosc2_get_io_cb(context->schunk->storage->io->id);
     if (io_cb == NULL) {
@@ -5435,7 +5441,7 @@ static int decompress_single_vlblock(blosc2_context* context, int32_t nblock,
       return BLOSC2_ERROR_FILE_READ;
     }
     int32_t neblock = sw32_(nbuf);
-    if (neblock <= 0) {
+    if (neblock <= 0 || neblock > context->sourcesize || neblock > BLOSC2_MAXBLOCKSIZE) {
       BLOSC_TRACE_ERROR("Invalid VL-block uncompressed size read from disk.");
       return BLOSC2_ERROR_INVALID_HEADER;
     }

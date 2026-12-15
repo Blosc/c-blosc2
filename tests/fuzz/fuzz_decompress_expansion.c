@@ -127,7 +127,6 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     /* Whatever the chunk contains (valid, corrupt or forged), this must
        return cleanly: either data or a negative error, never a crash. */
     blosc2_decompress(chunk, (int32_t)size, output, nbytes);
-    free(output);
   }
 
   /* Partial reads go through the same header checks. */
@@ -164,6 +163,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     }
   }
 
+  free(output);
   free(chunk);
   blosc2_destroy();
   return 0;
