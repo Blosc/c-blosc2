@@ -157,19 +157,29 @@ static int rans_encode(const uint8_t* src, int len, uint8_t* out, int cap) {
   return header + (cap - end);
 }
 
+// A table slot holds frequency (12 bits), range offset (12), byte (8) and refill threshold (32).
+static inline uint32_t rans_step(uint32_t x, uint32_t entry, uint8_t* out) {
+  *out = (uint8_t)entry;
+  return (x >> RANS_BITS) * (entry >> 20) + ((entry >> 8) & (RANS_SCALE - 1));
+}
+
 static int rans_decode(const uint8_t* src, int size, uint8_t* out, int len) {
   int count = 1 + src[0];
   int pos = 1 + 3 * count;
   if (count < 2 || size < pos + 16) return 0;
-  struct symbol { uint16_t freq, start; uint8_t byte; } table[RANS_SCALE];
+  uint64_t table[RANS_SCALE];
   int sum = 0;
   for (int j = 1; j < pos; j += 3) {
     int f = src[j + 1] | (src[j + 2] << 8);
-    if (!f || f > RANS_SCALE - sum || (j > 1 && src[j] <= src[j - 3])) return 0;
-    for (int i = sum; i < sum + f; ++i) {
-      table[i].freq = (uint16_t)f;
-      table[i].start = (uint16_t)sum;
-      table[i].byte = src[j];
+    if (!f || f >= RANS_SCALE || f > RANS_SCALE - sum || (j > 1 && src[j] <= src[j - 3])) return 0;
+    // The next state q*f + i needs a refill when q < ceil((RANS_MIN - i) / f).
+    // Store that threshold in the low half to test before the multiply finishes.
+    uint32_t cutoff = RANS_MIN / f;
+    int extra = RANS_MIN % f;
+    for (int i = 0; i < f; ++i) {
+      uint32_t threshold = (cutoff + (i < extra)) << RANS_BITS;
+      uint32_t entry = ((uint32_t)f << 20) | (i << 8) | src[j];
+      table[sum + i] = ((uint64_t)entry << 32) | threshold;
     }
     sum += f;
   }
@@ -180,11 +190,32 @@ static int rans_decode(const uint8_t* src, int size, uint8_t* out, int len) {
     state[i] = (uint32_t)sw32_(src + pos);
     if (state[i] < RANS_MIN || state[i] >= (RANS_MIN * 65536U)) return 0;
   }
-  for (int i = 0; i < len; ++i) {
-    uint32_t x = state[i & 3], index = x & (RANS_SCALE - 1);
-    struct symbol sym = table[index];
-    out[i] = sym.byte;
-    x = (x >> RANS_BITS) * sym.freq + index - sym.start;
+
+  int i = 0;
+  // Each state can consume at most one 16-bit word per symbol.
+  for (; i <= len - 4 && size - pos >= 8; i += 4) {
+    uint64_t words;
+    from_little(&words, src + pos, sizeof(words));
+    unsigned refill[4];
+    for (int j = 0; j < 4; ++j) {
+      uint64_t slot = table[state[j] & (RANS_SCALE - 1)];
+      refill[j] = state[j] < (uint32_t)slot;
+      state[j] = rans_step(state[j], (uint32_t)(slot >> 32), out + i + j);
+    }
+    // Consume words in lane order, skipping states that need no refill.
+    unsigned used = 0;
+    for (int j = 0; j < 4; ++j) {
+      uint32_t x = state[j];
+      uint32_t next = (x << 16) | (uint16_t)(words >> (16 * used));
+      state[j] = refill[j] ? next : x;
+      used += refill[j];
+    }
+    pos += 2 * used;
+  }
+  // Finish without reading beyond the plane, including partial groups.
+  for (; i < len; ++i) {
+    uint32_t x = state[i & 3];
+    x = rans_step(x, (uint32_t)(table[x & (RANS_SCALE - 1)] >> 32), out + i);
     if (x < RANS_MIN) {
       if (size - pos < 2) return 0;
       x = (x << 16) | src[pos] | (src[pos + 1] << 8);
