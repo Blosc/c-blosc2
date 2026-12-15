@@ -92,6 +92,25 @@ static void check_tag(int level, int mode) {
   blosc2_free_ctx(cc);
 }
 
+static void check_rans_refills(void) {
+  // Equal frequencies, four refill words in stream order, then three tail bytes.
+  uint8_t plane[] = {
+    2, 31, 0, 0,                      // rANS plane and payload size
+    1, 0, 0, 8, 1, 0, 8,              // symbols 0 and 1, each with frequency 2048
+    0, 0, 1, 0, 255, 27, 1, 0,        // initial states
+    0, 0, 1, 0, 255, 139, 0, 0,
+    0, 248, 0, 0, 0, 248, 0, 0
+  };
+  const uint8_t tag = ADAPT2_PLANES << 3;
+  CHECK(adapt2_decode_payload(tag, plane, sizeof(plane), output, 67, 1) == 67);
+  for (int i = 0; i < 67; ++i) CHECK(output[i] == (i & 1));
+  // Truncate inside the plane, keeping the outer length consistent.
+  for (int missing = 1; missing <= 8; ++missing) {
+    --plane[1];
+    CHECK(!adapt2_decode_payload(tag, plane, sizeof(plane) - missing, output, 67, 1));
+  }
+}
+
 static void check_plane_budget(void) {
   // A constant high byte gets about 2x with LZ. Only level 9 should retry.
   enum { SIZE = 65536 };
@@ -145,6 +164,7 @@ int main(void) {
   check_tag(7, ADAPT2_SPARSE);
   check_tag(8, ADAPT2_PLANES);
   check_tag(9, ADAPT2_PLANES);
+  check_rans_refills();
   check_plane_budget();
   const int widths[] = {1, 2, 3, 4, 8};
   for (size_t i = 0; i < sizeof(widths) / sizeof(*widths); ++i) {
