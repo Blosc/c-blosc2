@@ -691,7 +691,7 @@ int fs_sync_parent_dir(const char* path) {
     int error_code = BLOSC2_ERROR_SUCCESS;
     while (retry_fsync) {
         retry_fsync = false;
-        if (FSYNC(dirfd) < 0) {
+        if (BLOSC_FSYNC(dirfd) < 0) {
             int err = errno;
             error_code = BLOSC2_ERROR_FILE_OPEN;
             switch (err) {
@@ -736,7 +736,7 @@ int fs_sync_file(const char* path) {
     int error_code = BLOSC2_ERROR_SUCCESS;
     while (retry_fsync) {
         retry_fsync = false;
-        if (FSYNC(fd) < 0) {
+        if (BLOSC_FSYNC(fd) < 0) {
             int err = errno;
             switch (err) {
             case EINTR:
@@ -812,7 +812,7 @@ int fs_atomic_schunk_write(const char* path, blosc2_schunk* schunk) {
     bool retry_fsync = true;
     while (retry_fsync) {
         retry_fsync = false;
-        if (FSYNC(fd) < 0) {
+        if (BLOSC_FSYNC(fd) < 0) {
             int err = errno;
             switch (err) {
             case EINTR:
