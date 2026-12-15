@@ -87,7 +87,8 @@ for encoding blocks with a filter pipeline::
     :``4``:
         ``zstd``
     :``5``:
-        Reserved
+        ``blosc2lz`` (codec ID 6, format version 1). Uses the extended header,
+        one stream per block, zero codec metadata and no outer filters.
     :``6``:
         The compressor is defined in the user-defined codec slot (see below).
     :``7``:
@@ -285,6 +286,21 @@ In this variant:
 - `csize` stores the uncompressed size of the block
 - the compressed size is derived from adjacent entries in `bstarts` and the end of the chunk
 - the special `csize == 0` and `csize < 0` encodings are not used
+
+**Blosc2LZ block tag**
+
+Each Blosc2LZ payload starts with a one-byte tag. Raw copies and runs encoded
+by the enclosing chunk have no tag.
+
+* Bits 0–1 select the layout. 0 means no shuffle, 1 means byte shuffle,
+  2 means bitshuffle and 3 is reserved.
+* Bit 2 enables ByteDelta. Bitshuffle requires this bit to be zero.
+* Bits 3–5 select the encoding. 0 means extended LZ, 1 means palette,
+  2 means sparse gaps, 3 means independent byte planes and 4 means
+  separate gap and value streams. Values 5–7 are reserved.
+* Bits 6–7 must be zero.
+
+A tag of ``0x00`` denotes extended LZ without filters.
 
 Trailer
 -------
