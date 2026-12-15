@@ -30,6 +30,12 @@ path composition only joins strings and adapts separators; it does not revalidat
 names or query filesystem metadata. Enumeration does not follow symbolic links
 or Windows reparse points. Extraction rejects duplicate destination files.
 
+Closing writable B2Z storage publishes the archive atomically, but retains
+its working directory until the owning store is freed. Destruction closes the
+EmbedStore's I/O resources (including mmap) before deleting that directory.
+The archived ``embed.b2e`` contains only the logical frame bytes, excluding
+any physical padding reserved by a writable mapping.
+
 Values
 ------
 

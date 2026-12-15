@@ -33,6 +33,7 @@ typedef struct {
     size_t top;
     size_t nested;
     size_t embed;
+    int64_t embed_length;
     bool unexpected;
 } path_context;
 
@@ -41,7 +42,10 @@ static int collect(void* opaque, const char* relative, int64_t size) {
     if (!fs_relative_path_is_valid(relative) || size < 0) ctx->unexpected = true;
     if (strcmp(relative, "top.b2f") == 0) ctx->top++;
     else if (strcmp(relative, "group/data.b2f") == 0) ctx->nested++;
-    else if (strcmp(relative, "embed.b2e") == 0) ctx->embed++;
+    else if (strcmp(relative, "embed.b2e") == 0) {
+        ctx->embed++;
+        ctx->embed_length = size;
+    }
     else ctx->unexpected = true;
     return BLOSC2_ERROR_SUCCESS;
 }
@@ -64,6 +68,14 @@ static int stop_enumeration(void* ctx, const char* relative, int64_t size) {
     (void)relative;
     (void)size;
     return BLOSC2_ERROR_FAILURE;
+}
+
+static bool prefix_rejects_short_file(const char* path, int64_t length) {
+    zip_archive archive = {0};
+    if (!ziputils_writer_init_heap(&archive)) return false;
+    bool rejected = !ziputils_writer_add_file_prefix(&archive, (const uint8_t*)"member", path, length);
+    ziputils_writer_end(&archive);
+    return rejected;
 }
 
 /* Deliberately malformed names are written through the low-level ZIP wrapper.
@@ -175,6 +187,16 @@ int main(void) {
     CHECK(blosc2_embed_store_to_buffer(embed, &embed_buffer, &embed_size) == 0, "Could not serialize EmbedStore");
     CHECK(fs_path_join(directory, "embed.b2e", &embed_path) == 0, "Could not build EmbedStore path");
     CHECK(blosc2_embed_store_to_file(embed, (const uint8_t*)embed_path) >= 0, "Could not write EmbedStore");
+    /* Simulate Windows mmap padding on every platform. The ZIP must contain
+       the logical frame only, not the physical file's trailing reservation. */
+    FILE* padded = fopen(embed_path, "ab");
+    CHECK(padded != NULL, "Could not open EmbedStore for padding");
+    uint8_t padding[4096] = {0};
+    bool padded_ok = fwrite(padding, 1, sizeof(padding), padded) == sizeof(padding);
+    if (fclose(padded) != 0) padded_ok = false;
+    CHECK(padded_ok, "Could not pad the EmbedStore fixture");
+    CHECK(prefix_rejects_short_file(embed_path, (int64_t)embed_size + sizeof(padding) + 1),
+          "Bounded ZIP writer accepted a source shorter than the requested length");
 
     path_context ctx = {0};
     CHECK(fs_directory_foreach(trailing, true, collect, &ctx) == 0 &&
@@ -196,6 +218,7 @@ int main(void) {
     CHECK(ziputils_reader_file_foreach((const uint8_t*)archive_path, &ctx, collect_zip) == 0 &&
           !ctx.unexpected && ctx.top == 1 && ctx.nested == 1 && ctx.embed == 1,
           "ZIP names were truncated or contain native separators");
+    CHECK(ctx.embed_length == (int64_t)embed_size, "ZIP included EmbedStore mmap padding");
     const blosc2_store_open_mode modes[] = {BLOSC2_STORE_OPEN_MODE_RDONLY, BLOSC2_STORE_OPEN_MODE_RDWR};
     for (size_t i = 0; i < 2; i++) {
         ctx = (path_context){0};
@@ -211,7 +234,23 @@ int main(void) {
             free(physical);
             physical = NULL;
         }
-        b2_store_persistence_destroy(&opened);
+        if (modes[i] == BLOSC2_STORE_OPEN_MODE_RDWR) {
+            size_t length = strlen((const char*)opened.tmpdir) + 1;
+            physical = malloc(length);
+            CHECK(physical != NULL, "Could not copy working directory path");
+            memcpy(physical, opened.tmpdir, length);
+            CHECK(b2_store_persistence_flush(&opened) == 0, "Could not publish B2Z");
+            CHECK(opened.tmpdir != NULL && fs_file_exists(physical) == 0,
+                  "Flush removed the live working directory");
+            CHECK(b2_store_persistence_flush(&opened) == 0, "Repeated flush lost its working directory");
+            b2_store_persistence_destroy(&opened);
+            CHECK(fs_file_exists(physical) == BLOSC2_ERROR_NOT_FOUND,
+                  "Destroy left the working directory behind");
+            free(physical);
+            physical = NULL;
+        } else {
+            b2_store_persistence_destroy(&opened);
+        }
     }
     const char* invalid_members[] = {"../escape.b2f", "a/../b.b2f", "group\\data.b2f",
                                       "/absolute.b2f", "a//b.b2f", "embed.b2e/child.b2f"};

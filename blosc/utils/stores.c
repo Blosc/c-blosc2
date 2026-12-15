@@ -160,13 +160,15 @@ int b2_store_persistence_set_embed_meta(
 void b2_store_persistence_destroy(b2_store_persistence* storage) {
     if (storage == NULL) return;
 
+    /* A writable mmap may still back embed.b2e in tmpdir. Release it before
+       deleting the working directory (required by Windows). */
+    if (storage->estore != NULL) blosc2_embed_store_free(storage->estore);
     if (storage->urlpath != NULL) free(storage->urlpath);
     if (storage->tmpdir != NULL) {
-        /* Best-effort cleanup for an unflushed B2Z working directory. */
+        /* Best-effort cleanup, whether or not close() published the archive. */
         (void)fs_remove_dir_recursive((const char*)storage->tmpdir);
         free(storage->tmpdir);
     }
-    if (storage->estore != NULL) blosc2_embed_store_free(storage->estore);
 
     *storage = (b2_store_persistence){0};
 }
@@ -355,6 +357,11 @@ static int s_store_storage_persist_embed_store(
         BLOSC_TRACE_ERROR("Could not flush the EmbedStore index");
         return rc;
     }
+    rc = blosc2_schunk_flush(storage->estore->schunk);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not synchronize the EmbedStore backing storage");
+        return rc;
+    }
 
     char* embed_path = NULL;
     rc = fs_path_join((const char*)directory, (const char*)b2e_name, &embed_path);
@@ -376,12 +383,7 @@ static int s_store_storage_persist_embed_store(
     const char* backing = (estore_schunk != NULL && estore_schunk->storage != NULL)
                           ? (const char*)estore_schunk->storage->urlpath : NULL;
     if (backing != NULL && strcmp(backing, embed_path) == 0) {
-        rc = fs_sync_file(backing);
         free(embed_path);
-        if (rc < 0) {
-            BLOSC_TRACE_ERROR("Could not synchronize the EmbedStore file");
-            return rc;
-        }
         return BLOSC2_ERROR_SUCCESS;
     }
 
@@ -397,15 +399,23 @@ static int s_store_storage_persist_embed_store(
 typedef struct {
     const char* directory;
     zip_archive* archive;
+    int64_t embed_size;
 } s_archive_context;
 
 static int s_archive_file(void* opaque, const char* relative, int64_t size) {
-    (void)size;
     s_archive_context* ctx = opaque;
     char* physical = NULL;
     int rc = fs_path_join(ctx->directory, relative, &physical);
     if (rc < 0) return rc;
-    if (!ziputils_writer_add_file(ctx->archive, (const uint8_t*)relative, physical)) {
+    bool ok;
+    if (strcmp(relative, (const char*)b2e_name) == 0) {
+        ok = ctx->embed_size > 0 && ctx->embed_size <= size &&
+             ziputils_writer_add_file_prefix(ctx->archive, (const uint8_t*)relative,
+                                             physical, ctx->embed_size);
+    } else {
+        ok = ziputils_writer_add_file(ctx->archive, (const uint8_t*)relative, physical);
+    }
+    if (!ok) {
         BLOSC_TRACE_ERROR("Could not archive member '%s'", relative);
         rc = BLOSC2_ERROR_FILE_WRITE;
     }
@@ -413,13 +423,14 @@ static int s_archive_file(void* opaque, const char* relative, int64_t size) {
     return rc;
 }
 
-static int s_archive_directory(const uint8_t* directory, const char* destination) {
+static int s_archive_directory(const uint8_t* directory, const char* destination, int64_t embed_size) {
     zip_archive archive = {0};
     if (!ziputils_writer_init_file(&archive, (const uint8_t*)destination)) {
         BLOSC_TRACE_ERROR("Could not create ZIP archive '%s'", destination);
         return BLOSC2_ERROR_FILE_OPEN;
     }
-    s_archive_context ctx = {.directory = (const char*)directory, .archive = &archive};
+    s_archive_context ctx = {.directory = (const char*)directory, .archive = &archive,
+                            .embed_size = embed_size};
     int rc = fs_directory_foreach(ctx.directory, true, s_archive_file, &ctx);
     if (rc >= 0 && !ziputils_writer_finalize_file(&archive)) {
         BLOSC_TRACE_ERROR("Could not finalize ZIP archive '%s'", destination);
@@ -465,7 +476,8 @@ int b2_store_persistence_flush(b2_store_persistence* storage) {
     }
     CLOSE(fd);
 
-    rc = s_archive_directory(storage->tmpdir, temporary_archive);
+    rc = s_archive_directory(storage->tmpdir, temporary_archive,
+                             blosc2_schunk_frame_len(storage->estore->schunk));
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not archive the B2Z working directory");
         blosc2_remove_urlpath(temporary_archive);
@@ -491,17 +503,9 @@ int b2_store_persistence_flush(b2_store_persistence* storage) {
 
     (void)fs_sync_parent_dir((const char*)storage->urlpath);
 
-    rc = fs_remove_dir_recursive((const char*)storage->tmpdir);
     free(temporary_archive);
-    if (rc < 0) {
-        BLOSC_TRACE_ERROR("Could not remove the B2Z working directory");
-        return rc;
-    }
-
-    /* The working directory is gone for good: drop the pointer so a later
-       destroy() does not try to remove the same path again. */
-    free(storage->tmpdir);
-    storage->tmpdir = NULL;
+    /* Keep the backing files alive until destroy() releases the EmbedStore,
+       then removes tmpdir. In particular, do not unlink a live mmap here. */
     return BLOSC2_ERROR_SUCCESS;
 }
 
@@ -563,7 +567,8 @@ int b2_store_persistence_to_b2z(
     }
     CLOSE(fd);
 
-    rc = s_archive_directory(storage->urlpath, temporary_archive);
+    rc = s_archive_directory(storage->urlpath, temporary_archive,
+                             blosc2_schunk_frame_len(storage->estore->schunk));
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not archive B2D directory '%s'", (const char*)storage->urlpath);
         blosc2_remove_urlpath(temporary_archive);

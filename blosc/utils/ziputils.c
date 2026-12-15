@@ -11,6 +11,8 @@
 #include <blosc2.h>
 #include <blosc-private.h>
 #include "ziputils.h"
+#include <assert.h>
+#include <stdio.h>
 
 zip_archive* ziputils_archive_new() {
     return calloc(1, sizeof(zip_archive));
@@ -46,6 +48,39 @@ bool ziputils_writer_add_entry( zip_archive* za, const uint8_t* file_name, void*
 
 bool ziputils_writer_add_file(zip_archive* za, const uint8_t* member, const char* physical_path) {
     return mz_zip_writer_add_file(&za->archive, (const char*)member, physical_path, "", 0, MZ_NO_COMPRESSION);
+}
+
+typedef struct {
+    FILE* file;
+    mz_uint64 length;
+    mz_uint64 offset;
+} ziputils_file_prefix;
+
+/* miniz streams this callback sequentially. Cap each read: its max_size
+   argument alone rejects oversized reads rather than limiting them. */
+static size_t s_read_file_prefix(void* opaque, mz_uint64 offset, void* buffer, size_t size) {
+    assert(opaque != NULL && buffer != NULL);
+    ziputils_file_prefix* ctx = opaque;
+    if (offset != ctx->offset || offset >= ctx->length) return 0;
+    mz_uint64 remaining = ctx->length - offset;
+    if (remaining < size) size = (size_t)remaining;
+    size_t read = fread(buffer, 1, size, ctx->file);
+    ctx->offset += read;
+    return read;
+}
+
+bool ziputils_writer_add_file_prefix(zip_archive* za, const uint8_t* member,
+                                    const char* physical_path, int64_t length) {
+    if (length < 0) return false;
+    FILE* file = fopen(physical_path, "rb");
+    if (file == NULL) return false;
+    ziputils_file_prefix ctx = {.file = file, .length = (mz_uint64)length, .offset = 0};
+    bool ok = mz_zip_writer_add_read_buf_callback(&za->archive, (const char*)member,
+        s_read_file_prefix, &ctx, ctx.length, NULL, NULL, 0, MZ_NO_COMPRESSION,
+        NULL, 0, NULL, 0);
+    ok = ok && ctx.offset == ctx.length && !ferror(file);
+    if (fclose(file) != 0) ok = false;
+    return ok;
 }
 
 bool ziputils_writer_finalize_file( zip_archive* za ) {

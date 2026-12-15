@@ -49,6 +49,10 @@ bool ziputils_writer_init_heap( zip_archive* za );
 bool ziputils_writer_add_entry( zip_archive* za, const uint8_t* file_name, void* incoming_buffer, size_t buffer_size );
 /* member is a canonical ZIP name; physical_path is opaque to this wrapper. */
 bool ziputils_writer_add_file(zip_archive* za, const uint8_t* member, const char* physical_path);
+/* Stream exactly length bytes from the start of a file, excluding any mmap
+   padding. A short source or an I/O error fails the operation. */
+bool ziputils_writer_add_file_prefix(zip_archive* za, const uint8_t* member,
+                                    const char* physical_path, int64_t length);
 bool ziputils_writer_finalize_file( zip_archive* za );
 bool ziputils_writer_finalize_heap( zip_archive* za, void** buffer, size_t* size );
 void ziputils_writer_end( zip_archive* za );

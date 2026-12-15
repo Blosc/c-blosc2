@@ -10,6 +10,7 @@
 #include "utils/ziputils.h"
 #include "utils/stores.h"
 #include "utils/msgpack.h"
+#include "tree-store/tree-store-private.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -364,13 +365,30 @@ static char* test_attrs_modes_and_mmap(void) {
         blosc2_tree_store_free(store); store = NULL;
         blosc2_stdio_mmap mmap = BLOSC2_STDIO_MMAP_DEFAULTS;
         mmap.mode = "r+";
+        mmap.initial_mapping_size = 64 * 1024;
         blosc2_io io = {.id = BLOSC2_IO_FILESYSTEM_MMAP, .params = &mmap};
         mu_assert("ERROR: Could not open writable mmap", blosc2_tree_store_open_udio(&store, U(path), BLOSC2_STORE_OPEN_MODE_RDWR, &io) == 0);
         mu_assert("ERROR: Writable mmap attributes missing", matches(store, "/group", "author", author, sizeof(author)));
         mu_assert("ERROR: Could not enable mmap embedding", blosc2_tree_store_set_threshold(store, INT64_MAX) == 0);
         mu_assert("ERROR: Writable mmap update failed", blosc2_tree_store_attr_set(store, U("/group"), U("version"), version, 1) == 0);
+        char working[1024] = {0};
+        if (backend) {
+            int length = snprintf(working, sizeof(working), "%s", store->owner.store_storage.tmpdir);
+            mu_assert("ERROR: Working directory path too long", length >= 0 && (size_t)length < sizeof(working));
+        }
         mu_assert("ERROR: Writable mmap close failed", blosc2_tree_store_close(store) == 0);
+        if (backend) {
+            mu_assert("ERROR: Close removed a live mmap backing directory", fs_file_exists(working) == 0);
+            mu_assert("ERROR: Published B2Z unavailable before free",
+                      blosc2_tree_store_open(&opened, U(path), BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+            mu_assert("ERROR: Published mmap update unavailable before free",
+                      matches(opened, "/group", "version", version, 1));
+            blosc2_tree_store_free(opened); opened = NULL;
+        }
         blosc2_tree_store_free(store); store = NULL;
+        if (backend)
+            mu_assert("ERROR: Free left the mmap working directory behind",
+                      fs_file_exists(working) == BLOSC2_ERROR_NOT_FOUND);
         mmap.mode = "r";
         mu_assert("ERROR: Could not open read-only mmap", blosc2_tree_store_open_udio(&store, U(path), BLOSC2_STORE_OPEN_MODE_RDONLY, &io) == 0);
         mu_assert("ERROR: Mmap update not persisted", matches(store, "/group", "version", version, 1));

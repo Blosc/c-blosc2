@@ -122,6 +122,8 @@ int b2_store_persistence_write(
 // In case the file is not found it successfully returns, in case it finds the file but can't remove it, returns an error
 int b2_store_persistence_remove_file(const b2_store_persistence* storage, const uint8_t* relative_path);
 
+/* Publish B2Z without removing tmpdir: destroy releases the EmbedStore first,
+ * then removes its backing directory. */
 int b2_store_persistence_flush(b2_store_persistence* storage);
 
 /* Convert an opened B2Z storage to a new B2D directory. */

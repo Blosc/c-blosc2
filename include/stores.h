@@ -455,10 +455,13 @@ BLOSC_EXPORT int blosc2_dict_store_open(blosc2_dict_store** dstore, const uint8_
 BLOSC_EXPORT int blosc2_dict_store_open_udio(blosc2_dict_store** dstore, const uint8_t* urlpath, blosc2_store_open_mode mode, blosc2_io* io);
 
 /**
- * @brief Flushes pending changes to disk and destroys the temporary structures.
+ * @brief Flush pending changes and publish writable disk storage.
  *
- * A no-op for in-memory and b2d dictionaries; for a b2z dictionary opened WRONLY/RDWR it
- * atomically packs the temporary directory into the archive.
+ * A no-op for in-memory dictionaries. Writable B2D storage flushes its
+ * EmbedStore; writable B2Z storage atomically packs the working directory
+ * into the archive. The B2Z working
+ * directory and backing I/O resources remain alive until free(), which closes
+ * the EmbedStore before removing the directory.
  *
  * @param dstore Dictionary to close. Must not be NULL.
  * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
@@ -796,6 +799,8 @@ BLOSC_EXPORT int blosc2_tree_store_open_udio(blosc2_tree_store** tstore, const u
  *
  * Subsequent close calls are no-ops. set() and remove() reject a closed owner.
  * Closing a view is a no-op and does not close its owner.
+ * For B2Z, close publishes the archive but keeps its working directory and
+ * backing I/O resources alive until free().
  * @return BLOSC2_ERROR_SUCCESS on success, or a negative error code.
  */
 BLOSC_EXPORT int blosc2_tree_store_close(blosc2_tree_store* tstore);
