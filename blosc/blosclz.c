@@ -823,9 +823,9 @@ BLOSCLZ_ALWAYS_INLINE uint8_t* emit_literals(uint8_t* op, const uint8_t* op_limi
 
 BLOSCLZ_ALWAYS_INLINE uint8_t* emit_long_match(uint8_t* op, const uint8_t* limit,
                                                unsigned len, unsigned distance, bool extended) {
-  bool far = distance >= MAX_DISTANCE;
+  bool is_far = distance >= MAX_DISTANCE;
   if (op == limit) return NULL;
-  *op++ = (uint8_t)((7U << 5U) + (far ? 31 : distance >> 8));
+  *op++ = (uint8_t)((7U << 5U) + (is_far ? 31 : distance >> 8));
   len -= 7;
   if (extended && len >= 255) {
     // Blosc2LZ continues in 16-bit units after the first 255.
@@ -850,8 +850,8 @@ BLOSCLZ_ALWAYS_INLINE uint8_t* emit_long_match(uint8_t* op, const uint8_t* limit
     if (op == limit) return NULL;
     *op++ = (uint8_t)len;
   }
-  if (limit - op < (far ? 3 : 1)) return NULL;
-  if (far) {
+  if (limit - op < (is_far ? 3 : 1)) return NULL;
+  if (is_far) {
     distance -= MAX_DISTANCE;
     *op++ = 255;
     *op++ = (uint8_t)(distance >> 8);
