@@ -734,6 +734,8 @@ BLOSC_EXPORT int blosc2_dict_store_iter_get_container( const blosc2_dict_store_i
  * Owners manage the index and persistence resources. Views share an owner's
  * data and interpret keys relative to their own root; the owner must outlive
  * all its views. Release either kind of handle with blosc2_tree_store_free().
+ * Paths use '/' separators. The "__vlmeta__" segment (including ASCII case
+ * variants) is reserved and cannot be accessed through public path APIs.
  *
  * @sa blosc2_tree_store_new, blosc2_tree_store_open, blosc2_tree_store_from_buffer
  * @sa blosc2_tree_store_get_subtree
@@ -849,6 +851,69 @@ BLOSC_EXPORT int blosc2_tree_store_set(blosc2_tree_store* tstore, const uint8_t*
  * or another negative error code.
  */
 BLOSC_EXPORT int blosc2_tree_store_remove(blosc2_tree_store* tstore, const uint8_t* key);
+
+/**
+ * @brief Add or update a named attribute of the root or a group node.
+ *
+ * path is nonempty and relative to the handle's root, including in views.
+ * Missing groups are created; leaf/object paths and their descendants are
+ * rejected. Each group owns an independent variable-length metadata SChunk.
+ * name is a nonempty NUL-terminated string, not a path.
+ *
+ * content is borrowed and copied internally; content_size must fit in int32_t.
+ * A NULL content is allowed only for zero bytes. Bytes are opaque: use a
+ * Python-compatible MessagePack value for interoperability with Python attrs.
+ *
+ * RDONLY and closed owners reject mutations. Changes are saved on close or
+ * export, not synchronously to disk on each call. The "__vlmeta__" path segment
+ * and its ASCII case variants are reserved and rejected by public path APIs.
+ * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
+ */
+BLOSC_EXPORT int blosc2_tree_store_attr_set(blosc2_tree_store* tstore, const uint8_t* path,
+    const uint8_t* name, const uint8_t* content, size_t content_size);
+
+/**
+ * @brief Read an attribute as an allocated copy of its opaque bytes.
+ *
+ * The caller must free(*content). Non-NULL outputs are cleared on failure.
+ * Paths and names follow attr_set(). WRONLY and closed owners reject reads.
+ * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND for a missing group or
+ * attribute, or another negative error code.
+ */
+BLOSC_EXPORT int blosc2_tree_store_attr_get(const blosc2_tree_store* tstore, const uint8_t* path,
+    const uint8_t* name, uint8_t** content, size_t* content_size);
+
+/**
+ * @brief Remove one attribute, preserving other fields and the group itself.
+ *
+ * The empty attribute container is retained, including across serialization.
+ * Paths, names and write restrictions follow attr_set().
+ * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND if absent, or another
+ * negative error code.
+ */
+BLOSC_EXPORT int blosc2_tree_store_attr_remove(blosc2_tree_store* tstore, const uint8_t* path,
+    const uint8_t* name);
+
+/**
+ * @brief Test for a named attribute without copying its content.
+ * Paths, names and read restrictions follow attr_get().
+ * @return BLOSC2_ERROR_SUCCESS if present, BLOSC2_ERROR_NOT_FOUND if absent,
+ * or another negative error code (not a vlmeta index or a boolean).
+ */
+BLOSC_EXPORT int blosc2_tree_store_attr_exists(const blosc2_tree_store* tstore, const uint8_t* path,
+    const uint8_t* name);
+
+/**
+ * @brief List a group's attribute names as independently allocated strings.
+ *
+ * Free each string and then the array. Ordering is unspecified. A missing
+ * group or a group without attributes returns success, NULL and zero.
+ * Non-NULL outputs are cleared on failure. Paths and read restrictions follow
+ * attr_get(); leaf/object paths are rejected.
+ * @return BLOSC2_ERROR_SUCCESS, or a negative error code.
+ */
+BLOSC_EXPORT int blosc2_tree_store_attr_get_names(const blosc2_tree_store* tstore,
+    const uint8_t* path, uint8_t*** names, size_t* count);
 
 /**
  * @brief Count stored values, excluding group nodes.

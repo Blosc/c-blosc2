@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <blosc2.h>
 
 /*
  * path_trie - internal helper for the TreeStore.
@@ -52,12 +53,12 @@ struct path_trie_node {
             path_trie_node** children;
             size_t children_length;
             size_t children_capacity;
+            blosc2_schunk* vlmeta; // Owned attributes of ROOT/STRUCTURAL nodes.
         }structural;
         struct {
             void* object;
         }object;
     };
-    void* meta; // Additional metadata, this can be in every node type
     path_trie_node_type type;
 };
 
@@ -128,6 +129,14 @@ int path_trie_get_prefix(const path_trie* trie, const uint8_t* prefix, const uin
 
 // The key is borrowed; the value is copied (value_size bytes) into the trie.
 int path_trie_set(path_trie* trie, const uint8_t* key, void* value);
+
+/* Find/create a group, rejecting paths that traverse or address a leaf/object. */
+int path_trie_ensure_group(path_trie* trie, const uint8_t* key, path_trie_node** node);
+
+/* Transfer ownership on success only. Replaces/frees the previous container;
+ * assigning the same pointer is a no-op. NULL arguments and non-group nodes
+ * are rejected. No serialization or persistence is performed. */
+int path_trie_node_set_vlmeta(path_trie_node* node, blosc2_schunk* vlmeta);
 
 /*
  * This is the same as set, with a difference, the prefix specifies the root of where to start.

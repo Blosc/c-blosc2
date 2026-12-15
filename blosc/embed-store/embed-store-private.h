@@ -64,5 +64,9 @@ struct blosc2_embed_store_iter {
 
 void priv_embed_store_free_value(b2_es_value* value);
 void priv_embed_store_iter_init(blosc2_embed_store_iter* iter, blosc2_embed_store* estore);
+/* Internal upsert: borrows schunk, writes its snapshot before replacing the
+ * index entry. The EmbedStore must be writable. */
+int priv_embed_store_set_schunk(blosc2_embed_store* estore, const uint8_t* key,
+                                blosc2_schunk* schunk);
 
 #endif //BLOSC_EMBED_STORE_PRIVATE_H

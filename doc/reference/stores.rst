@@ -165,6 +165,41 @@ DictStore
 TreeStore
 ---------
 
+Group attributes
+~~~~~~~~~~~~~~~~
+
+The root and each group node can own independent named attributes. The
+``blosc2_tree_store_attr_*`` functions accept paths relative to the handle's
+root, so ``/`` addresses the current group when used through a subtree view.
+Values are opaque byte buffers; use Python-compatible MessagePack values to
+exchange attributes with Python's ``TreeStore.attrs``.
+
+Each group's attributes live in a separate SChunk, persisted as an internal
+``<group>/__vlmeta__`` value (externalized as ``__vlmeta__.b2f`` or embedded
+according to the threshold). These members are not leaves in the in-memory
+tree, do not contribute to its value count, and are hidden from listings and
+walkers. Public path APIs reject the reserved ``__vlmeta__`` segment and its
+ASCII case variants, preventing aliases on case-insensitive filesystems.
+
+Writes are persisted on close or export. Empty attribute containers are
+retained, allowing group nodes without data leaves to survive reopening and
+subtree export. Reading attributes does not create containers. Views share
+their owner's attributes and access restrictions; exporting a view rebases
+its root attributes as well as those of its descendant groups.
+
+.. doxygenfunction:: blosc2_tree_store_attr_set
+
+.. doxygenfunction:: blosc2_tree_store_attr_get
+
+.. doxygenfunction:: blosc2_tree_store_attr_remove
+
+.. doxygenfunction:: blosc2_tree_store_attr_exists
+
+.. doxygenfunction:: blosc2_tree_store_attr_get_names
+
+Store API
+~~~~~~~~~
+
 .. doxygentypedef:: blosc2_tree_store
 
 .. doxygentypedef:: blosc2_tree_store_walker

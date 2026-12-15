@@ -242,27 +242,32 @@ static int s_embed_save_schunk(embed_store_private* es, const uint8_t* key, blos
         return (int)frame_length;
     }
 
-    value val = s_value_create_local(es->current_offset, (size_t)frame_length);
-    int rc = hash_map_set(&es->hm, key, &val);
-    if (rc != 0) {
-        BLOSC_TRACE_ERROR("Could not set key '%s'", (const char*)key);
-        goto cleanup;
-    }
-
     int64_t start = es->current_offset;
     int64_t stop = start + frame_length;
-    rc = s_set_slice(es->estore.schunk, start, stop, frame);
+    int rc = s_set_slice(es->estore.schunk, start, stop, frame);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not set slice buffer");
         goto cleanup;
     }
     es->current_offset = stop;
+    /* Publish only after the new snapshot has been written. On failure an
+       existing entry still addresses its previous snapshot. */
+    value val = s_value_create_local(start, (size_t)frame_length);
+    rc = hash_map_set(&es->hm, key, &val);
 
 cleanup:
     if (needs_free) {
         free(frame);
     }
     return rc;
+}
+
+int priv_embed_store_set_schunk(blosc2_embed_store* estore, const uint8_t* key,
+                                blosc2_schunk* schunk) {
+    assert(estore != NULL && key != NULL && schunk != NULL);
+    embed_store_private* es = priv_embed_store_private(estore);
+    assert(es->mode != BLOSC2_STORE_OPEN_MODE_RDONLY);
+    return s_embed_save_schunk(es, key, schunk);
 }
 
 static int s_embed_save_remote(embed_store_private* estore, const uint8_t* key, const uint8_t* urlbase, const uint8_t* path) {
