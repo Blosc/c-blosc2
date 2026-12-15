@@ -1,7 +1,8 @@
-/* Adapt1 experiment on raw arrays. BSD 3-Clause. */
+/* Adapt1 and Adapt2 experiments on raw arrays. BSD 3-Clause. */
 #include "blosc2.h"
 #include "blosc2/codecs-registry.h"
 #include "blosc2/filters-registry.h"
+#include "../blosc/adapt2.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,7 +48,14 @@ static void inspect(const uint8_t* p, int stored, int size, int block, trial t, 
       if (c > 0 && c != b / streams) {
         ++*encoded;
         if (t.pipeline >= LOCAL) {
-          CHECK((p[off] >> 3) == (t.codec == BLOSC_LZ4 ? BLOSC_ADAPT1_LZ4 : BLOSC_ADAPT1_BLOSCLZ));
+          int mode = p[off] >> 3;
+          if (t.codec == BLOSC_CODEC_ADAPT2 && t.level >= 6) {
+            int limit = t.level == 6 ? ADAPT2_BLOSC2LZ : t.level == 7 ? ADAPT2_SPARSE : ADAPT2_PLANES;
+            CHECK(mode >= ADAPT2_BLOSC2LZ && mode <= limit);
+          }
+          else {
+            CHECK(mode == (t.codec == BLOSC_LZ4 ? BLOSC_ADAPT1_LZ4 : BLOSC_ADAPT1_BLOSCLZ));
+          }
           *delta += !!(p[off] & 4);
           *bit += (p[off] & 3) == BLOSC_BITSHUFFLE;
           if (t.pipeline == AUTO) CHECK((p[off] & 7) != (4 | BLOSC_BITSHUFFLE));
@@ -68,7 +76,10 @@ static void measure(const char* name, int threads, int ts, int block, int chunk,
   cp.nthreads = dp.nthreads = threads;
   cp.clevel = t.level;
   memset(cp.filters, 0, sizeof(cp.filters));
-  if (t.pipeline < LOCAL) {
+  if (t.codec == BLOSC_CODEC_ADAPT2) {
+    cp.compcode = BLOSC_CODEC_ADAPT2;
+  }
+  else if (t.pipeline < LOCAL) {
     cp.compcode = t.codec;
     cp.filters[4] = t.pipeline >= BIT ? BLOSC_BITSHUFFLE : BLOSC_SHUFFLE;
     if (t.pipeline == DELTA || t.pipeline == BIT_DELTA) {
@@ -126,7 +137,7 @@ static void measure(const char* name, int threads, int ts, int block, int chunk,
     stored += lengths[j];
   }
   printf("%s,%d,%s,%d,%d,%s,%d,%d,%.6f,%.4f,%.4f,%d,%d,%d,%d,%d",
-         name, threads, t.codec == BLOSC_LZ4 ? "LZ4" : "BloscLZ", t.level, t.split,
+         name, threads, t.codec == BLOSC_CODEC_ADAPT2 ? "Adapt2" : t.codec == BLOSC_LZ4 ? "LZ4" : "BloscLZ", t.level, t.split,
          names[t.pipeline], size, stored, (double)size / stored, speed[0], speed[1], encoded, delta, copies,
          chunk, first_block);
   if (select_layout) printf(",%d", bit);
@@ -139,16 +150,18 @@ static void measure(const char* name, int threads, int ts, int block, int chunk,
 
 int main(int argc, char** argv) {
   bool auto_only = argc == 7 && !strcmp(argv[6], "auto");
-  bool select_layout = auto_only || (argc == 7 && !strcmp(argv[6], "select"));
+  bool adapt2 = argc == 7 && !strcmp(argv[6], "adapt2");
+  bool select_layout = adapt2 || auto_only || (argc == 7 && !strcmp(argv[6], "select"));
   if (argc != 5 && argc != 6 && !select_layout) {
-    fprintf(stderr, "Usage: %s xgc|miranda|qwen|u16|f32 raw-file threads seed [auto-chunk-KiB [select|auto]]\n", argv[0]);
+    fprintf(stderr, "Usage: %s xgc|miranda|qwen|u8|u16|f32 raw-file threads seed [auto-chunk-KiB [select|auto|adapt2]]\n", argv[0]);
     return 1;
   }
   bool qwen = !strcmp(argv[1], "qwen"), xgc = !strcmp(argv[1], "xgc");
+  bool u8 = !strcmp(argv[1], "u8");
   bool u16 = !strcmp(argv[1], "u16");
   bool f32 = !strcmp(argv[1], "f32");
-  CHECK(qwen || xgc || !strcmp(argv[1], "miranda") || ((u16 || f32) && argc >= 6));
-  int ts = qwen || u16 ? 2 : f32 ? 4 : 8;
+  CHECK(qwen || xgc || !strcmp(argv[1], "miranda") || ((u8 || u16 || f32) && argc >= 6));
+  int ts = u8 ? 1 : qwen || u16 ? 2 : f32 ? 4 : 8;
   int block = qwen ? 32 * 18944 * 2 : xgc ? 65536 : 64512;
   int chunk = block * (qwen ? 8 : 16);
   if (argc >= 6) {
@@ -173,19 +186,26 @@ int main(int argc, char** argv) {
   fclose(f);
   trial cases[2 * 3 * 2 * COUNT];
   int n = 0;
-  for (int c = 0; c < 2; ++c)
-    for (int level = 1; level <= 9; level += 4)
-      for (int split = 0; split < 2; ++split)
-        for (int p = 0; p < COUNT; ++p) {
-          if (auto_only) {
-            if (split || p != AUTO) continue;
+  if (adapt2) {
+    for (int level = 1; level <= 9; ++level) {
+      cases[n++] = (trial){BLOSC_CODEC_ADAPT2, level, 0, AUTO};
+    }
+  }
+  else {
+    for (int c = 0; c < 2; ++c)
+      for (int level = 1; level <= 9; level += 4)
+        for (int split = 0; split < 2; ++split)
+          for (int p = 0; p < COUNT; ++p) {
+            if (auto_only) {
+              if (split || p != AUTO) continue;
+            }
+            else if (select_layout) {
+              if (split || (p != SHUFFLE && p != DELTA && p != BIT && p != ADAPT && p != AUTO)) continue;
+            }
+            else if (p == AUTO) continue;
+            cases[n++] = (trial){c ? BLOSC_LZ4 : BLOSC_BLOSCLZ, level, split, p};
           }
-          else if (select_layout) {
-            if (split || (p != SHUFFLE && p != DELTA && p != BIT && p != ADAPT && p != AUTO)) continue;
-          }
-          else if (p == AUTO) continue;
-          cases[n++] = (trial){c ? BLOSC_LZ4 : BLOSC_BLOSCLZ, level, split, p};
-        }
+  }
   srand(atoi(argv[4]));
   blosc2_init();
   printf("data,threads,codec,level,split,pipeline,bytes,stored,ratio,encode,decode,encoded,delta_tags,copy_chunks,chunk,block%s\n", select_layout ? ",bit_tags" : "");

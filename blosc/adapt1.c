@@ -1,5 +1,6 @@
 /* Experimental per-stream codec. BSD 3-Clause (see LICENSE.txt). */
 #include "adapt1.h"
+#include "adapt2.h"
 #include <string.h>
 #include "blosclz.h"
 #include "lz4.h"
@@ -158,8 +159,8 @@ const uint8_t* adapt1_filter(const uint8_t* src, int len, int planes, int clevel
   return tmp;
 }
 
-int adapt1_decode(const uint8_t* src, int n, uint8_t* dest, int len, int planes,
-                  uint8_t meta, int* layout, uint8_t* tmp, bool* fuse_delta) {
+int adapt_decode(const uint8_t* src, int n, uint8_t* dest, int len, int planes,
+                 uint8_t meta, bool adapt2, int* layout, uint8_t* tmp, bool* fuse_delta) {
   if (n <= 1) {
     return BLOSC2_ERROR_DATA;
   }
@@ -177,6 +178,10 @@ int adapt1_decode(const uint8_t* src, int n, uint8_t* dest, int len, int planes,
   }
   bool delta = (tag & DELTA_FLAG) != 0;
   int codec = tag >> CODEC_SHIFT;
+  if (adapt2 && (codec == 0 || codec == BLOSC_ADAPT1_LZ4 ||
+                 (shuffle == BLOSC_BITSHUFFLE && delta))) {
+    return BLOSC2_ERROR_DATA;
+  }
   if (codec == 0) {
     codec = adapt1_inner_codec(meta);
   }
@@ -200,7 +205,9 @@ int adapt1_decode(const uint8_t* src, int n, uint8_t* dest, int len, int planes,
       size = LZ4_decompress_safe((const char*)src, (char*)decoded, n - 1, len);
       break;
     default:
-      return BLOSC2_ERROR_DATA;
+      if (!adapt2) return BLOSC2_ERROR_DATA;
+      size = adapt2_decode_payload(tag, src, n - 1, decoded, len, planes);
+      break;
   }
   if (size != len) {
     return BLOSC2_ERROR_DATA;

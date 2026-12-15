@@ -30,6 +30,7 @@
 #include "trunc-prec.h"
 #include "blosclz.h"
 #include "adapt1.h"
+#include "adapt2.h"
 #include "stune.h"
 #include "blosc2/codecs-registry.h"
 #include "blosc2/filters-registry.h"
@@ -1854,29 +1855,35 @@ static int compress_secondary_block(blosc2_context* ctx, const char* input, int3
 }
 
 
-static int blosclz_wrap_compress(struct thread_context* worker, const uint8_t* src,
+static int blosclz_wrap_compress(struct thread_context* worker, int level, const uint8_t* src,
                                  int len, uint8_t* dest, int cap) {
   blosc2_context* ctx = worker->parent_context;
   if (worker->blosclz_state == NULL) {
     worker->blosclz_state = calloc(1, sizeof(blosclz_state));
   }
   return worker->blosclz_state != NULL ?
-         blosclz_compress_state(ctx->clevel, src, len, dest, cap, worker->blosclz_state) :
-         blosclz_compress(ctx->clevel, src, len, dest, cap, ctx);
+         blosclz_compress_state(level, src, len, dest, cap, worker->blosclz_state) :
+         blosclz_compress(level, src, len, dest, cap, ctx);
 }
 
 
-static int adapt1_compress(struct thread_context* worker, const uint8_t* src, int len,
-                           uint8_t* dest, int cap, int planes, int shuffle, uint8_t* tmp, uint8_t* scratch) {
+static int adapt_compress(struct thread_context* worker, const uint8_t* src, int len,
+                          uint8_t* dest, int cap, int planes, int shuffle, uint8_t* tmp, uint8_t* scratch) {
   const blosc2_context* ctx = worker->parent_context;
   if (cap <= 1) {
     return 0;
   }
-  if (ctx->compcode_meta & BLOSC_ADAPT1_AUTO_SHUFFLE) {
+  bool adapt2 = ctx->compcode == BLOSC_CODEC_ADAPT2;
+  uint8_t meta = adapt2 ? BLOSC_ADAPT1_AUTO_SHUFFLE : ctx->compcode_meta;
+  int level = ctx->clevel;
+  int inner = adapt2 ? (level < 5 ? 2 * level - 1 : 9) : level;
+  int probe = adapt2 && level >= 6 ? 9 : level;
+  const uint8_t* original = src;
+  if (meta & BLOSC_ADAPT1_AUTO_SHUFFLE) {
     // Auto mode is unsplit. Keep the original input available for raw copies.
-    shuffle = adapt1_choose_shuffle(src, len, planes, ctx->clevel, ctx->compcode_meta);
+    shuffle = adapt1_choose_shuffle(src, len, planes, probe, meta);
     if (shuffle == BLOSC_BITSHUFFLE &&
-        adapt1_skip_bitshuffle(src, len, planes, ctx->clevel, ctx->compcode_meta, scratch)) {
+        adapt1_skip_bitshuffle(src, len, planes, inner, meta, scratch)) {
       return 0;
     }
     if (shuffle != BLOSC_NOSHUFFLE) {
@@ -1886,12 +1893,14 @@ static int adapt1_compress(struct thread_context* worker, const uint8_t* src, in
       src = tmp;
     }
   }
-  const uint8_t* filtered = adapt1_filter(src, len, planes, ctx->clevel,
-                                         ctx->compcode_meta, shuffle, scratch, dest);
+  const uint8_t* filtered = adapt1_filter(src, len, planes, probe, meta, shuffle, scratch, dest);
+  if (adapt2 && level >= 6) {
+    return adapt2_compress(worker, original, filtered, len, dest, cap, tmp, scratch);
+  }
   // The leading byte counts against the stream budget. A tie is a raw copy.
-  int n = adapt1_inner_codec(ctx->compcode_meta) == BLOSC_ADAPT1_LZ4 ?
+  int n = adapt1_inner_codec(meta) == BLOSC_ADAPT1_LZ4 ?
           lz4_wrap_compress((const char*)filtered, len, (char*)dest + 1, cap - 1, 10 - ctx->clevel, worker) :
-          blosclz_wrap_compress(worker, filtered, len, dest + 1, cap - 1);
+          blosclz_wrap_compress(worker, inner, filtered, len, dest + 1, cap - 1);
   return n > 0 ? n + 1 : n;
 }
 
@@ -2070,16 +2079,16 @@ static int blosc_c(struct thread_context* thread_context, int32_t bsize,
       cbytes = (int32_t)neblock;
     }
     else if (context->compcode == BLOSC_BLOSCLZ) {
-      cbytes = blosclz_wrap_compress(thread_context, _src + j * neblock, neblock, dest, maxout);
+      cbytes = blosclz_wrap_compress(thread_context, context->clevel, _src + j * neblock, neblock, dest, maxout);
     }
     else if (context->compcode == BLOSC_LZ4) {
       cbytes = lz4_wrap_compress((char*)_src + j * neblock, (size_t)neblock,
                                  (char*)dest, (size_t)maxout, accel,
                                  thread_context);
     }
-    else if (context->compcode == BLOSC_CODEC_ADAPT1) {
-      cbytes = adapt1_compress(thread_context, _src + j * neblock, neblock, dest, maxout,
-                               nstreams == 1 ? typesize : 1, layout, tmp, tmp2);
+    else if (context->compcode == BLOSC_CODEC_ADAPT1 || context->compcode == BLOSC_CODEC_ADAPT2) {
+      cbytes = adapt_compress(thread_context, _src + j * neblock, neblock, dest, maxout,
+                              nstreams == 1 ? typesize : 1, layout, tmp, tmp2);
     }
     else if (context->compcode == BLOSC_LZ4HC) {
       cbytes = lz4hc_wrap_compress((char*)_src + j * neblock, (size_t)neblock,
@@ -2850,14 +2859,16 @@ static int blosc_d(
 
   int last_filter_index = last_filter(context, 'd');
   bool fuse_delta = false;
-  bool adapt = compformat == BLOSC_UDCODEC_FORMAT && context->compcode == BLOSC_CODEC_ADAPT1;
+  bool adapt2 = compformat == BLOSC_UDCODEC_FORMAT && context->compcode == BLOSC_CODEC_ADAPT2;
+  bool adapt = adapt2 || (compformat == BLOSC_UDCODEC_FORMAT && context->compcode == BLOSC_CODEC_ADAPT1);
+  uint8_t adapt_meta = adapt2 ? BLOSC_ADAPT1_AUTO_SHUFFLE : context->compcode_meta;
   int layout = BLOSC_NOSHUFFLE;
   if (adapt) {
-    if (last_filter_index >= 0 || !adapt1_valid_meta(context->compcode_meta) ||
-        ((context->compcode_meta & BLOSC_ADAPT1_AUTO_SHUFFLE) && !dont_split)) {
+    if (last_filter_index >= 0 || (adapt2 && context->compcode_meta != 0) || !adapt1_valid_meta(adapt_meta) ||
+        ((adapt_meta & BLOSC_ADAPT1_AUTO_SHUFFLE) && !dont_split)) {
       return BLOSC2_ERROR_CODEC_PARAM;
     }
-    layout = adapt1_shuffle(context->compcode_meta, typesize);
+    layout = adapt1_shuffle(adapt_meta, typesize);
   }
   if (instr_codec) {
     // If instrumented, we don't want to run the filters
@@ -2999,9 +3010,9 @@ static int blosc_d(
       else if (adapt) {
         // Reuse the start of the final output as scratch while tmp2 holds
         // wrapped input. All decoded planes go into tmp until unshuffle.
-        nbytes = adapt1_decode(src, cbytes, _dest, neblock, nstreams == 1 ? typesize : 1,
-                               context->compcode_meta, &layout,
-                               (secondary || wrapped_chunk) ? dest + dest_offset : tmp2, &fuse_delta);
+        nbytes = adapt_decode(src, cbytes, _dest, neblock, nstreams == 1 ? typesize : 1,
+                              adapt_meta, adapt2, &layout,
+                              (secondary || wrapped_chunk) ? dest + dest_offset : tmp2, &fuse_delta);
       }
       else if (compformat == BLOSC_UDCODEC_FORMAT) {
         bool getcell = false;
@@ -3582,6 +3593,13 @@ static int initialize_context_compression(
   if (clevel < 0 || clevel > 9) {
     /* If clevel not in 0..9, print an error */
     BLOSC_TRACE_ERROR("`clevel` parameter must be between 0 and 9!.");
+    return BLOSC2_ERROR_CODEC_PARAM;
+  }
+
+  if (context->compcode == BLOSC_CODEC_ADAPT2 &&
+      (context->compcode_meta != 0 || context->prefilter || last_filter(context, 'c') >= 0 ||
+       context->splitmode == BLOSC_ALWAYS_SPLIT)) {
+    BLOSC_TRACE_ERROR("Adapt2 requires zero metadata, no outer filters and unsplit blocks.");
     return BLOSC2_ERROR_CODEC_PARAM;
   }
 
@@ -7525,12 +7543,15 @@ static void blosc2_init_locked(void) {
   g_nfilters = 0;
   g_ntuners = 0;
 
-  // Adapt1 dispatches directly in the core, including builds without plugins.
-  blosc2_codec adapt1 = BLOSC2_CODEC_DEFAULTS;
-  adapt1.compcode = adapt1.complib = BLOSC_CODEC_ADAPT1;
-  adapt1.version = 1;
-  adapt1.compname = "adapt1";
-  register_codec_private(&adapt1);
+  // Both codecs dispatch directly in the core, including builds without plugins.
+  blosc2_codec adapt = BLOSC2_CODEC_DEFAULTS;
+  adapt.compcode = adapt.complib = BLOSC_CODEC_ADAPT1;
+  adapt.version = 1;
+  adapt.compname = "adapt1";
+  register_codec_private(&adapt);
+  adapt.compcode = adapt.complib = BLOSC_CODEC_ADAPT2;
+  adapt.compname = "adapt2";
+  register_codec_private(&adapt);
 
 #if defined(HAVE_PLUGINS)
   #include "blosc2/blosc2-common.h"

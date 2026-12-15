@@ -1,0 +1,334 @@
+/* Experimental unsplit adaptive codec. BSD 3-Clause (see LICENSE.txt). */
+#if defined(USING_CMAKE)
+#include "config.h"
+#endif
+#include "adapt2.h"
+#include "adapt1.h"
+#include "blosclz.h"
+#include "blosc-private.h"
+#include "shuffle.h"
+#include <string.h>
+
+// Four short windows avoid classifying a whole plane from a single run.
+typedef struct {
+  int symbols, zeros, repeats;
+} sample_stats;
+
+static sample_stats sample_bytes(const uint8_t* src, int len) {
+  sample_stats stats = {0};
+  uint8_t seen[256] = {0};
+  for (int j = 0; j < 4; ++j) {
+    const uint8_t* p = src + j * (len / 4);
+    for (int i = 0; i < 64; ++i) {
+      stats.symbols += !seen[p[i]];
+      seen[p[i]] = 1;
+      stats.zeros += p[i] == 0;
+      stats.repeats += i && p[i] == p[i - 1];
+    }
+  }
+  return stats;
+}
+
+static int palette_bits(int count) {
+  return count <= 2 ? 1 : count <= 4 ? 2 : 4;
+}
+
+static int pack_palette(const uint8_t* src, int len, uint8_t* out, int cap) {
+  uint8_t map[256];
+  memset(map, 255, sizeof(map));
+  int count = 0;
+  for (int i = 0; i < len; ++i) {
+    if (map[src[i]] == 255) {
+      if (count == 16 || count + 2 > cap) return 0;
+      out[1 + count] = src[i];
+      map[src[i]] = (uint8_t)count++;
+    }
+  }
+  int bits = palette_bits(count);
+  int per_byte = 8 / bits;
+  int pos = 1 + count;
+  if ((len - 1) / per_byte + 1 > cap - pos) return 0;
+  out[0] = (uint8_t)count;
+  for (int i = 0; i < len;) {
+    unsigned packed = 0;
+    for (int shift = 0; shift < 8 && i < len; shift += bits) {
+      packed |= (unsigned)map[src[i++]] << shift;
+    }
+    out[pos++] = (uint8_t)packed;
+  }
+  return pos;
+}
+
+static int unpack_palette(const uint8_t* src, int size, uint8_t* out, int len) {
+  int count = src[0];
+  if (count < 1 || count > 16) return 0;
+  int bits = palette_bits(count);
+  int per_byte = 8 / bits;
+  if (size != 2 + count + (len - 1) / per_byte) return 0;
+  const uint8_t* indices = src + 1 + count;
+  for (int i = 0; i < len; ++i) {
+    int index = (indices[i / per_byte] >> (bits * (i % per_byte))) & ((1 << bits) - 1);
+    if (index >= count) return 0;
+    out[i] = src[1 + index];
+  }
+  return len;
+}
+
+// Each nonzero is preceded by its zero gap. Trailing zeros are implicit.
+static int pack_sparse(const uint8_t* src, int len, uint8_t* out, int cap) {
+  int pos = 0, gap = 0;
+  for (int i = 0; i < len; ++i) {
+    if (src[i] == 0) {
+      ++gap;
+      continue;
+    }
+    if (gap / 255 + 2 > cap - pos) return 0;
+    while (gap >= 255) {
+      out[pos++] = 255;
+      gap -= 255;
+    }
+    out[pos++] = (uint8_t)gap;
+    out[pos++] = src[i];
+    gap = 0;
+  }
+  return pos;
+}
+
+static int unpack_sparse(const uint8_t* src, int size, uint8_t* out, int len) {
+  int pos = 0, i = 0;
+  memset(out, 0, len);
+  while (i < size) {
+    unsigned gap;
+    do {
+      if (i == size) return 0;
+      gap = src[i++];
+      if (gap >= (unsigned)(len - pos)) return 0;
+      pos += (int)gap;
+    } while (gap == 255);
+    if (i == size || !src[i]) return 0;
+    out[pos++] = src[i++];
+  }
+  return len;
+}
+
+// Four interleaved rANS states, 12-bit probabilities and little-endian 16-bit refills.
+enum { RANS_BITS = 12, RANS_SCALE = 1 << RANS_BITS, RANS_MIN = 1 << 15 };
+
+static int rans_encode(const uint8_t* src, int len, uint8_t* out, int cap) {
+  uint32_t hist[256] = {0}, freq[256], start[256];
+  int count = 0;
+  for (int i = 0; i < len; ++i) {
+    if (hist[src[i]]++ == 0) ++count;
+  }
+  int header = 1 + 3 * count + 16;
+  if (count < 2 || cap < header) return 0;
+  out[0] = (uint8_t)(count - 1);
+  uint32_t sum = 0, base = 0, symbols = 0;
+  int pos = 1;
+  for (int b = 0; b < 256; ++b) {
+    if (!hist[b]) continue;
+    // Reserve one slot per symbol, then distribute the rest by cumulative count.
+    start[b] = base;
+    sum += hist[b];
+    ++symbols;
+    base = (uint32_t)((uint64_t)sum * (RANS_SCALE - count) / len) + symbols;
+    freq[b] = base - start[b];
+    out[pos++] = (uint8_t)b;
+    out[pos++] = (uint8_t)freq[b];
+    out[pos++] = (uint8_t)(freq[b] >> 8);
+  }
+
+  uint32_t state[4] = {RANS_MIN, RANS_MIN, RANS_MIN, RANS_MIN};
+  int end = cap;
+  for (int i = len - 1; i >= 0; --i) {
+    uint8_t b = src[i];
+    uint32_t x = state[i & 3], f = freq[b];
+    if (x >= f * ((RANS_MIN / RANS_SCALE) << 16)) {
+      if (end < header + 2) return 0;
+      end -= 2;
+      out[end] = (uint8_t)x;
+      out[end + 1] = (uint8_t)(x >> 8);
+      x >>= 16;
+    }
+    state[i & 3] = (x / f << RANS_BITS) + start[b] + x % f;
+  }
+  for (int i = 0; i < 4; ++i) _sw32(out + pos + 4 * i, (int32_t)state[i]);
+  memmove(out + header, out + end, cap - end);
+  return header + (cap - end);
+}
+
+static int rans_decode(const uint8_t* src, int size, uint8_t* out, int len) {
+  int count = 1 + src[0];
+  int pos = 1 + 3 * count;
+  if (count < 2 || size < pos + 16) return 0;
+  struct symbol { uint16_t freq, start; uint8_t byte; } table[RANS_SCALE];
+  int sum = 0;
+  for (int j = 1; j < pos; j += 3) {
+    int f = src[j + 1] | (src[j + 2] << 8);
+    if (!f || f > RANS_SCALE - sum || (j > 1 && src[j] <= src[j - 3])) return 0;
+    for (int i = sum; i < sum + f; ++i) {
+      table[i].freq = (uint16_t)f;
+      table[i].start = (uint16_t)sum;
+      table[i].byte = src[j];
+    }
+    sum += f;
+  }
+  if (sum != RANS_SCALE) return 0;
+
+  uint32_t state[4];
+  for (int i = 0; i < 4; ++i, pos += 4) {
+    state[i] = (uint32_t)sw32_(src + pos);
+    if (state[i] < RANS_MIN || state[i] >= (RANS_MIN * 65536U)) return 0;
+  }
+  for (int i = 0; i < len; ++i) {
+    uint32_t x = state[i & 3], index = x & (RANS_SCALE - 1);
+    struct symbol sym = table[index];
+    out[i] = sym.byte;
+    x = (x >> RANS_BITS) * sym.freq + index - sym.start;
+    if (x < RANS_MIN) {
+      if (size - pos < 2) return 0;
+      x = (x << 16) | src[pos] | (src[pos + 1] << 8);
+      pos += 2;
+    }
+    state[i & 3] = x;
+  }
+  for (int i = 0; i < 4; ++i) {
+    if (state[i] != RANS_MIN) return 0;
+  }
+  return pos == size ? len : 0;
+}
+
+// A plane has a mode byte and a little-endian 24-bit payload size.
+enum { PLANE_RAW, PLANE_LZ, PLANE_RANS };
+
+static int pack_planes(const uint8_t* src, int stride, int planes, uint8_t* out, int cap,
+                       blosclz_state* state) {
+  int pos = 0;
+  for (int p = 0; p < planes; ++p, src += stride) {
+    if (cap - pos <= 4) return 0;
+    uint8_t* header = out + pos;
+    pos += 4;
+    int space = cap - pos < stride ? cap - pos : stride;
+    sample_stats stats = sample_bytes(src, stride);
+    // Entropy coding targets skewed bytes without long runs.
+    bool entropy = stats.symbols >= 2 && stats.symbols < 135 && stats.repeats < 220;
+    int n = entropy ? rans_encode(src, stride, out + pos, space) :
+                      blosc2lz_compress(src, stride, out + pos, space, state);
+    header[0] = entropy ? PLANE_RANS : PLANE_LZ;
+    if (!n || n == stride) {
+      if (space < stride) return 0;
+      header[0] = PLANE_RAW;
+      n = stride;
+      memcpy(out + pos, src, stride);
+    }
+    header[1] = (uint8_t)n;
+    header[2] = (uint8_t)(n >> 8);
+    header[3] = (uint8_t)(n >> 16);
+    pos += n;
+  }
+  return pos;
+}
+
+static int unpack_planes(const uint8_t* src, int size, uint8_t* out, int len, int planes) {
+  if (len % planes) return 0;
+  int stride = len / planes;
+  for (int p = 0; p < planes; ++p, out += stride) {
+    if (size < 4) return 0;
+    int mode = src[0], n = src[1] | (src[2] << 8) | (src[3] << 16);
+    src += 4;
+    size -= 4;
+    if (!n || n > size || n > stride) return 0;
+    switch (mode) {
+      case PLANE_RAW:
+        if (n != stride) return 0;
+        memcpy(out, src, stride);
+        break;
+      case PLANE_LZ:
+        if (blosc2lz_decompress(src, n, out, stride) != stride) return 0;
+        break;
+      case PLANE_RANS:
+        if (rans_decode(src, n, out, stride) != stride) return 0;
+        break;
+      default:
+        return 0;
+    }
+    src += n;
+    size -= n;
+  }
+  return size == 0 ? len : 0;
+}
+
+int adapt2_compress(struct thread_context* worker, const uint8_t* src, const uint8_t* filtered,
+                    int len, uint8_t* dest, int cap, uint8_t* tmp, uint8_t* scratch) {
+  int level = worker->parent_context->clevel;
+  int typesize = worker->parent_context->typesize;
+  uint8_t tag = dest[0];  // The shared filter pass already recorded the layout.
+  int layout = tag & 3;
+  if (!worker->blosclz_state) worker->blosclz_state = calloc(1, sizeof(blosclz_state));
+  blosclz_state* state = worker->blosclz_state;
+  if (!state) return BLOSC2_ERROR_MEMORY_ALLOC;
+
+  // The actual LZ result limits the work and the byte budget of later attempts.
+  int best = blosc2lz_compress(filtered, len, dest + 1, cap - 1, state);
+  dest[0] = (uint8_t)((ADAPT2_BLOSC2LZ << 3) | (tag & 7));
+  uint8_t* candidate = worker->tmp4;
+  if (level >= 7 && typesize == 1 && len >= 256) {
+    // Probe original bytes before differencing turns isolated values into pairs.
+    sample_stats stats = sample_bytes(src, len);
+    int budget = best ? best - 1 : cap - 1;
+    int mode = 0, n = 0;
+    if (stats.zeros >= 205) {
+      mode = ADAPT2_SPARSE;
+      n = pack_sparse(src, len, candidate, budget);
+    }
+    else if (stats.symbols <= 16) {
+      mode = ADAPT2_PALETTE;
+      n = pack_palette(src, len, candidate, budget);
+    }
+    if (n) {
+      dest[0] = (uint8_t)(mode << 3);
+      memcpy(dest + 1, candidate, n);
+      best = n;
+    }
+  }
+
+  // At level 8 retry weak LZ results. At 9 stop once LZ already achieves 4x.
+  int stride = len / typesize;
+  if (level >= 8 && stride >= 256 && stride < (1 << 24) && len % typesize == 0 &&
+      (!best || best > (level == 8 ? len - len / 4 : len / 4))) {
+    if (layout == BLOSC_BITSHUFFLE) {
+      layout = typesize == 1 ? BLOSC_NOSHUFFLE : BLOSC_SHUFFLE;
+      if (typesize > 1 && blosc2_shuffle(typesize, len, src, tmp) != len) {
+        return BLOSC2_ERROR_FILTER_PIPELINE;
+      }
+      filtered = adapt1_filter(typesize == 1 ? src : tmp, len, typesize, 9,
+                               BLOSC_ADAPT1_AUTO_SHUFFLE, layout, scratch, &tag);
+    }
+    int n = pack_planes(filtered, stride, typesize, candidate, best ? best - 1 : cap - 1, state);
+    if (n) {
+      dest[0] = (uint8_t)((ADAPT2_PLANES << 3) | (tag & 7));
+      memcpy(dest + 1, candidate, n);
+      best = n;
+    }
+  }
+  return best ? best + 1 : 0;
+}
+
+int adapt2_decode_payload(uint8_t tag, const uint8_t* src, int size, uint8_t* dest, int len, int typesize) {
+  if (size <= 0 || len <= 0 || typesize <= 0) return 0;
+  switch (tag >> 3) {
+    case ADAPT2_BLOSC2LZ:
+      return blosc2lz_decompress(src, size, dest, len);
+    case ADAPT2_PALETTE:
+      if (typesize != 1 || (tag & 7)) return 0;
+      return unpack_palette(src, size, dest, len);
+    case ADAPT2_SPARSE:
+      if (typesize != 1 || (tag & 7)) return 0;
+      return unpack_sparse(src, size, dest, len);
+    case ADAPT2_PLANES:
+      if ((tag & 3) == BLOSC_BITSHUFFLE) return 0;
+      return unpack_planes(src, size, dest, len, typesize);
+    default:
+      return 0;
+  }
+}
