@@ -25,7 +25,7 @@
 #define STAT(filename, buf) _stat(filename, buf)
 #define GETPID() _getpid()
 #define OPEN(path) _open((path), _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE)
-#define FSYNC(fd) _commit(fd)
+#define BLOSC_FSYNC(fd) _commit(fd)
 #define CLOSE(fd) _close(fd)
 #else
 #include <unistd.h>
@@ -36,7 +36,7 @@
 #define STAT(filename, buf) stat(filename, buf)
 #define GETPID() getpid()
 #define OPEN(path) open((path), O_RDWR | O_CREAT | O_EXCL, 0600)
-#define FSYNC(fd) fsync(fd)
+#define BLOSC_FSYNC(fd) fsync(fd)
 #define CLOSE(fd) close(fd)
 #endif
 
