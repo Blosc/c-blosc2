@@ -99,6 +99,79 @@ static void check_tag(int level, int mode) {
   blosc2_free_ctx(cc);
 }
 
+static void check_sparse_blocks(void) {
+  // Isolated values favor plain shuffle. Repeated labels favor ByteDelta.
+  enum { SIZE = 65532 };
+  for (int delta = 0; delta <= 1; ++delta) {
+    uint8_t label[4];
+    for (int i = 0; i < SIZE; i += 4) {
+      for (int j = 0; j < 4; ++j) {
+        if (i % 128 == 0) label[j] = random_byte() | 1;
+        input[i + j] = delta ? label[j] : (i % 188 == 0 ? random_byte() : 0);
+      }
+    }
+    input[SIZE - 1] = 23;  // Exercise the scalar tail of the nonzero scan.
+    for (int level = 7; level <= 9; ++level) {
+      blosc2_cparams cp = params(level, 4);
+      cp.blocksize = SIZE;
+      blosc2_context* cc = blosc2_create_cctx(cp);
+      CHECK(cc);
+      int n = blosc2_compress_ctx(cc, input, SIZE, buf, sizeof(buf));
+      CHECK(n > 0 && n < SIZE);
+      CHECK(buf[BLOSC_EXTENDED_HEADER_LENGTH + 8] ==
+            ((ADAPT2_SPARSE << 3) | BLOSC_SHUFFLE | (delta << 2)));
+      CHECK(blosc2_compress_ctx(cc, input, SIZE, buf, n) == n);
+      CHECK(blosc2_decompress(buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
+      blosc2_free_ctx(cc);
+    }
+  }
+}
+
+static void check_sparse_planes(void) {
+  // A noisy low part keeps the plane retry active even at level 8.
+  enum { SIZE = 65536 };
+  uint8_t high = 0;
+  for (int i = 0; i < SIZE; i += 4) {
+    for (int j = 0; j < 3; ++j) input[i + j] = random_byte();
+    uint8_t r = random_byte();
+    if (r < 8) high += (r & 1) ? 1 : -1;
+    input[i + 3] = high;
+  }
+  for (int level = 8; level <= 9; ++level) {
+    blosc2_cparams cp = params(level, 4);
+    cp.blocksize = SIZE;
+    blosc2_context* cc = blosc2_create_cctx(cp);
+    CHECK(cc);
+    int n = blosc2_compress_ctx(cc, input, SIZE, buf, sizeof(buf));
+    CHECK(n > 0 && n < SIZE);
+    const uint8_t* tag = buf + BLOSC_EXTENDED_HEADER_LENGTH + 8;
+    CHECK((*tag >> 3) == ADAPT2_PLANES);
+    const uint8_t* plane = tag + 1;
+    for (int p = 0; p < 3; ++p) {
+      CHECK(buf + n - plane >= 4);
+      int bytes = plane[1] | (plane[2] << 8) | (plane[3] << 16);
+      CHECK(buf + n - plane >= 4 + bytes);
+      plane += 4 + bytes;
+    }
+    CHECK(plane < buf + n && *plane == 3);  // Signed steps.
+    CHECK(blosc2_decompress(buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
+    blosc2_free_ctx(cc);
+  }
+
+  const uint8_t tag = ADAPT2_PLANES << 3;
+  // Gap 126, then 127, then an escaped value.
+  uint8_t plane[] = {3, 6, 0, 0, 253, 0, 2, 255, 0, 42};
+  CHECK(adapt2_decode_payload(tag, plane, sizeof(plane), output, 256, 1) == 256);
+  CHECK(output[126] == 1 && output[254] == 255 && output[255] == 42);
+  CHECK(!adapt2_decode_payload(tag, plane, sizeof(plane), output, 255, 1));
+  plane[8] = 127;
+  CHECK(!adapt2_decode_payload(tag, plane, sizeof(plane), output, 256, 1));
+  plane[1] = 4;
+  CHECK(!adapt2_decode_payload(tag, plane, 8, output, 256, 1));
+  plane[1] = 2;
+  CHECK(!adapt2_decode_payload(tag, plane, 6, output, 256, 1));
+}
+
 static void check_rans_refills(void) {
   // Equal frequencies, four refill words in stream order, then three tail bytes.
   uint8_t plane[] = {
@@ -173,6 +246,8 @@ int main(void) {
   check_tag(9, ADAPT2_PLANES);
   check_rans_refills();
   check_plane_budget();
+  check_sparse_blocks();
+  check_sparse_planes();
   const int widths[] = {1, 2, 3, 4, 8};
   for (size_t i = 0; i < sizeof(widths) / sizeof(*widths); ++i) {
     check_levels(widths[i], 1);
