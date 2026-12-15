@@ -4,6 +4,8 @@
 
 #include "blosc2.h"
 
+#define BLOSC2LZ_VERSION_STRING "1.0.0beta1"
+
 struct thread_context;
 
 // The stream tag stores the layout in bits 0-1, ByteDelta in bit 2 and the encoding in bits 3-5.

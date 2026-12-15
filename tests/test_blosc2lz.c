@@ -33,7 +33,11 @@ static void check_public_codec(void) {
   CHECK(strstr(blosc2_list_compressors(), ",blosc2lz"));
   char *library, *version;
   CHECK(blosc2_get_complib_info(name, &library, &version) == BLOSC_BLOSC2LZ_LIB);
-  CHECK(!strcmp(library, "Blosc2LZ") && !strcmp(version, BLOSC2_VERSION_STRING));
+  CHECK(!strcmp(library, "Blosc2LZ") && !strcmp(version, BLOSC2LZ_VERSION_STRING));
+  free(library);
+  free(version);
+  CHECK(blosc2_get_complib_info("blosclz", &library, &version) == BLOSC_BLOSCLZ_LIB);
+  CHECK(!strcmp(library, "BloscLZ") && !strcmp(version, BLOSCLZ_VERSION_STRING));
   free(library);
   free(version);
 
@@ -46,6 +50,9 @@ static void check_public_codec(void) {
   CHECK(!strcmp(blosc2_cbuffer_complib(buf), "Blosc2LZ"));
   CHECK(blosc1_set_compressor("blosclz") == BLOSC_BLOSCLZ);
   CHECK(blosc2_decompress(buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
+
+  buf[BLOSC2_CHUNK_VERSIONLZ]++;
+  CHECK(blosc2_decompress(buf, n, output, SIZE) == BLOSC2_ERROR_VERSION_SUPPORT);
 
   // Frames use 6 as the escape for the full codec ID.
   blosc2_cparams cp = params(9, 4);

@@ -1143,6 +1143,9 @@ static int blosc2_initialize_context_from_header(blosc2_context* context, blosc_
   }
   context->blosc2_flags = header->blosc2_flags;
   context->compcode = header->flags >> 5;
+  if (context->compcode == BLOSC_BLOSC2LZ_FORMAT && header->versionlz != BLOSC_BLOSC2LZ_VERSION_FORMAT) {
+    return BLOSC2_ERROR_VERSION_SUPPORT;
+  }
   if (context->compcode == BLOSC_UDCODEC_FORMAT) {
     context->compcode = header->udcompcode;
   }
@@ -7230,7 +7233,7 @@ int blosc2_get_complib_info(const char* compname, char** complib, char** version
     clibversion = BLOSCLZ_VERSION_STRING;
   }
   else if (clibcode == BLOSC_BLOSC2LZ_LIB) {
-    clibversion = BLOSC2_VERSION_STRING;
+    clibversion = BLOSC2LZ_VERSION_STRING;
   }
   else if (clibcode == BLOSC_LZ4_LIB) {
     int _sn = snprintf(sbuffer, sizeof(sbuffer), "%d.%d.%d",

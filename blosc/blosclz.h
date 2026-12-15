@@ -19,7 +19,7 @@
 
 #include "context.h"
 
-#define BLOSCLZ_VERSION_STRING "2.7.1"
+#define BLOSCLZ_VERSION_STRING "2.7.2"
 
 /* Windows used by the BloscLZ entropy probe on large streams. */
 enum { BLOSCLZ_PROBE_HEAD = 2048, BLOSCLZ_PROBE_TAIL = 1024 };

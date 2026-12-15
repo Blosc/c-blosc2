@@ -2,7 +2,7 @@
 
 Blosc2LZ is a built-in adaptive codec. It chooses byte shuffle, byte shuffle with ByteDelta, or bitshuffle for each block. Each block has one stream. Raw blocks stay in input order. All levels use the same internal LZ format with extended lengths for long literals and matches.
 
-Select `"blosc2lz"` or `BLOSC_BLOSC2LZ` (codec ID 6). The Blosc2 chunk header uses compressor format 5 and codec version 1.
+Select `"blosc2lz"` or `BLOSC_BLOSC2LZ` (codec ID 6). The beta reports `1.0.0beta1` through `blosc2_get_complib_info()`. The Blosc2 chunk header uses compressor format 5 and codec format version 1. Readers need Blosc2LZ support. Use BloscLZ when a reader only supports earlier releases.
 
 ```c
 #include "blosc2.h"
