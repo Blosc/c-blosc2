@@ -1939,8 +1939,10 @@ static char* s_check_key_roundtrip(const char* key) {
        lets the b2d/b2z lookup avoid any recursive directory walk. */
     mu_assert("ERROR: The escaped key still contains a '/'",
         strchr((const char*)escaped, '/') == NULL);
+    mu_assert("ERROR: The escaped key still contains a backslash",
+        strchr((const char*)escaped, '\\') == NULL);
     mu_assert("ERROR: The escaped key is longer than the worst case",
-        strlen((const char*)escaped) <= key_length * 4);
+        strlen((const char*)escaped) <= key_length * 3);
 
     uint8_t* roundtrip = NULL;
     mu_assert("ERROR: Could not unescape key", key_unescape(escaped, &roundtrip) == 0);
@@ -1957,7 +1959,7 @@ static char* s_check_key_roundtrip(const char* key) {
 
 static char* test_key_encode(void) {
     /* A representative set of keys: empty, root, canonical, with characters that
-       must be escaped ('/', '-' and '\\'), with literal "\x.." text, UTF-8, and
+        must be escaped ('/', '-', '%' and '\\'), with literal escape text, UTF-8, and
        '.' components (including a leading one). */
     static const char* keys[] = {
         "",
@@ -1977,6 +1979,10 @@ static char* test_key_encode(void) {
         "/-leading-dash",
         "/with\\backslash",
         "/literal\\x41",
+        "/literal%41",
+        "/literal%2d",
+        "/with-dash%and\\backslash",
+        "/percent%",
         "/unicode/ñ/日本語",
         "/emoji/😀",
     };
@@ -1985,6 +1991,16 @@ static char* test_key_encode(void) {
         if (message != NULL) {
             return message;
         }
+    }
+
+    static const char* plain[] = {"/with-dash", "/literal%41", "/with\\backslash", ".hidden"};
+    static const char* encoded[] = {"-with%2ddash", "-literal%2541", "-with%5cbackslash", "%2ehidden"};
+    for (size_t i = 0; i < ARRAY_SIZE(plain); i++) {
+        uint8_t* result = NULL;
+        mu_assert("ERROR: Could not encode expected name", key_escape((const uint8_t*)plain[i], &result) == 0);
+        bool matches = strcmp((const char*)result, encoded[i]) == 0;
+        free(result);
+        mu_assert("ERROR: Unexpected percent encoding", matches);
     }
 
     /* The encoding must be injective: two different keys cannot collide once
@@ -2004,6 +2020,11 @@ static char* test_key_encode(void) {
 
     /* Malformed escape sequences must be rejected, not silently decoded. */
     static const char* malformed[] = {
+        "%",
+        "%1",
+        "%ZZ",
+        "%00",
+        "/ok/%0",
         "\\",
         "\\x",
         "\\x1",
@@ -2023,6 +2044,53 @@ static char* test_key_encode(void) {
             key_unescape_inplace(buffer) != 0);
     }
 
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_percent_keys(void) {
+    static const char* keys[] = {
+        "/with-dash", "/with%2ddash", "/with space", "/literal\\x41",
+        "/literal%41", "/unicode/ñ/日本語", "/percent%",
+    };
+    for (int backend = 0; backend < 2; backend++) {
+        const uint8_t* path = backend ? archive_path : dir_path;
+        mu_assert("ERROR: Could not create percent-key store",
+                  blosc2_dict_store_new(&ds, path, NULL, 0) == 0);
+        for (size_t i = 0; i < ARRAY_SIZE(keys); i++) {
+            blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[i]};
+            mu_assert("ERROR: Could not write percent-key value",
+                      blosc2_dict_store_set(ds, (const uint8_t*)keys[i], &value) == 0);
+        }
+        mu_assert("ERROR: Could not persist percent-key store", blosc2_dict_store_close(ds) == 0);
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+        for (int writable = 0; writable < 2; writable++) {
+            mu_assert("ERROR: Could not reopen percent-key store",
+                      blosc2_dict_store_open(&ds, path, writable ? BLOSC2_STORE_OPEN_MODE_RDWR
+                                                                : BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+            mu_assert("ERROR: Escaped keys collided", blosc2_dict_store_get_length(ds) == ARRAY_SIZE(keys));
+            for (size_t i = 0; i < ARRAY_SIZE(keys); i++) {
+                blosc2_store_value value = {0};
+                mu_assert("ERROR: Could not read percent-key value",
+                          blosc2_dict_store_get(ds, (const uint8_t*)keys[i], &value) == 0);
+                uint8_t actual[sizeof(buffer[0])];
+                int rc = blosc2_schunk_decompress_chunk(value.schunk, 0, actual, sizeof(actual));
+                blosc2_store_value_free(&value);
+                mu_assert("ERROR: Percent-key value changed",
+                          rc == (int)sizeof(actual) && memcmp(actual, buffer[i], sizeof(actual)) == 0);
+            }
+            if (writable) {
+                mu_assert("ERROR: Could not remove percent-key value",
+                          blosc2_dict_store_remove(ds, (const uint8_t*)keys[0]) == 0);
+                mu_assert("ERROR: Removing escaped key removed a literal escape",
+                          blosc2_dict_store_contains_key(ds, (const uint8_t*)keys[1]));
+            }
+            mu_assert("ERROR: Could not close reopened percent-key store", blosc2_dict_store_close(ds) == 0);
+            blosc2_dict_store_free(ds);
+            ds = NULL;
+        }
+        s_teardown();
+    }
     return EXIT_SUCCESS;
 }
 
@@ -2093,6 +2161,7 @@ static char* test_dict_store_member_window(void) {
 }
 
 static char* all_tests(void) {
+    RUN_TEST(test_dict_store_percent_keys);
     RUN_TEST(test_dict_store_member_window);
     /* Tests when the dict_store data structure only stores data in memory */
     RUN_TEST(test_dict_store_new_memory);

@@ -15,7 +15,8 @@
 #include <string.h>
 #include <assert.h>
 
-// This key encoding algorithm is based on systemd-encode
+// Inspired by systemd escaping, but use %HH so names remain flat on Windows
+// and can be used as ZIP members. Literal '%' bytes are escaped too.
 
 static const char* HEX = "0123456789abcdef";
 
@@ -23,7 +24,7 @@ static bool is_valid_char(uint8_t c) {
     return ( c >= '0' && c <= '9' ) ||
            ( c >= 'a' && c <= 'z' ) ||
            ( c >= 'A' && c <= 'Z' ) ||
-           ( c == ':' || c == '-' || c == '_' || c == '.' || c == '\\' );
+            ( c == ':' || c == '-' || c == '_' || c == '.' );
 }
 
 int key_escape(const uint8_t* to_encode, uint8_t** encoded) {
@@ -31,23 +32,23 @@ int key_escape(const uint8_t* to_encode, uint8_t** encoded) {
     assert(encoded != NULL);
 
     size_t n = strlen((const char*)to_encode);
-    if (n > (SIZE_MAX - 1) / 4) return BLOSC2_ERROR_MAX_BUFSIZE_EXCEEDED;
-    uint8_t* buffer = malloc(n * 4 + 1); // Worst case possible
+    if (n > (SIZE_MAX - 1) / 3) return BLOSC2_ERROR_MAX_BUFSIZE_EXCEEDED;
+    uint8_t* buffer = malloc(n * 3 + 1); // Worst case possible
     if (buffer == NULL) return BLOSC2_ERROR_MEMORY_ALLOC;
 
     uint8_t* t = buffer;
     const uint8_t* ptr = (const uint8_t*)to_encode;
 
     if (*ptr == '.') {
-        *t++ = '\\'; *t++ = 'x'; *t++ = '2'; *t++ = 'e';
+        *t++ = '%'; *t++ = '2'; *t++ = 'e';
         ptr++;
     }
     while (*ptr != '\0') {
         uint8_t current = *ptr;
         if (current == '/') {
             *t++ = '-';
-        } else if (current == '-' || current == '\\' || !is_valid_char(current)) {
-            *t++ = '\\'; *t++ = 'x';
+        } else if (current == '-' || !is_valid_char(current)) {
+            *t++ = '%';
             *t++ = HEX[current >> 4];
             *t++ = HEX[current & 0x0f];
         } else {
@@ -73,14 +74,16 @@ int key_unescape_inplace(uint8_t* f) {
     while (*f) {
         if (*f == '-') {
             *t++ = '/'; f++;
-        } else if (*f == '\\') {
-            if (f[1] != 'x' || f[2] == '\0' || f[3] == '\0') goto bad;
-            int a = hexval((unsigned char)f[2]);
-            int b = hexval((unsigned char)f[3]);
+        } else if (*f == '%') {
+            if (f[1] == '\0' || f[2] == '\0') goto bad;
+            int a = hexval((unsigned char)f[1]);
+            int b = hexval((unsigned char)f[2]);
             if (a < 0 || b < 0) goto bad;
             unsigned char c = (unsigned char)((a << 4) | b);
             if (c == '\0') goto bad;         /* NUL no representable */
-            *t++ = (char)c; f += 4;
+            *t++ = (char)c; f += 3;
+        } else if (*f == '\\') {
+            goto bad; /* Legacy escapes are not valid in the %HH format. */
         } else {
             *t++ = *f++;
         }
@@ -101,14 +104,16 @@ int key_unescape(const uint8_t* f, uint8_t** decoded) {
     while (*f) {
         if (*f == '-') {
             *t++ = '/'; f++;
-        } else if (*f == '\\') {
-            if (f[1] != 'x' || f[2] == '\0' || f[3] == '\0') goto bad;
-            int a = hexval((unsigned char)f[2]);
-            int b = hexval((unsigned char)f[3]);
+        } else if (*f == '%') {
+            if (f[1] == '\0' || f[2] == '\0') goto bad;
+            int a = hexval((unsigned char)f[1]);
+            int b = hexval((unsigned char)f[2]);
             if (a < 0 || b < 0) goto bad;
             unsigned char c = (unsigned char)((a << 4) | b);
             if (c == '\0') goto bad;         /* NUL no representable */
-            *t++ = (char)c; f += 4;
+            *t++ = (char)c; f += 3;
+        } else if (*f == '\\') {
+            goto bad;
         } else {
             *t++ = *f++;
         }

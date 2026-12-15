@@ -15,6 +15,11 @@ ZIP members use relative names with ``/`` separators; absolute names, backslashe
 empty components and ``.``/``..`` components in uncompressed file member names
 are rejected when opening a B2Z.
 DictStore retains its escaped representation of dictionary keys.
+Its flat member names use ``-`` for ``/`` and ``%HH`` escapes for literal
+hyphens, percent signs, backslashes and other unsafe bytes; a leading dot
+is escaped as ``%2e``. This replaces the legacy ``\xHH`` representation,
+which is not accepted by the current decoder. Python readers/writers must
+use the same encoding when exchanging externalized DictStore values.
 
 The stores produce member names, shared persistence coordinates disk and ZIP
 operations, and ``ziputils`` handles the ZIP format without directory traversal.

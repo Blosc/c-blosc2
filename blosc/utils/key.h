@@ -15,6 +15,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Flat names: '/' becomes '-', '-' and unsafe bytes become %HH (lowercase
+ * hex). Literal '%' and '\' are escaped; a leading '.' becomes %2e.
+ * The legacy \xHH representation is not accepted by the decoders. */
 int key_escape(const uint8_t* in, uint8_t** out);
 
 int key_unescape_inplace(uint8_t* f);
