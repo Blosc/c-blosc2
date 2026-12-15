@@ -318,6 +318,21 @@ In this variant:
 - the compressed size is derived from adjacent entries in `bstarts` and the end of the chunk
 - the special `csize == 0` and `csize < 0` encodings are not used
 
+**Blosc2LZ block tag**
+
+Each Blosc2LZ payload starts with a one-byte tag. Raw copies and runs encoded
+by the enclosing chunk have no tag.
+
+* Bits 0–1 select the layout. 0 means no shuffle, 1 means byte shuffle,
+  2 means bitshuffle and 3 is reserved.
+* Bit 2 enables ByteDelta. Bitshuffle requires this bit to be zero.
+* Bits 3–5 select the encoding. 0 means extended LZ, 1 means palette,
+  2 means sparse gaps, 3 means independent byte planes and 4 means
+  separate gap and value streams. Values 5–7 are reserved.
+* Bits 6–7 must be zero.
+
+A tag of ``0x00`` denotes extended LZ without filters.
+
 .. _secondary compression:
 
 **Secondary compression**

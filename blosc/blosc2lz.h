@@ -10,8 +10,8 @@ struct thread_context;
 
 // The stream tag stores the layout in bits 0-1, ByteDelta in bit 2 and the encoding in bits 3-5.
 enum {
-  BLOSC2LZ_EXTENDED_LZ = 3, BLOSC2LZ_PALETTE = 4,
-  BLOSC2LZ_SPARSE = 5, BLOSC2LZ_PLANES = 6, BLOSC2LZ_SEPARATED = 7
+  BLOSC2LZ_EXTENDED_LZ = 0, BLOSC2LZ_PALETTE = 1,
+  BLOSC2LZ_SPARSE = 2, BLOSC2LZ_PLANES = 3, BLOSC2LZ_SEPARATED = 4
 };
 
 int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len,

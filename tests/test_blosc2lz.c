@@ -279,7 +279,7 @@ static void check_tag(int level, int mode) {
       case BLOSC2LZ_PALETTE: input[i] = (uint8_t)((random_byte() & 15) * 17); break;
       case BLOSC2LZ_SPARSE: input[i] = i % 313 ? 0 : (random_byte() | 1); break;
       case BLOSC2LZ_PLANES: input[i] = (uint8_t)((random_byte() & 63) * 197); break;
-      default: input[i] = (uint8_t)(i % 57);
+      default: input[i] = i % 2 ? 0x55 : 0xaa;  // Alternating complements select unfiltered LZ.
     }
   }
   blosc2_cparams cp = params(level, 1);
@@ -292,6 +292,7 @@ static void check_tag(int level, int mode) {
   // One block offset and one stream length precede this tag.
   uint8_t* tag = buf + BLOSC_EXTENDED_HEADER_LENGTH + 8;
   CHECK((*tag >> 3) == mode);
+  if (mode == BLOSC2LZ_EXTENDED_LZ) CHECK(*tag == 0);
   if (mode == BLOSC2LZ_PLANES) {
     // Exercise every initial lane and the exact output budget for a single plane.
     for (int size = SIZE - 3; size <= SIZE; ++size) {
@@ -307,7 +308,8 @@ static void check_tag(int level, int mode) {
     tag[1] = 255;
     CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) < 0);
   }
-  const uint8_t bad[] = {0, 3, 0x08, 0x10, 0x1e, 0x38, 0x80};
+  // Invalid layouts, reserved encodings and reserved high bits.
+  const uint8_t bad[] = {3, 6, 5 << 3, 6 << 3, 7 << 3, 0x40, 0x80};
   for (size_t i = 0; i < sizeof(bad); ++i) {
     *tag = bad[i];
     CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) < 0);
