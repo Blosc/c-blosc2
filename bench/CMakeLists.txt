@@ -60,6 +60,9 @@ target_link_libraries(sframe_bench blosc_testing)
 target_link_libraries(get_sparse blosc_testing)
 target_link_libraries(frame_lock_bench blosc_testing)
 
+add_executable(bench_blosc2lz bench_blosc2lz.c)
+target_link_libraries(bench_blosc2lz blosc_testing)
+
 add_executable(bench_compact_tail bench_compact_tail.c)
 target_link_libraries(bench_compact_tail blosc_testing)
 if(BLOSC_HAVE_LIBRT)

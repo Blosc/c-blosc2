@@ -1,0 +1,79 @@
+# Blosc2LZ
+
+Blosc2LZ is a built-in adaptive codec. It chooses byte shuffle, byte shuffle with ByteDelta, or bitshuffle for each block. Each block has one stream. Raw blocks stay in input order. All levels use the same internal LZ format with extended lengths for long literals and matches.
+
+Select `"blosc2lz"` or `BLOSC_BLOSC2LZ` (codec ID 6). The beta reports `1.0.0beta1` through `blosc2_get_complib_info()`. The Blosc2 chunk header uses compressor format 5 and codec format version 1. Readers need Blosc2LZ support. Use BloscLZ when a reader only supports earlier releases.
+
+```c
+#include "blosc2.h"
+#include <string.h>
+
+blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+cp.compcode = BLOSC_BLOSC2LZ;
+cp.clevel = 6;
+cp.typesize = sizeof(double);
+cp.nthreads = 12;
+memset(cp.filters, 0, sizeof(cp.filters));
+blosc2_context *cc = blosc2_create_cctx(cp);
+```
+
+Clear the default shuffle filter as shown above and leave metadata at zero. The codec rejects outer filters, prefilters and forced splitting. Leave `blocksize` at zero for automatic sizing. Decompression needs no level setting.
+
+Blosc2LZ shares the match search with BloscLZ. It repurposes two control codes left unused by the six-byte minimum match. One allows a single header byte to describe up to 63 literal bytes. The other selects a 16-bit length for matches of 265 bytes or more, saving an escape byte.
+
+| Level | Encoder |
+|---|---|
+| 0 | Existing Blosc copy path |
+| 1–5 | LZ search levels 1, 3, 5, 7 and 9 respectively, with the outer level controlling filter sampling |
+| 6 | Level 9 LZ search with the larger level 9 filter sample |
+| 7 | Also try sparse gaps on whole blocks and a packed palette on one-byte elements |
+| 8 | Also try separate gap and value streams. Try independent byte planes, including sparse signed steps, if the best payload still exceeds 75% of the block |
+| 9 | Keep the separated streams and extend the plane retry to payloads over 25% of the block |
+
+At levels 8 and 9 the encoder can skip the full-block LZ pass when a sample predicts sparse data in an available layout. It accepts this early result only if the raw gap and value pairs occupy at most one sixth of the input and compressing them saves about one eighth or more, including the header. This shortcut can miss a smaller full-block LZ representation. Otherwise candidates compete on actual payload size.
+
+The one-byte probe looks at the original data before differencing can turn an isolated nonzero into two changes. It samples four spans of 64 bytes, tries sparse encoding at 205 or more zeros and otherwise tries a palette at 16 or fewer symbols. Levels 8 and 9 can also encode sparse byte differences on one-byte inputs.
+
+For multi-byte elements, an LZ payload at most 25% of the input leaves room to try sparse encoding where the plane retry would normally stop. Four windows of 32 elements estimate how many nonzero bytes remain with and without ByteDelta. If at least seven eighths of the bytes would be zero, Blosc2LZ tries the sparser layout across the concatenated byte planes. Each nonzero is stored as a gap and a value, with a continuation for every 255 zeros. The sparse payload can also be tried when the caller's output buffer was too small for the initial LZ result.
+
+Mode 4 separates gap bytes from values so that similar label transitions can match even when their positions differ. Each stream uses extended LZ tokens only if they save space. The six-byte header contains three little-endian uint16 lengths in order, the original gap bytes, the number of values and the stored gap bytes. The rest of the payload after the stored gaps holds the values. A stored length equal to its original length denotes raw bytes.
+
+The plane alternative uses byte shuffle and the adaptive ByteDelta probe even if the first pass selected bitshuffle. Each complete plane with 256 to 16,777,215 bytes gets the same four-window sample. With 2–134 observed symbols and fewer than 220 equal adjacent pairs it tries standalone rANS. Other planes try extended LZ tokens. Either can fall back to raw bytes. The rANS implementation uses four interleaved states, 12-bit probabilities and 16-bit refills. It has no Zstd dependency.
+
+Planes with 224–255 zeros in the sample can also try signed steps. A single byte encodes a gap of up to 126 zeros followed by +1 or −1. A zero token skips 127 zeros. Token 255 introduces a gap byte and another nonzero value. Both sparse formats omit trailing zeros.
+
+## Reproduce the six real inputs
+
+Run from the repository root with CMake, a C compiler, Python 3, NumPy and curl. The [input script](blosc2lz/inputs.py) checks cached files against their SHA-256 hashes and downloads missing arrays. A cold cache needs about 740 MiB. Omit `--fetch` to generate only the three local 16 MiB controls. Add `-DDEACTIVATE_ZSTD=ON -DBUILD_PLUGINS=OFF` to test the minimal configuration.
+
+| Input | Data |
+|---|---|
+| xgc, iden | XGC FP64 potential and ion density |
+| miranda | Miranda FP64 density |
+| qwen, gpt2 | Qwen2.5-7B BF16 down projection and GPT-2 FP32 token embeddings |
+| terrain8 | 2,048 × 2,048 signed 16-bit crop of the SRTM N46E007 tile |
+| switch2, switch4, switch8 | Synthetic inputs with changing bit patterns across blocks |
+
+```sh
+set -eu
+work=$(mktemp -d)
+cmake -S . -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_TESTS=ON -DBUILD_BENCHMARKS=ON -DBUILD_EXAMPLES=OFF
+cmake --build "$work/build" --target bench_blosc2lz test_blosc2lz -j8
+ctest --test-dir "$work/build" -R '^test_blosc2lz$' --output-on-failure
+python3 bench/blosc2lz/inputs.py "$work/inputs" --fetch
+for input in xgc iden miranda qwen gpt2 terrain8; do
+    case "$input" in
+        xgc|iden|miranda) width=f64 ;;
+        qwen|terrain8) width=u16 ;;
+        gpt2) width=f32 ;;
+    esac
+    for seed in 1 2 3; do
+        "$work/build/bench/bench_blosc2lz" "$width" "$work/inputs/$input" 12 "$seed" 8192 \
+            > "$work/$input-$seed.csv"
+    done
+done
+echo "$work"
+```
+
+The harness takes the element width, raw file, threads, trial-order seed and chunk size in KiB. Use `u8` for one-byte data. It runs all nine levels, warms up both directions and checks decoded bytes. Rates are median decimal GB/s of original data over three encode and five decode passes. Compare the median across seeds per level and input. The CSV's first field identifies the width argument, so keep the input name in the filename.

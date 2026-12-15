@@ -48,9 +48,10 @@ int blosc_stune_next_blocksize(blosc2_context *context) {
   int32_t clevel = context->clevel;
   int32_t typesize = context->typesize;
   int32_t nbytes = context->sourcesize;
-  bool thread_aware = context->nthreads > 1 && clevel > 0 &&
-                      context->tuner_id == BLOSC_STUNE &&
-                      (context->compcode == BLOSC_BLOSCLZ || context->compcode == BLOSC_LZ4);
+  bool blosc2lz = context->compcode == BLOSC_BLOSC2LZ;
+  bool parallel_fast = context->nthreads > 1 &&
+                       (context->compcode == BLOSC_BLOSCLZ || context->compcode == BLOSC_LZ4);
+  bool thread_aware = clevel > 0 && context->tuner_id == BLOSC_STUNE && (blosc2lz || parallel_fast);
   // On reuse, the previous chunk's tuned size is not a user override.
   int32_t user_blocksize = thread_aware && context->auto_blocksize ? 0 : context->blocksize;
   int32_t blocksize = nbytes;
@@ -67,7 +68,11 @@ int blosc_stune_next_blocksize(blosc2_context *context) {
     goto last;
   }
 
-  if (nbytes >= L1) {
+  if (blosc2lz && thread_aware) {
+    // All levels use one stream per block. Scale down for small chunks below.
+    blocksize = 128 * 1024;
+  }
+  else if (nbytes >= L1) {
     blocksize = L1;
 
     /* For HCR codecs, increase the block sizes by a factor of 2 because they
@@ -157,7 +162,7 @@ int blosc_stune_next_blocksize(blosc2_context *context) {
       target_blocks *= 2;
     }
     // Split blocks need more room to retain useful history in each byte plane.
-    int32_t min_limit = splitmode ? 128 * 1024 : 64 * 1024;
+    int32_t min_limit = (blosc2lz ? 32 : (splitmode ? 128 : 64)) * 1024;
     int32_t limit = nbytes / target_blocks;
     if (limit < min_limit) {
       limit = min_limit;
@@ -228,8 +233,8 @@ int split_block(blosc2_context *context, int32_t typesize, int32_t blocksize) {
   }
 
   int compcode = context->compcode;
-  if (compcode == BLOSC_CODEC_OPENZL) {
-    // Never split blocks for OpenZL, as it has its own block mechanisms
+  if (compcode == BLOSC_BLOSC2LZ || compcode == BLOSC_CODEC_OPENZL) {
+    // Both codecs handle layout within each block.
     return 0;
   }
   return (
