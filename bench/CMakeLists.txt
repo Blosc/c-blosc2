@@ -62,7 +62,7 @@ target_link_libraries(frame_lock_bench blosc_testing)
 
 add_executable(bench_compact_tail bench_compact_tail.c)
 target_link_libraries(bench_compact_tail blosc_testing)
-if(UNIX AND NOT APPLE)
+if(BLOSC_HAVE_LIBRT)
     target_link_libraries(bench_compact_tail rt)
 endif()
 
