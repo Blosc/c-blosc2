@@ -670,14 +670,15 @@ HUF_INLINE void huffman_read4_fixed(const uint8_t* HUF_RESTRICT src, uint8_t* HU
                                     const uint32_t* HUF_RESTRICT table, int quarter,
                                     int* HUF_RESTRICT bit, const int* HUF_RESTRICT end,
                                     int* HUF_RESTRICT used, int stride) {
+  int b[4] = {bit[0], bit[1], bit[2], bit[3]};
+  int e[4] = {end[0] - 64, end[1] - 64, end[2] - 64, end[3] - 64};
   int i = 0;
   while (i <= quarter - 5 * stride) {
-    if (end[0] - bit[0] < 64 || end[1] - bit[1] < 64 ||
-        end[2] - bit[2] < 64 || end[3] - bit[3] < 64) break;
+    if (b[0] > e[0] || b[1] > e[1] || b[2] > e[2] || b[3] > e[3]) break;
     uint64_t word[4];
     for (int j = 0; j < 4; ++j) {
-      endian_handler(false, &word[j], src + ((unsigned)bit[j] >> 3), 8);
-      word[j] <<= bit[j] & 7;
+      endian_handler(false, &word[j], src + ((unsigned)b[j] >> 3), 8);
+      word[j] <<= b[j] & 7;
     }
     for (int k = 0; k < 5; ++k) {
       for (int j = 0; j < 4; ++j) {
@@ -692,12 +693,15 @@ HUF_INLINE void huffman_read4_fixed(const uint8_t* HUF_RESTRICT src, uint8_t* HU
           endian_handler(true, dst + i + 2 * k, &pair, 2);
         }
         if (k < 4) word[j] <<= entry & 63;
-        bit[j] += entry & 63;
+        b[j] += entry & 63;
       }
     }
     i += 5 * stride;
   }
-  for (int j = 0; j < 4; ++j) used[j] = i;
+  for (int j = 0; j < 4; ++j) {
+    bit[j] = b[j];
+    used[j] = i;
+  }
 }
 
 // Each lookup emits one to three bytes. Advance four independent pointers
@@ -759,10 +763,14 @@ HUF_BMI2 void huffman_read4_variable_bmi2(const uint8_t* src, uint8_t* out, cons
   huffman_read4_variable_core(src, out, table, quarter, bit, end, used);
 }
 
-HUF_BMI2 void huffman_read4_fixed_bmi2(const uint8_t* src, uint8_t* out, const uint32_t* table,
-                                       int quarter, int* bit, const int* end, int* used, int stride) {
-  if (stride == 1) huffman_read4_fixed(src, out, table, quarter, bit, end, used, 1);
-  else huffman_read4_fixed(src, out, table, quarter, bit, end, used, 2);
+HUF_BMI2 void huffman_read4_s1_bmi2(const uint8_t* src, uint8_t* out, const uint32_t* table,
+                                    int quarter, int* bit, const int* end, int* used) {
+  huffman_read4_fixed(src, out, table, quarter, bit, end, used, 1);
+}
+
+HUF_BMI2 void huffman_read4_s2_bmi2(const uint8_t* src, uint8_t* out, const uint32_t* table,
+                                    int quarter, int* bit, const int* end, int* used) {
+  huffman_read4_fixed(src, out, table, quarter, bit, end, used, 2);
 }
 #endif
 
@@ -789,7 +797,8 @@ static int huffman_decode(const uint8_t* src, int size, uint8_t* out, int len) {
   int used[4] = {0};
 #ifdef HUF_BMI2
   if (__builtin_cpu_supports("bmi2")) {
-    if (stride) huffman_read4_fixed_bmi2(src, out, table, quarter, bit, end, used, stride);
+    if (stride == 1) huffman_read4_s1_bmi2(src, out, table, quarter, bit, end, used);
+    else if (stride == 2) huffman_read4_s2_bmi2(src, out, table, quarter, bit, end, used);
     else huffman_read4_variable_bmi2(src, out, table, quarter, bit, end, used);
   }
   else
@@ -1000,7 +1009,7 @@ static int try_sparse_planes(struct thread_context* worker, const uint8_t* shuff
 // Only skip the bitshuffle pass for noisy low bytes and a more predictable
 // final byte. Checking both bit variation and distinct steps protects counters
 // whose outer bits look random but whose interior bit planes compress well.
-// The caller has already checked that the bit-plane preview windows fit.
+// The caller has already checked that at least 256 whole elements are present.
 static bool prefer_direct_planes(const uint8_t* src, int typesize) {
   enum { SAMPLE = 64, HALF = SAMPLE / 2 };
   for (int p = 0; p < typesize; ++p) {
@@ -1045,8 +1054,8 @@ int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len
   // save a complete bitshuffle and LZ pass. Fall back to LZ if it doesn't fit.
   uint8_t tag;
   if (can_pack && layout == BLOSC_BITSHUFFLE &&
-      blosc2lz_skip_bitshuffle(src, len, typesize, 1, scratch) &&
-      prefer_direct_planes(src, typesize)) {
+      prefer_direct_planes(src, typesize) &&
+      blosc2lz_skip_bitshuffle(src, len, typesize, 1, scratch)) {
     if (blosc2_shuffle(typesize, len, src, tmp) != len) return BLOSC2_ERROR_FILTER_PIPELINE;
     const uint8_t* bytes = filter_bytes(tmp, len, typesize, level, BLOSC_SHUFFLE, scratch, &tag);
     int n = pack_planes(bytes, stride, typesize, dest + 1, cap - 1, state,
