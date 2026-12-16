@@ -17,7 +17,7 @@
 #include <utils/path_trie.h>
 
 typedef struct {
-    path_trie trie;                                  // Hierarchical index of the leaves (replaces DictStore's flat hash map)
+    path_trie trie;                                  // Logical leaves of both tiers and opaque group metadata descriptors.
     // TODO: Consider creating a map to store the object_registry
     //hash_map object_registry;
     b2_store_persistence store_storage;              // Used to manage persistence

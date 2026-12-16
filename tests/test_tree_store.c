@@ -10,6 +10,8 @@ Copyright (c) 2026  Blosc Development Team <blosc@blosc.org>
 #include "utils/filesystem.h"
 #include "utils/stores.h"
 #include "utils/path_trie.h"
+#include "utils/msgpack.h"
+#include "tree-store/tree-store-private.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -664,7 +666,7 @@ static char* s_test_tree_store_walk_disk(bool b2d) {
     blosc2_tree_store_walker_free(writer);
     mu_assert("ERROR: Could not enable embedding", blosc2_tree_store_set_threshold(ts, INT64_MAX) == 0);
     value = (blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]};
-    mu_assert("ERROR: Could not embed walker-excluded value",
+    mu_assert("ERROR: Could not embed walker value",
               blosc2_tree_store_set(ts, hierarchical_keys[0], &value) == 0);
     mu_assert("ERROR: Could not close disk walker source", blosc2_tree_store_close(ts) == 0);
     blosc2_tree_store_free(ts);
@@ -675,7 +677,7 @@ static char* s_test_tree_store_walk_disk(bool b2d) {
                   blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, modes[m]) == 0);
         for (int topdown = 0; topdown < 2; topdown++) {
             mu_assert("ERROR: Disk walk failed",
-                      s_check_walk(ts, NULL, KEYS_LENGTH - 1, true, topdown != 0) == NULL);
+                      s_check_walk(ts, NULL, KEYS_LENGTH, true, topdown != 0) == NULL);
             blosc2_tree_store* view = NULL;
             mu_assert("ERROR: Could not create disk walker view",
                       blosc2_tree_store_get_subtree(ts, (const uint8_t*)"/key2", &view) == 0);
@@ -1173,7 +1175,567 @@ static char* test_path_trie_group_values(void) {
     return EXIT_SUCCESS;
 }
 
+static int s_attach_meta(blosc2_tree_store* store, const char* path, const char* text) {
+    blosc2_store_vlmeta* meta = blosc2_store_vlmeta_new();
+    if (meta == NULL) return BLOSC2_ERROR_MEMORY_ALLOC;
+    int rc = text == NULL ? 0 :
+        blosc2_store_vlmeta_add(meta, "note", (uint8_t*)text, (int32_t)strlen(text), NULL);
+    if (rc == 0) rc = blosc2_tree_store_set_vlmeta(store, (const uint8_t*)path, meta);
+    if (rc < 0) blosc2_store_vlmeta_free(meta);
+    return rc;
+}
+
+static bool s_meta_equals(blosc2_tree_store* store, const char* path, const char* text) {
+    blosc2_store_vlmeta* meta = NULL;
+    if (blosc2_tree_store_get_vlmeta(store, (const uint8_t*)path, &meta) < 0 || meta == NULL) return false;
+    if (text == NULL) return blosc2_store_vlmeta_get_length(meta) == 0;
+    uint8_t* content = NULL;
+    int32_t length = 0;
+    int rc = blosc2_store_vlmeta_get(meta, "note", &content, &length);
+    bool equal = rc == 0 && length == (int32_t)strlen(text) && memcmp(content, text, (size_t)length) == 0;
+    free(content);
+    return equal;
+}
+
+static char* test_tree_store_vlmeta_memory(void) {
+    mu_assert("ERROR: Could not create metadata store", s_new_store() == NULL);
+    blosc2_store_vlmeta* meta = (blosc2_store_vlmeta*)0x1;
+    mu_assert("ERROR: Absent root metadata was materialized",
+              blosc2_tree_store_get_vlmeta(ts, NULL, &meta) == 0 && meta == NULL);
+    mu_assert("ERROR: Missing metadata group accepted",
+              blosc2_tree_store_get_vlmeta(ts, (const uint8_t*)"/missing", &meta) ==
+                  BLOSC2_ERROR_NOT_FOUND && meta == NULL);
+    mu_assert("ERROR: Missing metadata deletion is not idempotent",
+              blosc2_tree_store_delete_vlmeta(ts, (const uint8_t*)"/missing") == 0);
+    mu_assert("ERROR: Metadata NULL validation failed",
+              blosc2_tree_store_get_vlmeta(NULL, NULL, &meta) == BLOSC2_ERROR_NULL_POINTER &&
+              meta == NULL && blosc2_tree_store_get_vlmeta(ts, NULL, NULL) == BLOSC2_ERROR_NULL_POINTER &&
+              blosc2_tree_store_set_vlmeta(ts, NULL, NULL) == BLOSC2_ERROR_NULL_POINTER &&
+              blosc2_tree_store_delete_vlmeta(NULL, NULL) == BLOSC2_ERROR_NULL_POINTER);
+    mu_assert("ERROR: Could not attach root/group metadata",
+              s_attach_meta(ts, NULL, "root") == 0 &&
+              s_attach_meta(ts, "/group", "group") == 0 &&
+              s_attach_meta(ts, "/group/empty", NULL) == 0);
+    mu_assert("ERROR: Metadata containers counted as leaves", blosc2_tree_store_get_length(ts) == 0);
+    blosc2_tree_store* view = NULL;
+    mu_assert("ERROR: Could not create metadata view",
+              blosc2_tree_store_get_subtree(ts, (const uint8_t*)"/group", &view) == 0);
+    mu_assert("ERROR: View metadata not shared",
+              blosc2_tree_store_get_vlmeta(view, NULL, &meta) == 0 && meta != NULL &&
+              blosc2_tree_store_set_vlmeta(view, (const uint8_t*)"/", meta) == 0);
+    blosc2_store_vlmeta* again = NULL;
+    mu_assert("ERROR: Getter changed container identity",
+              blosc2_tree_store_get_vlmeta(ts, (const uint8_t*)"/group", &again) == 0 && again == meta);
+    mu_assert("ERROR: Borrowed mutation failed",
+              blosc2_store_vlmeta_update(meta, "note", (uint8_t*)"changed", 7, NULL) == 0 &&
+              s_meta_equals(view, NULL, "changed"));
+    blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]};
+    mu_assert("ERROR: Metadata group overwritten by leaf",
+              blosc2_tree_store_set(ts, (const uint8_t*)"/group", &value) == BLOSC2_ERROR_INVALID_PARAM);
+    mu_assert("ERROR: Could not create metadata sibling leaf",
+              blosc2_tree_store_set(ts, (const uint8_t*)"/group/data", &value) == 0);
+    blosc2_store_vlmeta* rejected = blosc2_store_vlmeta_new();
+    mu_assert("ERROR: Could not allocate rejected metadata", rejected != NULL);
+    mu_assert("ERROR: Leaf paths accepted group metadata",
+              blosc2_tree_store_set_vlmeta(ts, (const uint8_t*)"/group/data", rejected) ==
+                  BLOSC2_ERROR_INVALID_PARAM &&
+              blosc2_tree_store_set_vlmeta(ts, (const uint8_t*)"/group/data/child", rejected) ==
+                  BLOSC2_ERROR_INVALID_PARAM &&
+              blosc2_tree_store_get_vlmeta(ts, (const uint8_t*)"/group/data", &again) ==
+                  BLOSC2_ERROR_INVALID_PARAM && again == NULL);
+    mu_assert("ERROR: Rejected set consumed caller metadata",
+              blosc2_store_vlmeta_add(rejected, "alive", (uint8_t*)"yes", 3, NULL) == 0);
+    blosc2_store_vlmeta_free(rejected);
+    const char* invalid[] = {"", "/__vlmeta__", "/group/__VLMETA__", "/__vlmeta__/child", "/../x"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); i++) {
+        const uint8_t* key = (const uint8_t*)invalid[i];
+        mu_assert("ERROR: Reserved/invalid metadata path exposed",
+                  blosc2_tree_store_get(ts, key, &value) == BLOSC2_ERROR_INVALID_PARAM &&
+                  !blosc2_tree_store_contains_key(ts, key) &&
+                  blosc2_tree_store_remove(ts, key) == BLOSC2_ERROR_INVALID_PARAM &&
+                  blosc2_tree_store_get_vlmeta(ts, key, &again) == BLOSC2_ERROR_INVALID_PARAM);
+    }
+    mu_assert("ERROR: Removing the last attribute destroyed its group",
+              blosc2_store_vlmeta_delete(meta, "note") == 0 && s_meta_equals(view, NULL, NULL));
+    mu_assert("ERROR: Removing a group's last leaf discarded its metadata",
+              blosc2_tree_store_remove(ts, (const uint8_t*)"/group/data") == 0 &&
+              s_meta_equals(view, NULL, NULL));
+    mu_assert("ERROR: Recursive view removal failed",
+              blosc2_tree_store_remove(view, (const uint8_t*)"/") == 0 &&
+              blosc2_tree_store_get_length(ts) == 0 && s_meta_equals(ts, NULL, "root") &&
+              blosc2_tree_store_get_vlmeta(view, NULL, &again) == BLOSC2_ERROR_NOT_FOUND);
+    mu_assert("ERROR: Removed view cannot recreate its group", s_attach_meta(view, NULL, "recreated") == 0);
+    blosc2_tree_store_free(view);
+    mu_assert("ERROR: Metadata deletion failed or was not idempotent",
+              blosc2_tree_store_delete_vlmeta(ts, (const uint8_t*)"/group") == 0 &&
+              blosc2_tree_store_delete_vlmeta(ts, (const uint8_t*)"/group") == 0);
+    mu_assert("ERROR: Could not clear root", blosc2_tree_store_remove(ts, (const uint8_t*)"/") == 0);
+    mu_assert("ERROR: Root is not reusable after removal", s_attach_meta(ts, NULL, "new root") == 0);
+    return EXIT_SUCCESS;
+}
+
+static char* test_tree_store_vlmeta_buffer(void) {
+    mu_assert("ERROR: Could not create buffer metadata source", s_new_store() == NULL);
+    mu_assert("ERROR: Could not populate buffer metadata",
+              s_attach_meta(ts, NULL, "root") == 0 && s_attach_meta(ts, "/g", "group") == 0 &&
+              s_attach_meta(ts, "/g/empty", NULL) == 0);
+    blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]};
+    mu_assert("ERROR: Could not add buffer leaf", blosc2_tree_store_set(ts, (const uint8_t*)"/g/data", &value) == 0);
+    void* buffer = NULL;
+    size_t size = 0;
+    mu_assert("ERROR: Could not export metadata buffer", blosc2_tree_store_to_buffer(ts, &buffer, &size) == 0);
+    /* A second export must replace snapshots, not duplicate private carriers. */
+    free(buffer);
+    mu_assert("ERROR: Could not re-export metadata buffer", blosc2_tree_store_to_buffer(ts, &buffer, &size) == 0);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    mu_assert("ERROR: Could not load metadata buffer", blosc2_tree_store_from_buffer(&ts, buffer, size) == 0);
+    mu_assert("ERROR: Buffer root metadata changed", s_meta_equals(ts, NULL, "root"));
+    mu_assert("ERROR: Buffer group metadata changed", s_meta_equals(ts, "/g", "group"));
+    mu_assert("ERROR: Buffer empty metadata changed", s_meta_equals(ts, "/g/empty", NULL));
+    mu_assert("ERROR: Buffer metadata included in length", blosc2_tree_store_get_length(ts) == 1);
+    blosc2_tree_store_walker* walker = blosc2_tree_store_walker_new(ts, NULL, true);
+    size_t groups = 0, leaves = 0;
+    mu_assert("ERROR: Could not walk metadata buffer", walker != NULL);
+    while (blosc2_tree_store_walker_next(walker)) {
+        const uint8_t* path = blosc2_tree_store_walker_get_current_path(walker);
+        mu_assert("ERROR: Private carrier exposed in walker", strstr((const char*)path, "__vlmeta__") == NULL);
+        size_t count = 0;
+        blosc2_tree_store_walker_get_leaf_nodes(walker, &count);
+        leaves += count;
+        groups++;
+    }
+    blosc2_tree_store_walker_free(walker);
+    mu_assert("ERROR: Walker omitted metadata-only groups", groups == 3 && leaves == 1);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    free(buffer);
+    return EXIT_SUCCESS;
+}
+
+static char* test_tree_store_vlmeta_disk(void) {
+    for (int zip = 0; zip < 2; zip++) {
+        for (int embedded = 0; embedded < 2; embedded++) {
+            disk_store_is_b2d = !zip;
+            snprintf(disk_store_path, sizeof(disk_store_path), "tree_meta_%ld_%d.%s",
+                     (long)GETPID(), embedded, zip ? "b2z" : "b2d");
+            mu_assert("ERROR: Could not create disk metadata store",
+                      blosc2_tree_store_new(&ts, (const uint8_t*)disk_store_path, NULL, embedded ? 1024 : 0) == 0);
+            mu_assert("ERROR: Could not attach disk metadata",
+                      s_attach_meta(ts, NULL, "root") == 0 && s_attach_meta(ts, "/g", "group") == 0 &&
+                      s_attach_meta(ts, "/g/empty", NULL) == 0);
+            blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]};
+            mu_assert("ERROR: Could not add disk metadata leaf",
+                      blosc2_tree_store_set(ts, (const uint8_t*)"/g/data", &value) == 0);
+            mu_assert("ERROR: Could not close disk metadata store", blosc2_tree_store_close(ts) == 0);
+            blosc2_tree_store_free(ts);
+            ts = NULL;
+            /* Exercise writable mmap close for both B2D and extracted B2Z. */
+            blosc2_stdio_mmap mmap_file = blosc2_get_blosc2_stdio_mmap_defaults();
+            mmap_file.mode = "r+";
+            blosc2_io io = blosc2_get_blosc2_io_defaults();
+            io.id = BLOSC2_IO_FILESYSTEM_MMAP;
+            io.params = &mmap_file;
+            mu_assert("ERROR: Could not open writable mmap metadata store",
+                      blosc2_tree_store_open_udio(&ts, (const uint8_t*)disk_store_path,
+                                                 BLOSC2_STORE_OPEN_MODE_RDWR, &io) == 0);
+            /* No getter before this close: unloaded carriers must survive. */
+            mu_assert("ERROR: Could not close unloaded metadata", blosc2_tree_store_close(ts) == 0);
+            blosc2_tree_store_free(ts);
+            ts = NULL;
+            mmap_file = blosc2_get_blosc2_stdio_mmap_defaults();
+            mmap_file.mode = "r";
+            mu_assert("ERROR: Could not open read-only mmap metadata store",
+                      blosc2_tree_store_open_udio(&ts, (const uint8_t*)disk_store_path,
+                                                 BLOSC2_STORE_OPEN_MODE_RDONLY, &io) == 0);
+            mu_assert("ERROR: Disk metadata changed",
+                      s_meta_equals(ts, NULL, "root") && s_meta_equals(ts, "/g", "group") &&
+                      s_meta_equals(ts, "/g/empty", NULL) && blosc2_tree_store_get_length(ts) == 1);
+            blosc2_store_vlmeta* meta = NULL;
+            mu_assert("ERROR: Could not borrow read-only metadata",
+                      blosc2_tree_store_get_vlmeta(ts, NULL, &meta) == 0);
+            mu_assert("ERROR: Could not mutate read-only borrowed container",
+                      blosc2_store_vlmeta_update(meta, "note", (uint8_t*)"local", 5, NULL) == 0);
+            mu_assert("ERROR: Read-only store accepted metadata ownership operations",
+                      blosc2_tree_store_set_vlmeta(ts, NULL, meta) == BLOSC2_ERROR_INVALID_PARAM &&
+                      blosc2_tree_store_delete_vlmeta(ts, NULL) == BLOSC2_ERROR_INVALID_PARAM &&
+                      blosc2_tree_store_remove(ts, (const uint8_t*)"/g") == BLOSC2_ERROR_INVALID_PARAM);
+            mu_assert("ERROR: Read-only metadata close failed", blosc2_tree_store_close(ts) == 0);
+            blosc2_tree_store_free(ts);
+            ts = NULL;
+            mu_assert("ERROR: Could not reopen metadata for removal",
+                      blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+            mu_assert("ERROR: Read-only mutation was persisted", s_meta_equals(ts, NULL, "root"));
+            mu_assert("ERROR: Deleting group metadata removed its children",
+                      blosc2_tree_store_delete_vlmeta(ts, (const uint8_t*)"/g") == 0 &&
+                      blosc2_tree_store_get_vlmeta(ts, (const uint8_t*)"/g", &meta) == 0 && meta == NULL &&
+                      blosc2_tree_store_contains_key(ts, (const uint8_t*)"/g/data") &&
+                      s_meta_equals(ts, "/g/empty", NULL));
+            mu_assert("ERROR: Could not replace metadata without loading",
+                      s_attach_meta(ts, "/g", "replacement") == 0);
+            mu_assert("ERROR: Recursive disk metadata deletion failed",
+                      blosc2_tree_store_remove(ts, (const uint8_t*)"/g") == 0 &&
+                      blosc2_tree_store_get_length(ts) == 0);
+            mu_assert("ERROR: Could not persist recursive deletion", blosc2_tree_store_close(ts) == 0);
+            blosc2_tree_store_free(ts);
+            ts = NULL;
+            mu_assert("ERROR: Could not reopen removed metadata store",
+                      blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+            mu_assert("ERROR: Removed metadata group resurrected",
+                      blosc2_tree_store_get_vlmeta(ts, (const uint8_t*)"/g", &meta) ==
+                          BLOSC2_ERROR_NOT_FOUND && meta == NULL && s_meta_equals(ts, NULL, "root"));
+            s_tear_down();
+        }
+    }
+    return EXIT_SUCCESS;
+}
+
+static char* test_tree_store_vlmeta_exports(void) {
+    char source[128], converted_path[128], view_path[128];
+    for (int embedded = 0; embedded < 2; embedded++) {
+        snprintf(source, sizeof(source), "tree_meta_src_%ld.b2d", (long)GETPID());
+        snprintf(converted_path, sizeof(converted_path), "tree_meta_copy_%ld.b2z", (long)GETPID());
+        snprintf(view_path, sizeof(view_path), "tree_meta_view_%ld.b2d", (long)GETPID());
+        mu_assert("ERROR: Could not create metadata export source", s_new_store() == NULL);
+        mu_assert("ERROR: Could not set export threshold", blosc2_tree_store_set_threshold(ts, embedded ? 1024 : 0) == 0);
+        mu_assert("ERROR: Could not populate export metadata",
+                  s_attach_meta(ts, NULL, "root") == 0 && s_attach_meta(ts, "/g", "group") == 0 &&
+                  s_attach_meta(ts, "/g/empty", NULL) == 0);
+        blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]};
+        mu_assert("ERROR: Could not populate export leaf", blosc2_tree_store_set(ts, (const uint8_t*)"/g/data", &value) == 0);
+        mu_assert("ERROR: Could not export sparse metadata to B2D",
+                  blosc2_tree_store_to_b2d(ts, (const uint8_t*)source) == 0);
+        blosc2_tree_store_free(ts);
+        ts = NULL;
+        mu_assert("ERROR: Could not reopen metadata export",
+                  blosc2_tree_store_open(&ts, (const uint8_t*)source, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+        mu_assert("ERROR: Sparse export lost metadata", s_meta_equals(ts, NULL, "root"));
+        mu_assert("ERROR: Could not replace pending exported metadata", s_attach_meta(ts, NULL, "updated") == 0);
+        /* Group metadata remains unloaded while the whole store is converted. */
+        mu_assert("ERROR: Disk conversion lost pending metadata",
+                  blosc2_tree_store_to_b2z(ts, (const uint8_t*)converted_path) == 0);
+        blosc2_tree_store_free(ts);
+        ts = NULL;
+        mu_assert("ERROR: Could not reopen converted metadata",
+                  blosc2_tree_store_open(&ts, (const uint8_t*)converted_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+        mu_assert("ERROR: Disk conversion changed metadata",
+                  s_meta_equals(ts, NULL, "updated") && s_meta_equals(ts, "/g", "group"));
+        FILE* file = fopen(converted_path, "rb");
+        mu_assert("ERROR: Could not read metadata ZIP fixture", file != NULL && fseek(file, 0, SEEK_END) == 0);
+        long length = ftell(file);
+        mu_assert("ERROR: Invalid metadata ZIP size", length > 0 && fseek(file, 0, SEEK_SET) == 0);
+        void* buffer = malloc((size_t)length);
+        mu_assert("ERROR: Could not allocate metadata ZIP snapshot", buffer != NULL);
+        mu_assert("ERROR: Could not read metadata ZIP snapshot",
+                  fread(buffer, 1, (size_t)length, file) == (size_t)length && fclose(file) == 0);
+        blosc2_tree_store* from_buffer = NULL;
+        mu_assert("ERROR: Could not load disk carriers from ZIP buffer",
+                  blosc2_tree_store_from_buffer(&from_buffer, buffer, (size_t)length) == 0 &&
+                  s_meta_equals(from_buffer, NULL, "updated") &&
+                  s_meta_equals(from_buffer, "/g", "group") &&
+                  s_meta_equals(from_buffer, "/g/empty", NULL));
+        blosc2_tree_store_free(from_buffer);
+        free(buffer);
+        blosc2_store_vlmeta* local = NULL;
+        mu_assert("ERROR: Could not mutate export-only read-only metadata",
+                  blosc2_tree_store_get_vlmeta(ts, (const uint8_t*)"/g", &local) == 0 &&
+                  blosc2_store_vlmeta_update(local, "note", (uint8_t*)"not persisted", 13, NULL) == 0);
+        mu_assert("ERROR: Could not convert read-only metadata back to B2D",
+                  blosc2_tree_store_to_b2d(ts, (const uint8_t*)view_path) == 0);
+        blosc2_tree_store* roundtrip = NULL;
+        mu_assert("ERROR: Read-only conversion lost persisted metadata",
+                  blosc2_tree_store_open(&roundtrip, (const uint8_t*)view_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0 &&
+                  s_meta_equals(roundtrip, NULL, "updated") && s_meta_equals(roundtrip, "/g", "group"));
+        blosc2_tree_store_free(roundtrip);
+        mu_assert("ERROR: Could not remove roundtrip export", fs_remove_dir_recursive(view_path) == 0);
+        blosc2_tree_store* view = NULL;
+        mu_assert("ERROR: Could not create metadata export view",
+                  blosc2_tree_store_get_subtree(ts, (const uint8_t*)"/g", &view) == 0);
+        mu_assert("ERROR: Could not export metadata view",
+                  blosc2_tree_store_to_b2d(view, (const uint8_t*)view_path) == 0);
+        blosc2_tree_store_free(view);
+        blosc2_tree_store_free(ts);
+        ts = NULL;
+        mu_assert("ERROR: Could not reopen exported metadata view",
+                  blosc2_tree_store_open(&ts, (const uint8_t*)view_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+        mu_assert("ERROR: View metadata not rebased",
+                  s_meta_equals(ts, NULL, "group") && s_meta_equals(ts, "/empty", NULL) &&
+                  blosc2_tree_store_contains_key(ts, (const uint8_t*)"/data") &&
+                  blosc2_tree_store_get_length(ts) == 1);
+        blosc2_tree_store_free(ts);
+        ts = NULL;
+        mu_assert("ERROR: Could not clean metadata exports",
+                  fs_remove_dir_recursive(source) == 0 && fs_remove_dir_recursive(view_path) == 0 &&
+                  remove(converted_path) == 0);
+    }
+    return EXIT_SUCCESS;
+}
+
+static char* test_tree_store_vlmeta_lazy_retry(void) {
+    disk_store_is_b2d = true;
+    snprintf(disk_store_path, sizeof(disk_store_path), "tree_meta_lazy_%ld.b2d", (long)GETPID());
+    mu_assert("ERROR: Could not create lazy metadata source",
+              blosc2_tree_store_new(&ts, (const uint8_t*)disk_store_path, NULL, 0) == 0 &&
+              s_attach_meta(ts, "/g", "original") == 0 && blosc2_tree_store_close(ts) == 0);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    char carrier[180];
+    snprintf(carrier, sizeof(carrier), "%s/g/__vlmeta__.b2f", disk_store_path);
+    for (int kind = 0; kind < 3; kind++) {
+        FILE* file = fopen(carrier, "wb");
+        mu_assert("ERROR: Could not corrupt lazy metadata carrier", file != NULL);
+        mu_assert("ERROR: Could not write corrupt metadata carrier",
+                  fwrite("invalid", 1, 7, file) == 7 && fclose(file) == 0);
+        mu_assert("ERROR: Opening eagerly parsed group metadata",
+                  blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+        blosc2_store_vlmeta* meta = (blosc2_store_vlmeta*)0x1;
+        mu_assert("ERROR: Corrupt metadata load did not fail cleanly",
+                  blosc2_tree_store_get_vlmeta(ts, (const uint8_t*)"/g", &meta) < 0 && meta == NULL);
+        mu_assert("ERROR: Failed load was incorrectly cached",
+                  blosc2_tree_store_get_vlmeta(ts, (const uint8_t*)"/g", &meta) < 0 && meta == NULL);
+        if (kind == 0) {
+            /* Closing an unloaded, malformed carrier must not decode it. */
+            mu_assert("ERROR: Closing unloaded metadata tried to parse it", blosc2_tree_store_close(ts) == 0);
+        } else if (kind == 1) {
+            blosc2_store_vlmeta* repaired = blosc2_store_vlmeta_new();
+            blosc2_schunk* schunk = NULL;
+            mu_assert("ERROR: Could not make repaired metadata",
+                      repaired != NULL &&
+                      blosc2_store_vlmeta_add(repaired, "note", (uint8_t*)"repaired", 8, NULL) == 0 &&
+                      blosc2_store_vlmeta_to_schunk(repaired, &schunk) == 0);
+            mu_assert("ERROR: Could not repair metadata carrier", fs_atomic_schunk_write(carrier, schunk) == 0);
+            blosc2_schunk_free(schunk);
+            blosc2_store_vlmeta_free(repaired);
+            mu_assert("ERROR: Failed metadata getter cannot retry after repair", s_meta_equals(ts, "/g", "repaired"));
+        } else {
+            mu_assert("ERROR: Replacing malformed metadata attempted to load it",
+                      s_attach_meta(ts, "/g", "replacement") == 0 &&
+                      blosc2_tree_store_close(ts) == 0);
+        }
+        blosc2_tree_store_free(ts);
+        ts = NULL;
+    }
+    mu_assert("ERROR: Could not reopen replaced metadata",
+              blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0 &&
+              s_meta_equals(ts, "/g", "replacement"));
+    mu_assert("ERROR: Could not change metadata tier",
+              blosc2_tree_store_set_threshold(ts, 1024) == 0 && blosc2_tree_store_close(ts) == 0);
+    mu_assert("ERROR: External carrier survived migration to EmbedStore",
+              fs_file_exists(carrier) == BLOSC2_ERROR_NOT_FOUND);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    mu_assert("ERROR: Could not reopen migrated metadata",
+              blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0 &&
+              s_meta_equals(ts, "/g", "replacement") &&
+              blosc2_tree_store_set_threshold(ts, 0) == 0 && blosc2_tree_store_close(ts) == 0);
+    mu_assert("ERROR: Metadata was not externalized", fs_file_exists(carrier) == 0);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    FILE* file = fopen(carrier, "wb");
+    mu_assert("ERROR: Could not corrupt deletion fixture", file != NULL);
+    mu_assert("ERROR: Could not close deletion fixture", fclose(file) == 0);
+    mu_assert("ERROR: Could not reopen corrupt deletion fixture",
+              blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+    mu_assert("ERROR: Deleting unloaded metadata decoded it",
+              blosc2_tree_store_delete_vlmeta(ts, (const uint8_t*)"/g") == 0 &&
+              fs_file_exists(carrier) == BLOSC2_ERROR_NOT_FOUND && blosc2_tree_store_close(ts) == 0);
+    return EXIT_SUCCESS;
+}
+
+static char* test_tree_store_reject_sparse_embed(void) {
+    blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+    storage.contiguous = false;
+    blosc2_embed_store* seed = NULL;
+    mu_assert("ERROR: Could not create EmbedStore seed",
+              blosc2_embed_store_new(&seed, NULL, BLOSC2_EMBED_STORE_DEFAULT_CHUNKSIZE,
+                                     BLOSC2_EMBED_STORE_DEFAULT_BLOCKSIZE) == 0 &&
+              blosc2_embed_store_flush(seed) == 0);
+    blosc2_schunk* schunk = blosc2_schunk_copy(seed->schunk, &storage);
+    blosc2_embed_store_free(seed);
+    mu_assert("ERROR: Could not create sparse EmbedStore fixture", schunk != NULL);
+    blosc2_embed_store* estore = NULL;
+    mu_assert("ERROR: Sparse EmbedStore fixture is invalid",
+              blosc2_embed_store_from_schunk(&estore, schunk, false) == 0);
+    mu_assert("ERROR: TreeStore accepted a sparse EmbedStore",
+              blosc2_tree_store_new(&ts, NULL, estore, 0) == BLOSC2_ERROR_INVALID_PARAM && ts == NULL);
+    mu_assert("ERROR: Rejected EmbedStore was consumed",
+              estore->schunk == schunk && !estore->schunk->storage->contiguous);
+    blosc2_embed_store_free(estore);
+    return EXIT_SUCCESS;
+}
+
+static char* test_tree_store_vlmeta_carriers(void) {
+    disk_store_is_b2d = true;
+    snprintf(disk_store_path, sizeof(disk_store_path), "tree_meta_carriers_%ld.b2d", (long)GETPID());
+    mu_assert("ERROR: Could not create carrier test store",
+              blosc2_tree_store_new(&ts, (const uint8_t*)disk_store_path, NULL, 0) == 0 &&
+              s_attach_meta(ts, "/g", "compressed original") == 0);
+    blosc2_store_vlmeta* meta = NULL;
+    blosc2_schunk* expected = NULL;
+    mu_assert("ERROR: Could not create expected carrier",
+              blosc2_tree_store_get_vlmeta(ts, (const uint8_t*)"/g", &meta) == 0 &&
+              blosc2_store_vlmeta_to_schunk(meta, &expected) == 0 &&
+              blosc2_tree_store_close(ts) == 0);
+    char carrier[180];
+    snprintf(carrier, sizeof(carrier), "%s/g/__vlmeta__.b2f", disk_store_path);
+    blosc2_schunk* raw = blosc2_schunk_open(carrier);
+    mu_assert("ERROR: External metadata carrier is not a private SChunk",
+              raw != NULL && raw->nchunks == 0 && raw->nmetalayers == 0 && raw->nvlmetalayers == 1);
+    mu_assert("ERROR: Metadata persistence recompressed user attributes",
+              raw->vlmetalayers[0]->content_len == expected->vlmetalayers[0]->content_len &&
+              memcmp(raw->vlmetalayers[0]->content, expected->vlmetalayers[0]->content,
+                     (size_t)raw->vlmetalayers[0]->content_len) == 0);
+    blosc2_schunk_free(raw);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    mu_assert("ERROR: Could not reopen byte-preservation store",
+              blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0 &&
+              blosc2_tree_store_get_vlmeta(ts, (const uint8_t*)"/g", &meta) == 0 &&
+              blosc2_tree_store_set_threshold(ts, 1024) == 0 && blosc2_tree_store_close(ts) == 0);
+    blosc2_store_value embedded = {0};
+    mu_assert("ERROR: Could not inspect embedded carrier",
+              blosc2_embed_store_get(ts->owner.store_storage.estore, (const uint8_t*)"/g/__vlmeta__", &embedded) == 0);
+    mu_assert("ERROR: Embedded migration recompressed user attributes",
+              embedded.schunk->nvlmetalayers == 1 &&
+              embedded.schunk->vlmetalayers[0]->content_len == expected->vlmetalayers[0]->content_len &&
+              memcmp(embedded.schunk->vlmetalayers[0]->content, expected->vlmetalayers[0]->content,
+                     (size_t)expected->vlmetalayers[0]->content_len) == 0);
+    blosc2_store_value_free(&embedded);
+    /* Deliberately create a duplicate private carrier as malformed input. */
+    mu_assert("ERROR: Could not make duplicate carrier fixture", fs_atomic_schunk_write(carrier, expected) == 0);
+    blosc2_schunk_free(expected);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    mu_assert("ERROR: Duplicate embedded/external metadata carriers accepted",
+              blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, BLOSC2_STORE_OPEN_MODE_RDONLY) ==
+                  BLOSC2_ERROR_DATA && ts == NULL);
+    return EXIT_SUCCESS;
+}
+
+static char* test_tree_store_vlmeta_close_retry(void) {
+    disk_store_is_b2d = true;
+    snprintf(disk_store_path, sizeof(disk_store_path), "tree_meta_retry_%ld.b2d", (long)GETPID());
+    mu_assert("ERROR: Could not create close retry source",
+              blosc2_tree_store_new(&ts, (const uint8_t*)disk_store_path, NULL, 0) == 0 &&
+              s_attach_meta(ts, "/g", "pending") == 0);
+    char obstruction[180];
+    snprintf(obstruction, sizeof(obstruction), "%s/g", disk_store_path);
+    FILE* file = fopen(obstruction, "wb");
+    mu_assert("ERROR: Could not obstruct metadata directory", file != NULL);
+    mu_assert("ERROR: Could not close metadata obstruction", fclose(file) == 0);
+    mu_assert("ERROR: Metadata close failure incorrectly closed the store",
+              blosc2_tree_store_close(ts) < 0 && !ts->owner.closed && s_meta_equals(ts, "/g", "pending"));
+    mu_assert("ERROR: Could not clear metadata obstruction", remove(obstruction) == 0);
+    mu_assert("ERROR: Failed metadata close cannot be retried",
+              blosc2_tree_store_close(ts) == 0 && blosc2_tree_store_close(ts) == 0);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    mu_assert("ERROR: Metadata close retry lost pending state",
+              blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0 &&
+              s_meta_equals(ts, "/g", "pending"));
+    return EXIT_SUCCESS;
+}
+
+static char* test_tree_store_remove_mixed_groups(void) {
+    disk_store_is_b2d = true;
+    snprintf(disk_store_path, sizeof(disk_store_path), "tree_remove_mixed_%ld.b2d", (long)GETPID());
+    mu_assert("ERROR: Could not create write-only metadata store",
+              blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, BLOSC2_STORE_OPEN_MODE_WRONLY) == 0);
+    blosc2_store_vlmeta* meta = NULL;
+    mu_assert("ERROR: Write-only getter accepted",
+              blosc2_tree_store_get_vlmeta(ts, NULL, &meta) == BLOSC2_ERROR_INVALID_PARAM && meta == NULL);
+    mu_assert("ERROR: Could not attach write-only metadata", s_attach_meta(ts, "/g", "parent") == 0);
+    blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]};
+    mu_assert("ERROR: Could not populate external half of mixed group",
+              blosc2_tree_store_set_threshold(ts, 0) == 0 &&
+              blosc2_tree_store_set(ts, (const uint8_t*)"/g/a", &value) == 0 &&
+              blosc2_tree_store_set(ts, (const uint8_t*)"/g/sub/b", &value) == 0);
+    mu_assert("ERROR: Could not populate embedded half of mixed group",
+              blosc2_tree_store_set_threshold(ts, 1024) == 0 &&
+              blosc2_tree_store_set(ts, (const uint8_t*)"/g/c", &value) == 0 &&
+              blosc2_tree_store_set(ts, (const uint8_t*)"/g/sub/d", &value) == 0 &&
+              s_attach_meta(ts, "/g/sub", "nested") == 0 &&
+              s_attach_meta(ts, "/g/onlymeta", NULL) == 0 &&
+              blosc2_tree_store_close(ts) == 0);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    mu_assert("ERROR: Could not reopen mixed group",
+              blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0 &&
+              blosc2_tree_store_get_length(ts) == 4);
+    mu_assert("ERROR: Could not remove metadata-only group",
+              blosc2_tree_store_remove(ts, (const uint8_t*)"/g/onlymeta") == 0);
+    mu_assert("ERROR: Could not recursively remove both storage tiers",
+              blosc2_tree_store_remove(ts, (const uint8_t*)"/g") == 0 &&
+              blosc2_tree_store_get_length(ts) == 0 &&
+              blosc2_embed_store_get_length(ts->owner.store_storage.estore) == 0 &&
+              blosc2_tree_store_close(ts) == 0);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    mu_assert("ERROR: Deleted mixed group was resurrected",
+              blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0 &&
+              blosc2_tree_store_get_vlmeta(ts, (const uint8_t*)"/g", &meta) == BLOSC2_ERROR_NOT_FOUND);
+    mu_assert("ERROR: Root cannot be cleared and reused",
+              s_attach_meta(ts, NULL, "root") == 0 &&
+              blosc2_tree_store_set(ts, (const uint8_t*)"/new", &value) == 0 &&
+              blosc2_tree_store_remove(ts, (const uint8_t*)"/") == 0 &&
+              s_attach_meta(ts, "/reused", NULL) == 0 && blosc2_tree_store_close(ts) == 0);
+    return EXIT_SUCCESS;
+}
+
+static char* test_tree_store_supplied_embed(void) {
+    blosc2_embed_store* estore = NULL;
+    mu_assert("ERROR: Could not create supplied EmbedStore",
+              blosc2_embed_store_new(&estore, NULL, BLOSC2_EMBED_STORE_DEFAULT_CHUNKSIZE,
+                                     BLOSC2_EMBED_STORE_DEFAULT_BLOCKSIZE) == 0);
+    uint8_t bytes[] = {0, 42, 255};
+    uint8_t* version = NULL;
+    size_t version_size = 0;
+    mu_assert("ERROR: Could not mark supplied TreeStore before appending data",
+              msgpack_container_serialize_version(2, &version, &version_size) == 0 &&
+              blosc2_meta_add(estore->schunk, "b2tree", version, (int32_t)version_size) >= 0);
+    free(version);
+    mu_assert("ERROR: Could not add supplied EmbedStore layers",
+              blosc2_meta_add(estore->schunk, "custom", bytes, sizeof(bytes)) >= 0 &&
+              blosc2_vlmeta_add(estore->schunk, "_object_registry", bytes, sizeof(bytes), NULL) >= 0);
+    blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]};
+    mu_assert("ERROR: Could not populate supplied EmbedStore",
+              blosc2_embed_store_set(estore, (const uint8_t*)"/g/data", &value) == 0);
+    mu_assert("ERROR: Could not create TreeStore from supplied EmbedStore",
+              blosc2_tree_store_new(&ts, NULL, estore, 0) == 0 && blosc2_tree_store_get_length(ts) == 1 &&
+              s_attach_meta(ts, "/g", "metadata") == 0);
+    disk_store_is_b2d = true;
+    snprintf(disk_store_path, sizeof(disk_store_path), "tree_supplied_%ld.b2d", (long)GETPID());
+    mu_assert("ERROR: Could not export supplied EmbedStore",
+              blosc2_tree_store_to_b2d(ts, (const uint8_t*)disk_store_path) == 0);
+    blosc2_tree_store_free(ts);
+    ts = NULL;
+    mu_assert("ERROR: Could not reopen supplied EmbedStore export",
+              blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0 &&
+              blosc2_tree_store_get_length(ts) == 1 && s_meta_equals(ts, "/g", "metadata"));
+    uint8_t* content = NULL;
+    int32_t length = 0;
+    mu_assert("ERROR: Owner export dropped fixed EmbedStore metadata",
+              blosc2_meta_get(ts->owner.store_storage.estore->schunk, "custom", &content, &length) >= 0 &&
+              length == sizeof(bytes) && memcmp(content, bytes, sizeof(bytes)) == 0);
+    free(content);
+    mu_assert("ERROR: Owner export dropped EmbedStore object registry",
+              blosc2_vlmeta_get(ts->owner.store_storage.estore->schunk, "_object_registry", &content, &length) >= 0 &&
+              length == sizeof(bytes) && memcmp(content, bytes, sizeof(bytes)) == 0);
+    free(content);
+    return EXIT_SUCCESS;
+}
+
 static char* s_run_tests(void) {
+    RUN_TEST(test_tree_store_vlmeta_memory);
+    RUN_TEST(test_tree_store_vlmeta_buffer);
+    RUN_TEST(test_tree_store_vlmeta_disk);
+    RUN_TEST(test_tree_store_vlmeta_exports);
+    RUN_TEST(test_tree_store_vlmeta_lazy_retry);
+    RUN_TEST(test_tree_store_reject_sparse_embed);
+    RUN_TEST(test_tree_store_vlmeta_carriers);
+    RUN_TEST(test_tree_store_vlmeta_close_retry);
+    RUN_TEST(test_tree_store_remove_mixed_groups);
+    RUN_TEST(test_tree_store_supplied_embed);
     RUN_TEST(test_path_trie_group_values);
     RUN_TEST(test_path_trie_leaf_ownership);
     RUN_TEST(test_tree_store_export_views);

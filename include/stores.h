@@ -1146,14 +1146,60 @@ BLOSC_EXPORT int blosc2_tree_store_get(const blosc2_tree_store* tstore, const ui
 BLOSC_EXPORT int blosc2_tree_store_set(blosc2_tree_store* tstore, const uint8_t* key, blosc2_store_value* value);
 
 /**
- * @brief Remove a value at key and prune empty indexed parent groups.
+ * @brief Remove a leaf or recursively remove a group and its metadata.
  *
- * This is a value operation, not recursive deletion of group nodes.
+ * "/" clears the handle's subtree, including its initial group's metadata.
+ * The owner's root remains reusable. Empty ancestors without metadata are
+ * pruned. Removal is retryable after I/O errors, but is not transactional
+ * across members: some members may already have been deleted on failure.
  * View keys address the shared owner. RDONLY and closed owners reject removal.
- * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND if no value exists,
+ * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND if no node exists,
  * or another negative error code.
  */
 BLOSC_EXPORT int blosc2_tree_store_remove(blosc2_tree_store* tstore, const uint8_t* key);
+
+/**
+ * @brief Borrow the metadata of a group node, loading it on first access.
+ * @param tstore Owner or view. The owner must remain open and alive.
+ * @param path Group path relative to the handle; NULL and "/" address its root.
+ * @param vlmeta Output borrowed mutable handle, or NULL for absent metadata.
+ * @return Success, NOT_FOUND for a missing group, INVALID_PARAM for a leaf
+ * (including leaf ancestors), closed/WRONLY stores, or another negative error.
+ *
+ * A failed load leaves the output NULL and can be retried. Reading never creates
+ * groups. The same pointer is returned until replacement, deletion, recursive
+ * removal or owner destruction. Do not free it or attach it to another group.
+ * RDONLY handles permit in-memory mutations through this borrowed pointer;
+ * those mutations are not written back by close().
+ */
+BLOSC_EXPORT int blosc2_tree_store_get_vlmeta(blosc2_tree_store* tstore, const uint8_t* path,
+                                             blosc2_store_vlmeta** vlmeta);
+
+/**
+ * @brief Set a group's metadata, creating missing group nodes.
+ * @param tstore Writable, open owner or view.
+ * @param path Group path; NULL and "/" address the handle's root.
+ * @param vlmeta Non-NULL metadata; ownership transfers only on success.
+ * @return Success or a negative error. Leaf paths/ancestors are rejected.
+ *
+ * Replaces and frees the previous container without loading it. Passing the
+ * already attached pointer is a no-op. Empty containers are distinct from
+ * absence and keep childless groups alive. Materialized containers are saved
+ * on writable close/export; unloaded containers are preserved without loading.
+ */
+BLOSC_EXPORT int blosc2_tree_store_set_vlmeta(blosc2_tree_store* tstore, const uint8_t* path,
+                                             blosc2_store_vlmeta* vlmeta);
+
+/**
+ * @brief Delete all metadata of a group without loading the old container.
+ * @param tstore Writable, open owner or view.
+ * @param path Group path; NULL and "/" address the handle's root.
+ * @return Success (also when absent), or a negative error.
+ *
+ * Releases the container and its private storage. Childless groups without
+ * metadata are pruned; the root remains. Leaf paths/ancestors are rejected.
+ */
+BLOSC_EXPORT int blosc2_tree_store_delete_vlmeta(blosc2_tree_store* tstore, const uint8_t* path);
 
 /**
  * @brief Count stored values, excluding group nodes.
@@ -1210,8 +1256,10 @@ BLOSC_EXPORT int blosc2_tree_store_to_buffer(const blosc2_tree_store* tstore, vo
  * Conversion to an owner's current disk format is not supported.
  * An existing destination is never overwritten. The source remains open.
  *
- * View export builds a temporary sparse snapshot and retains its opened values
- * until export completes; this is not a constant-memory streaming operation.
+ * Memory owners and views copy visible leaves into a new disk store using the
+ * owner's threshold. Opened leaves are released after writing each snapshot.
+ * Group metadata is preserved, including empty containers; a view's initial
+ * group metadata becomes root metadata. RDONLY mutations are not exported.
  * @return BLOSC2_ERROR_SUCCESS on success, or a negative error code.
  * @sa blosc2_tree_store_to_b2d
  */
@@ -1304,8 +1352,8 @@ BLOSC_EXPORT int blosc2_tree_store_member_window(blosc2_tree_store* tstore, cons
  * @return Walker to free with blosc2_tree_store_walker_free(), or NULL on error.
  *
  * The owner must outlive the walker. Do not mutate the trie while walking:
- * unlike views, walkers retain pointers to nodes. Embedded-only values are not
- * indexed by this walker. A walker from a view owns a copy of the view prefix
+ * unlike views, walkers retain pointers to nodes. Both embedded and external
+ * leaves are indexed; private metadata carriers are not. A walker from a view owns a copy of the view prefix
  * and does not require that view handle to remain alive.
  */
 BLOSC_EXPORT blosc2_tree_store_walker* blosc2_tree_store_walker_new(blosc2_tree_store* tstore, const uint8_t* root, bool topdown);
@@ -1359,8 +1407,7 @@ BLOSC_EXPORT const uint8_t* const* blosc2_tree_store_walker_get_leaf_nodes(const
  * Names from walker_get_leaf_nodes() may be passed directly; paths such as
  * "subgroup/data" are also accepted. Trie lookup starts at the current node,
  * without traversing from the root. This also applies to walkers over views.
- * Embedded-only descendants can be retrieved by path but are not enumerated
- * by the indexed walker.
+ * Both embedded and external descendants are enumerated by the walker.
  */
 BLOSC_EXPORT int blosc2_tree_store_walker_get_container(const blosc2_tree_store_walker* walker, const uint8_t* relative_leaf, blosc2_store_value* value);
 

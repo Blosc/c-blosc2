@@ -291,6 +291,57 @@ The former B2VM representation is no longer supported.
 TreeStore
 ---------
 
+Group metadata
+~~~~~~~~~~~~~~
+
+Every group node, including the root, can own a ``blosc2_store_vlmeta``
+container. There is no separate store-wide container: NULL and ``"/"`` paths
+address the root of the current handle, including subtree views.
+
+``get_vlmeta()`` returns a borrowed mutable handle, or NULL when an existing
+group has no metadata. A missing group returns ``BLOSC2_ERROR_NOT_FOUND``;
+leaves and paths through leaf ancestors are invalid. Reading never creates
+a group. ``set_vlmeta()`` creates missing groups and takes ownership only on
+success. Replacing or deleting metadata does not load the old container.
+An empty container keeps a childless group alive; deleting the container
+permits pruning. Owners must outlive borrowed handles, views and walkers.
+
+Opening only discovers the private carriers; the first getter loads the
+container, copying the original compressed buffers without recompression.
+Failed loads are retryable. Writable close and export serialize materialized
+containers and preserve unloaded carriers. RDONLY getters permit local
+container mutations, but these are not persisted or exported.
+
+Each group's carrier is a SChunk without data chunks, with one vlmetalayer
+per attribute. Its logical key is ``<group>/__vlmeta__``, stored in the inner
+EmbedStore or as ``<group>/__vlmeta__.b2f`` on disk. This is compatible with
+Python TreeStore's carrier format; C treats logical attribute contents as
+opaque bytes, whereas Python encodes its objects with MessagePack.
+
+Disk writes use the ordinary C embedding policy, based on the carrier's
+``nbytes`` (zero): a positive threshold embeds it; a nonpositive threshold
+externalizes it. Memory-buffer snapshots embed metadata. Unloaded carriers
+retain their existing location until materialized. Changing the threshold
+affects the next write, not discovery or reading.
+
+The ``__vlmeta__`` path segment is reserved, including ASCII case variants.
+Private carriers never appear as leaves in length, children, descendants or
+walkers. Metadata-only group nodes do appear in navigation. Embedded and
+external leaves share the same logical index, so walkers visit both tiers.
+Duplicate carriers and leaf/group conflicts are rejected while opening.
+
+``remove()`` recursively deletes a group, its own metadata and its descendants.
+Removing ``"/"`` clears the handle's subtree; the owner's root remains reusable.
+The operation permits retries after I/O errors, but is not transactional across
+members. Views share containers with their owner, and exporting a view rebases
+its initial group's metadata to the destination root.
+
+.. doxygenfunction:: blosc2_tree_store_get_vlmeta
+
+.. doxygenfunction:: blosc2_tree_store_set_vlmeta
+
+.. doxygenfunction:: blosc2_tree_store_delete_vlmeta
+
 Store API
 ~~~~~~~~~
 
