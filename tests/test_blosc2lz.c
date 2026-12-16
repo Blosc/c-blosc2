@@ -131,15 +131,21 @@ static void check_auto_shuffle(void) {
   blosc2_postfilter_params postparams = {0};
   dp.postfilter = copy_postfilter;
   dp.postparams = &postparams;
-  cc = blosc2_create_cctx(cp);
-  dc = blosc2_create_dctx(dp);
-  CHECK(cc && dc);
-  n = blosc2_compress_ctx(cc, input, 2 * B, buf, sizeof(buf));
-  CHECK(n > 0 && (buf[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_SECONDARY_MASK));
-  memset(output, 0, 2 * B);
-  CHECK(blosc2_decompress_ctx(dc, buf, n, output, 2 * B) == 2 * B && !memcmp(input, output, 2 * B));
-  blosc2_free_ctx(dc);
-  blosc2_free_ctx(cc);
+  // L4 guarantees an LZ payload. At L5 a sparse result can make the
+  // second codec unnecessary. Both cases must survive the postfilter.
+  for (int level = 4; level <= 5; ++level) {
+    cp.clevel = level;
+    cc = blosc2_create_cctx(cp);
+    dc = blosc2_create_dctx(dp);
+    CHECK(cc && dc);
+    n = blosc2_compress_ctx(cc, input, 2 * B, buf, sizeof(buf));
+    CHECK(n > 0 && n < 2 * B);
+    if (level == 4) CHECK(buf[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_SECONDARY_MASK);
+    memset(output, 0, 2 * B);
+    CHECK(blosc2_decompress_ctx(dc, buf, n, output, 2 * B) == 2 * B && !memcmp(input, output, 2 * B));
+    blosc2_free_ctx(dc);
+    blosc2_free_ctx(cc);
+  }
 }
 
 static void check_repetitive_planes(void) {
@@ -151,9 +157,9 @@ static void check_repetitive_planes(void) {
     input[4*i + 2] = (uint8_t)(i / 12);
   }
   CHECK(blosc2lz_choose_shuffle(input, N, 4, 3) == BLOSC_SHUFFLE);
-  CHECK(blosc2lz_choose_shuffle(input, N, 4, 4) == BLOSC_BITSHUFFLE);
+  CHECK(blosc2lz_choose_shuffle(input, N, 4, 4) == BLOSC_SHUFFLE);
 
-  // Verify that the encoder passes the level through and records the chosen layout.
+  // The constant padding byte favors ByteDelta at both levels.
   for (int level = 3; level <= 4; ++level) {
     blosc2_cparams cp = params(level, 4);
     cp.blocksize = N;
@@ -164,11 +170,18 @@ static void check_repetitive_planes(void) {
     CHECK(n > 0 && n < N);
     int off = load32(buf + BLOSC_EXTENDED_HEADER_LENGTH);
     CHECK(off > 0 && off < n - 4);
-    CHECK((buf[off + 4] & 7) == (level == 3 ? (BLOSC_SHUFFLE | 4) : BLOSC_BITSHUFFLE));
+    CHECK((buf[off + 4] & 7) == (BLOSC_SHUFFLE | 4));
     CHECK(blosc2_decompress_ctx(dc, buf, n, output, N) == N && !memcmp(input, output, N));
     blosc2_free_ctx(dc);
     blosc2_free_ctx(cc);
   }
+
+  // With two slow-changing planes and no constant padding, only L1 and L2
+  // favor ByteDelta. Restore the padding before testing the sixth change.
+  for (int i = 0; i < 64; ++i) input[4*i + 3] = (uint8_t)(i / 12);
+  CHECK(blosc2lz_choose_shuffle(input, N, 4, 2) == BLOSC_SHUFFLE);
+  CHECK(blosc2lz_choose_shuffle(input, N, 4, 3) == BLOSC_BITSHUFFLE);
+  for (int i = 0; i < 64; ++i) input[4*i + 3] = 0;
 
   // A sixth change drops the plane below the 58-pair cutoff.
   input[4*63 + 2]++;
@@ -231,6 +244,35 @@ static void check_bitshuffle_preview(int ts) {
   blosc2_free_ctx(cc);
 }
 
+// Random outer bits alone cannot tell whether the interior is structured.
+static void check_direct_planes(void) {
+  enum { SIZE = 128 * 1024 };
+  for (int counter = 0; counter <= 1; ++counter) {
+    uint32_t rnd = 123;
+    for (int i = 0; i < SIZE; i += 2) {
+      rnd = rnd * 1664525u + 1013904223u;
+      input[i] = counter ? (uint8_t)((i & 254) | (rnd >> 31)) : (uint8_t)(rnd >> 24);
+      rnd = rnd * 1664525u + 1013904223u;
+      input[i + 1] = (uint8_t)((rnd >> 24) & 0x87);
+    }
+    CHECK(blosc2lz_skip_bitshuffle(input, SIZE, 2, 1, output));
+    for (int level = 4; level <= 9; ++level) {
+      blosc2_cparams cp = params(level, 2);
+      cp.blocksize = SIZE;
+      blosc2_context* cc = blosc2_create_cctx(cp);
+      CHECK(cc);
+      int n = blosc2_compress_ctx(cc, input, SIZE, buf, sizeof(buf));
+      CHECK(n > 0 && n < SIZE);
+      int mode = buf[BLOSC_EXTENDED_HEADER_LENGTH + 8] >> 3;
+      CHECK(mode == (counter || level < 6 ? BLOSC2LZ_EXTENDED_LZ : BLOSC2LZ_PLANES));
+      CHECK(blosc2_compress_ctx(cc, input, SIZE, buf, n) == n);
+      CHECK(blosc2_decompress(buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
+      CHECK(blosc2_compress_ctx(cc, input, SIZE, buf, 64) <= 0);
+      blosc2_free_ctx(cc);
+    }
+  }
+}
+
 static void check_auto_blocksize(int level, int threads, int expected_kib) {
   enum { N = 1024 * 1024 };
   static uint8_t input[N] = {1}, buf[N + BLOSC2_MAX_OVERHEAD];
@@ -277,7 +319,7 @@ static void check_tag(int level, int mode) {
   for (int i = 0; i < SIZE; ++i) {
     switch (mode) {
       case BLOSC2LZ_PALETTE: input[i] = (uint8_t)((random_byte() & 15) * 17); break;
-      case BLOSC2LZ_SPARSE: input[i] = i % 313 ? 0 : (random_byte() | 1); break;
+      case BLOSC2LZ_SPARSE: input[i] = random_byte() < 12 ? (random_byte() | 1) : 0; break;
       case BLOSC2LZ_PLANES: input[i] = (uint8_t)((random_byte() & 63) * 197); break;
       default: input[i] = i % 2 ? 0x55 : 0xaa;  // Alternating complements select unfiltered LZ.
     }
@@ -330,14 +372,14 @@ static void check_sparse_blocks(void) {
       }
     }
     input[SIZE - 1] = 23;  // Exercise the scalar tail of the nonzero scan.
-    for (int level = 7; level <= 9; ++level) {
+    for (int level = 5; level <= 9; ++level) {
       blosc2_cparams cp = params(level, 4);
       cp.blocksize = SIZE;
       blosc2_context* cc = blosc2_create_cctx(cp);
       CHECK(cc);
       int n = blosc2_compress_ctx(cc, input, SIZE, buf, sizeof(buf));
       CHECK(n > 0 && n < SIZE);
-      int mode = level == 7 ? BLOSC2LZ_SPARSE : BLOSC2LZ_SEPARATED;
+      int mode = BLOSC2LZ_SEPARATED;
       CHECK(buf[BLOSC_EXTENDED_HEADER_LENGTH + 8] ==
             ((mode << 3) | BLOSC_SHUFFLE | (delta << 2)));
       CHECK(blosc2_compress_ctx(cc, input, SIZE, buf, n) == n);
@@ -353,7 +395,7 @@ static void check_separated_bytes(void) {
     for (int i = 0; i < SIZE; ++i) {
       input[i] = delta ? (uint8_t)(i / 48) : (i % 32 != 1 ? 0 : (random_byte() | 1));
     }
-    for (int level = 8; level <= 9; ++level) {
+    for (int level = 5; level <= 9; ++level) {
       blosc2_cparams cp = params(level, 1);
       cp.blocksize = SIZE;
       blosc2_context* cc = blosc2_create_cctx(cp);
@@ -543,23 +585,23 @@ static void check_huffman_steps(void) {
 }
 
 static void check_plane_budget(void) {
-  // A constant high byte gets about 2x with LZ. Only level 9 should retry.
+  // A constant high byte gets about 2x with LZ. Levels 8 and 9 should retry.
   enum { SIZE = 65536 };
   for (int i = 0; i < SIZE; i += 2) {
     input[i] = (uint8_t)((random_byte() & 63) * 197);
     input[i + 1] = 0;
   }
   int previous = SIZE;
-  for (int level = 8; level <= 9; ++level) {
+  for (int level = 7; level <= 9; ++level) {
     blosc2_cparams cp = params(level, 2);
     cp.blocksize = SIZE;
     blosc2_context* cc = blosc2_create_cctx(cp);
     CHECK(cc);
     int n = blosc2_compress_ctx(cc, input, SIZE, buf, SIZE + BLOSC2_MAX_OVERHEAD);
-    CHECK(n > 0 && n < previous);
+    CHECK(n > 0 && (level == 9 ? n == previous : n < previous));
     previous = n;
     int mode = buf[BLOSC_EXTENDED_HEADER_LENGTH + 8] >> 3;
-    CHECK(mode == (level == 8 ? BLOSC2LZ_EXTENDED_LZ : BLOSC2LZ_PLANES));
+    CHECK(mode == (level == 7 ? BLOSC2LZ_EXTENDED_LZ : BLOSC2LZ_PLANES));
     CHECK(blosc2_decompress(buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
     blosc2_free_ctx(cc);
   }
@@ -613,9 +655,11 @@ int main(void) {
   check_auto_blocksize(5, 12, 128);
   check_auto_blocksize(9, 16, 64);
   check_tokens();
+  check_direct_planes();
   for (int level = 1; level <= 6; ++level) check_tag(level, BLOSC2LZ_EXTENDED_LZ);
   check_tag(7, BLOSC2LZ_PALETTE);
   check_tag(7, BLOSC2LZ_SPARSE);
+  check_tag(7, BLOSC2LZ_PLANES);
   check_tag(8, BLOSC2LZ_PLANES);
   check_tag(9, BLOSC2LZ_PLANES);
   check_huffman_streams();

@@ -24,15 +24,22 @@ Blosc2LZ shares the match search with BloscLZ. It repurposes two control codes l
 | Level | Encoder |
 |---|---|
 | 0 | Existing Blosc copy path |
-| 1–5 | LZ search levels 1, 3, 5, 7 and 9 respectively, with the outer level controlling filter sampling |
-| 6 | Level 9 LZ search with the larger level 9 filter sample |
-| 7 | Also try sparse gaps on whole blocks and a packed palette on one-byte elements |
-| 8 | Also try separate gap and value streams. Try independent byte planes, including sparse signed steps, if the best payload still exceeds 75% of the block |
-| 9 | Keep the separated streams and extend the plane retry to payloads over 25% of the block |
+| 1–2 | Fast LZ search at inner levels 1 and 3, with a bitshuffle preview |
+| 3 | Specialized LZ9 search on blocks that pass the preview |
+| 4 | Drop the preview rejection and try LZ even on noisy blocks |
+| 5 | Allow sparse gaps and separate gap and value streams |
+| 6 | Also try independent byte planes directly when the low bytes look noisy and the final byte is predictable |
+| 7 | Add one-byte palettes and retry independent planes if the first payload exceeds 75% of the block |
+| 8 | Lower the plane retry threshold to 50% |
+| 9 | Lower the threshold to 25% |
 
-At levels 8 and 9 the encoder can skip the full-block LZ pass when a sample predicts sparse data in an available layout. It accepts this early result only if the raw gap and value pairs occupy at most one sixth of the input and compressing them saves about one eighth or more, including the header. This shortcut can miss a smaller full-block LZ representation. Otherwise candidates compete on actual payload size.
+The ByteDelta sample budget is 256 bytes at levels 1–3, 512 at 4–5 and 1,024 at 6–9. The encoder samples 64 elements to choose the shuffle. A plane is repetitive if at least 58 of 63 adjacent pairs are equal. When no busy plane has stable bits to isolate, the encoder prefers bytes if half the planes are repetitive. Levels 3–9 raise that threshold to three quarters unless a plane is constant or a busier plane has at least eight equal pairs.
 
-The one-byte probe looks at the original data before differencing can turn an isolated nonzero into two changes. It samples four spans of 64 bytes, tries sparse encoding at 205 or more zeros and otherwise tries a palette at 16 or fewer symbols. Levels 8 and 9 can also encode sparse byte differences on one-byte inputs.
+At levels 6–9, if the layout favors bitshuffle and the outer bit planes both fail the LZ1 preview, the encoder checks the first 64 elements. The shortcut requires all bits to vary and at least 32 distinct byte differences in each lower plane, with 2–31 distinct differences in the final plane. It tries independent byte planes before the full bitshuffle and LZ pass. If this shrinks the block, it can skip the full pass. Otherwise LZ gets a chance. Levels 7–9 also try planes when LZ fails. The shortcut and the early sparse path can miss smaller LZ results, so higher levels do not guarantee smaller output.
+
+Starting at level 5 the encoder can skip the full-block LZ pass when a sample predicts sparse data in an available layout. It accepts this early result only if the raw gap and value pairs occupy at most one sixth of the input and compressing them saves about one eighth or more, including the header. This shortcut can miss a smaller full-block LZ representation. Otherwise candidates compete on actual payload size.
+
+The one-byte probe looks at the original data before differencing can turn an isolated nonzero into two changes. It samples four spans of 64 bytes, tries sparse encoding at 205 or more zeros and otherwise tries a palette at 16 or fewer symbols from level 7. Starting at level 5 the encoder can also encode sparse byte differences on one-byte inputs.
 
 For multi-byte elements, an LZ payload at most 25% of the input leaves room to try sparse encoding where the plane retry would normally stop. Four windows of 32 elements estimate how many nonzero bytes remain with and without ByteDelta. If at least seven eighths of the bytes would be zero, Blosc2LZ tries the sparser layout across the concatenated byte planes. Each nonzero is stored as a gap and a value, with a continuation for every 255 zeros. The sparse payload can also be tried when the caller's output buffer was too small for the initial LZ result.
 
