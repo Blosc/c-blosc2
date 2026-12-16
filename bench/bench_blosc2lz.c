@@ -37,8 +37,10 @@ static void inspect(const uint8_t* p, int stored, int size, int block, int level
     if (c <= 0 || c == b) continue;
     ++*encoded;
     int mode = p[off] >> 3;
-    int limit = level <= 6 ? BLOSC2LZ_EXTENDED_LZ : level == 7 ? BLOSC2LZ_SPARSE : BLOSC2LZ_SEPARATED;
+    int limit = level <= 4 ? BLOSC2LZ_EXTENDED_LZ : BLOSC2LZ_SEPARATED;
     CHECK(mode >= BLOSC2LZ_EXTENDED_LZ && mode <= limit);
+    CHECK(mode != BLOSC2LZ_PALETTE || level >= 7);
+    CHECK(mode != BLOSC2LZ_PLANES || level >= 6);
     *delta += !!(p[off] & 4);
     *bit += (p[off] & 3) == BLOSC_BITSHUFFLE;
     CHECK((p[off] & 7) != (4 | BLOSC_BITSHUFFLE));
