@@ -1070,7 +1070,111 @@ static char* test_path_trie_leaf_ownership(void) {
     return EXIT_SUCCESS;
 }
 
+static size_t freed_group_values = 0;
+
+/* Group callbacks own the whole allocation, unlike leaf callbacks. */
+static void s_free_group_value(void* value) {
+    free(value);
+    freed_group_values++;
+}
+
+static char* test_path_trie_group_values(void) {
+    path_trie trie = {0};
+    freed_group_values = 0;
+    mu_assert("ERROR: Could not initialize group-value trie",
+              path_trie_init(&trie, sizeof(int), NULL) == 0);
+    trie.free_group_value = s_free_group_value;
+    int number = 7;
+    void* first = malloc(1);
+    mu_assert("ERROR: Could not allocate group value", first != NULL);
+    mu_assert("ERROR: Could not attach group value",
+              path_trie_set_group_value(&trie, (const uint8_t*)"/a/b", first) == 0);
+    mu_assert("ERROR: Group value was not borrowed correctly",
+              path_trie_get_group_value(&trie, (const uint8_t*)"/a/b") == first);
+    mu_assert("ERROR: Same-pointer set failed",
+              path_trie_set_group_value(&trie, (const uint8_t*)"/a/b", first) == 0);
+    mu_assert("ERROR: Same-pointer set released its value", freed_group_values == 0);
+
+    void* replacement = malloc(1);
+    mu_assert("ERROR: Could not allocate replacement", replacement != NULL);
+    mu_assert("ERROR: Could not replace group value",
+              path_trie_set_group_value(&trie, (const uint8_t*)"/a/b", replacement) == 0);
+    mu_assert("ERROR: Replacement did not release old value", freed_group_values == 1);
+    mu_assert("ERROR: Could not insert descendant",
+              path_trie_set(&trie, (const uint8_t*)"/a/b/c/data", &number) == 0);
+    mu_assert("ERROR: Could not remove descendant",
+              path_trie_remove(&trie, (const uint8_t*)"/a/b/c/data") == 0);
+    mu_assert("ERROR: Automatic pruning removed valued group",
+              path_trie_find(&trie, (const uint8_t*)"/a/b") != NULL);
+    mu_assert("ERROR: Automatic pruning retained empty child",
+              path_trie_find(&trie, (const uint8_t*)"/a/b/c") == NULL);
+    mu_assert("ERROR: Group values affected leaf count", trie.leaf_count == 0);
+    mu_assert("ERROR: Could not delete group value",
+              path_trie_delete_group_value(&trie, (const uint8_t*)"/a/b") == 0);
+    mu_assert("ERROR: Deleting group value did not prune ancestors",
+              path_trie_find(&trie, (const uint8_t*)"/a") == NULL);
+    mu_assert("ERROR: Deleted value was not released", freed_group_values == 2);
+
+    /* Explicit recursive removal includes both the top node and descendants. */
+    const char* paths[] = {"/", "/a", "/a/b"};
+    for (size_t i = 0; i < 3; i++) {
+        void* value = malloc(1);
+        mu_assert("ERROR: Could not allocate recursive group value", value != NULL);
+        mu_assert("ERROR: Could not attach recursive group value",
+                  path_trie_set_group_value(&trie, (const uint8_t*)paths[i], value) == 0);
+    }
+    mu_assert("ERROR: Could not insert recursive descendant",
+              path_trie_set(&trie, (const uint8_t*)"/a/b/data", &number) == 0);
+    mu_assert("ERROR: Could not recursively remove valued group",
+              path_trie_remove(&trie, (const uint8_t*)"/a") == 0);
+    mu_assert("ERROR: Recursive removal did not release both group values",
+              freed_group_values == 4 && trie.leaf_count == 0);
+    mu_assert("ERROR: Recursive removal retained its top node",
+              path_trie_find(&trie, (const uint8_t*)"/a") == NULL);
+    mu_assert("ERROR: Recursive removal affected root value",
+              path_trie_get_group_value(&trie, (const uint8_t*)"/") != NULL);
+
+    mu_assert("ERROR: Could not insert leaf before clearing root",
+              path_trie_set(&trie, (const uint8_t*)"/new/data", &number) == 0);
+    path_trie_node* root = trie.root;
+    mu_assert("ERROR: Could not clear root", path_trie_remove(&trie, (const uint8_t*)"/") == 0);
+    mu_assert("ERROR: Root clear did not preserve an empty root",
+              trie.root == root && root->structural.children_length == 0 &&
+              root->structural.children == NULL && root->structural.children_capacity == 0 &&
+              root->structural.value == NULL && trie.leaf_count == 0);
+    mu_assert("ERROR: Root clear did not release its own value", freed_group_values == 5);
+    mu_assert("ERROR: Repeated root clear failed",
+              path_trie_remove(&trie, (const uint8_t*)"/") == 0);
+    mu_assert("ERROR: Trie cannot be reused after root clear",
+              path_trie_set(&trie, (const uint8_t*)"/data", &number) == 0);
+
+    void* rejected = malloc(1);
+    mu_assert("ERROR: Could not allocate rejected value", rejected != NULL);
+    mu_assert("ERROR: Group value accepted at leaf",
+              path_trie_set_group_value(&trie, (const uint8_t*)"/data", rejected) ==
+              BLOSC2_ERROR_INVALID_PARAM);
+    mu_assert("ERROR: Failed set consumed its value", freed_group_values == 5);
+    free(rejected);
+    void* last = malloc(1);
+    mu_assert("ERROR: Could not allocate destruction value", last != NULL);
+    mu_assert("ERROR: Could not attach destruction value",
+              path_trie_set_group_value(&trie, (const uint8_t*)"/", last) == 0);
+    path_trie_destroy(&trie);
+    mu_assert("ERROR: Destruction did not release root value", freed_group_values == 6);
+
+    /* Without a callback, the trie still owns and frees the allocation. */
+    mu_assert("ERROR: Could not initialize callback-free group trie",
+              path_trie_init(&trie, sizeof(int), NULL) == 0);
+    void* plain = malloc(1);
+    mu_assert("ERROR: Could not allocate callback-free group value", plain != NULL);
+    mu_assert("ERROR: Could not attach callback-free group value",
+              path_trie_set_group_value(&trie, (const uint8_t*)"/group", plain) == 0);
+    path_trie_destroy(&trie);
+    return EXIT_SUCCESS;
+}
+
 static char* s_run_tests(void) {
+    RUN_TEST(test_path_trie_group_values);
     RUN_TEST(test_path_trie_leaf_ownership);
     RUN_TEST(test_tree_store_export_views);
     RUN_TEST(test_tree_store_export);

@@ -784,7 +784,8 @@ static int s_dict_store_abort_new(dict_store* ds, bool caller_owns_estore, int e
 static int s_dict_store_save_vlmeta(dict_store* ds) {
     assert(ds != NULL);
     if (ds->store_storage.estore == NULL ||
-        ds->store_storage.mode == BLOSC2_STORE_OPEN_MODE_RDONLY) {
+        ds->store_storage.mode == BLOSC2_STORE_OPEN_MODE_RDONLY ||
+        ds->vlmeta_state == B2_DS_VLMETA_UNLOADED) {
         return BLOSC2_ERROR_SUCCESS;
     }
     int rc = b2_store_vlmeta_save(ds->store_storage.estore, b2dict_vlmeta, ds->vlmeta);
@@ -794,14 +795,21 @@ static int s_dict_store_save_vlmeta(dict_store* ds) {
     return rc;
 }
 
-static int s_dict_store_load_vlmeta(dict_store* ds) {
+static int s_dict_store_init_vlmeta(dict_store* ds) {
     assert(ds != NULL);
     if (ds->store_storage.estore == NULL) return BLOSC2_ERROR_SUCCESS;
-    int rc = b2_store_vlmeta_load(ds->store_storage.estore, b2dict_vlmeta, &ds->vlmeta);
-    if (rc < 0) {
-        BLOSC_TRACE_ERROR("Could not load the DictStore metadata");
+    /* Only discover the entry here; the getter materializes it on demand. */
+    int rc = blosc2_vlmeta_exists(ds->store_storage.estore->schunk, b2dict_vlmeta);
+    if (rc == BLOSC2_ERROR_NOT_FOUND) {
+        ds->vlmeta_state = B2_DS_VLMETA_ABSENT;
+        return BLOSC2_ERROR_SUCCESS;
     }
-    return rc;
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not discover the DictStore metadata");
+        return rc;
+    }
+    ds->vlmeta_state = B2_DS_VLMETA_UNLOADED;
+    return BLOSC2_ERROR_SUCCESS;
 }
 
 /* == END Static functions (and some constants) == */
@@ -842,7 +850,7 @@ int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, bl
                 return rc;
             }
         }
-        rc = s_dict_store_load_vlmeta(ds);
+        rc = s_dict_store_init_vlmeta(ds);
         if (rc < 0) {
             return s_dict_store_abort_new(ds, estore != NULL, rc);
         }
@@ -882,7 +890,7 @@ int blosc2_dict_store_new(blosc2_dict_store** dstore, const uint8_t* urlpath, bl
     if (rc < 0) {
         return s_dict_store_abort_new(ds, estore != NULL, rc);
     }
-    rc = s_dict_store_load_vlmeta(ds);
+    rc = s_dict_store_init_vlmeta(ds);
     if (rc < 0) {
         return s_dict_store_abort_new(ds, estore != NULL, rc);
     }
@@ -944,7 +952,7 @@ int blosc2_dict_store_open_udio(blosc2_dict_store** dstore, const uint8_t* urlpa
             return rc;
         }
     }
-    rc = s_dict_store_load_vlmeta(tmp_dstore);
+    rc = s_dict_store_init_vlmeta(tmp_dstore);
     if (rc < 0) {
         b2_store_persistence_destroy(&tmp_dstore->store_storage);
         blosc2_dict_store_free(tmp_dstore);
@@ -1256,7 +1264,7 @@ int blosc2_dict_store_from_buffer(blosc2_dict_store** dstore, void* buffer, size
     hash_map_remove(&ds->map, b2e_name_extensionless);
 
     if (error_code == 0) {
-        error_code = s_dict_store_load_vlmeta(ds);
+        error_code = s_dict_store_init_vlmeta(ds);
     }
     if (error_code == 0) {
         free_dict_store = false;
@@ -1459,12 +1467,28 @@ int blosc2_dict_store_set_vlmeta(blosc2_dict_store* dstore, blosc2_store_vlmeta*
     /* Ownership transfers only on success: checks above already passed. */
     blosc2_store_vlmeta_free(dstore->vlmeta);
     dstore->vlmeta = vlmeta;
+    dstore->vlmeta_state = B2_DS_VLMETA_LOADED;
     return BLOSC2_ERROR_SUCCESS;
 }
 
-blosc2_store_vlmeta* blosc2_dict_store_get_vlmeta(const blosc2_dict_store* dstore) {
-    if (dstore == NULL) return NULL;
-    return dstore->vlmeta;
+int blosc2_dict_store_get_vlmeta(blosc2_dict_store* dstore, blosc2_store_vlmeta** vlmeta) {
+    if (vlmeta != NULL) *vlmeta = NULL;
+    if (dstore == NULL || vlmeta == NULL) {
+        BLOSC_TRACE_ERROR("DictStore and metadata output must not be NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+    if (dstore->vlmeta_state == B2_DS_VLMETA_UNLOADED) {
+        blosc2_store_vlmeta* loaded = NULL;
+        int rc = b2_store_vlmeta_load(dstore->store_storage.estore, b2dict_vlmeta, &loaded);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not load the DictStore metadata");
+            return rc;
+        }
+        dstore->vlmeta = loaded;
+        dstore->vlmeta_state = loaded != NULL ? B2_DS_VLMETA_LOADED : B2_DS_VLMETA_ABSENT;
+    }
+    *vlmeta = dstore->vlmeta;
+    return BLOSC2_ERROR_SUCCESS;
 }
 
 int blosc2_dict_store_delete_vlmeta(blosc2_dict_store* dstore) {
@@ -1479,6 +1503,7 @@ int blosc2_dict_store_delete_vlmeta(blosc2_dict_store* dstore) {
     }
     blosc2_store_vlmeta_free(dstore->vlmeta);
     dstore->vlmeta = NULL;
+    dstore->vlmeta_state = B2_DS_VLMETA_ABSENT;
     return BLOSC2_ERROR_SUCCESS;
 }
 

@@ -34,7 +34,9 @@ const uint8_t* b2_store_schunk_extension(blosc2_schunk* schunk);
 /*
  * Persist a store metadata container as a reserved vlmeta of the given
  * EmbedStore. Passing NULL removes the key. The destination must be writable.
- * Loading a missing key yields *vlmeta == NULL.
+ * The document is a MessagePack map[str, bin] of original compressed Blosc
+ * buffers; the outer vlmeta uses clevel=0. Loading copies compressed values
+ * without decompressing or recompressing them. A missing key yields NULL.
  */
 int b2_store_vlmeta_save(blosc2_embed_store* estore, const char* key,
                          const blosc2_store_vlmeta* vlmeta);

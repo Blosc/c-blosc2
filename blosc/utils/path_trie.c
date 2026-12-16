@@ -54,6 +54,20 @@ static void leaf_value_free(path_trie* trie, void* value) {
     free(value);
 }
 
+static void group_value_free(path_trie* trie, path_trie_node* node) {
+    assert(trie != NULL);
+    assert(node != NULL && node_is_structural(node));
+    if (node->structural.value == NULL) return;
+    if (trie->free_group_value != NULL) {
+        trie->free_group_value(node->structural.value);
+    } else {
+        free(node->structural.value);
+    }
+    node->structural.value = NULL;
+}
+
+static void node_clear_group(path_trie* trie, path_trie_node* node);
+
 // Recursive function
 static void node_free(path_trie* trie, path_trie_node* node) {
     if (node == NULL) return;
@@ -68,15 +82,25 @@ static void node_free(path_trie* trie, path_trie_node* node) {
         break;
     case NODE_ROOT:
     case NODE_STRUCTURAL:
-        blosc2_store_vlmeta_free(node->structural.vlmeta);
-        for (size_t i = 0; i < node->structural.children_length; i+=1) {
-            node_free(trie, node->structural.children[i]);
-        }
-        free(node->structural.children);
+        node_clear_group(trie, node);
         break;
     }
     free(node->segment);
     free(node);
+}
+
+/* Also used to clear the root without freeing the root node itself. */
+static void node_clear_group(path_trie* trie, path_trie_node* node) {
+    assert(trie != NULL);
+    assert(node != NULL && node_is_structural(node));
+    group_value_free(trie, node);
+    for (size_t i = 0; i < node->structural.children_length; i++) {
+        node_free(trie, node->structural.children[i]);
+    }
+    free(node->structural.children);
+    node->structural.children = NULL;
+    node->structural.children_length = 0;
+    node->structural.children_capacity = 0;
 }
 
 static const uint8_t* next_segment(const uint8_t* key, size_t* ppos, size_t* plength) {
@@ -241,9 +265,9 @@ static void node_remove_child(path_trie_node* parent, path_trie_node* child) {
 }
 
 /*
- * Detach and free `node` while it is an empty group without metadata, then
+ * Detach and free `node` while it is an empty group without a value, then
  * climb to its parent and repeat. The root is never pruned, and a group holding
- * a metadata container survives even when it has no children.
+ * an opaque value survives even when it has no children.
  */
 static void node_prune_empty_groups(path_trie* trie, path_trie_node* node) {
     assert(trie != NULL);
@@ -252,7 +276,7 @@ static void node_prune_empty_groups(path_trie* trie, path_trie_node* node) {
     while (node != NULL && node != trie->root &&
            node->type == NODE_STRUCTURAL &&
            node->structural.children_length == 0 &&
-           node->structural.vlmeta == NULL) {
+           node->structural.value == NULL) {
         path_trie_node* parent = node->parent;
         node_remove_child(parent, node);
         node_free(trie, node);
@@ -612,11 +636,15 @@ int path_trie_remove(path_trie* trie, const uint8_t* key) {
     assert(key != NULL);
 
     path_trie_node* node = path_trie_find(trie, key);
-    if (node == NULL || node == trie->root) {
+    if (node == NULL) {
         return BLOSC2_ERROR_NOT_FOUND;
     }
 
     trie->leaf_count -= node_count_values(node);
+    if (node == trie->root) {
+        node_clear_group(trie, node);
+        return BLOSC2_ERROR_SUCCESS;
+    }
 
     path_trie_node* parent = node->parent;
     node_remove_child(parent, node);
@@ -644,10 +672,9 @@ int path_trie_ensure_group(path_trie* trie, const uint8_t* key, path_trie_node**
     return rc;
 }
 
-int path_trie_set_group_vlmeta(path_trie* trie, const uint8_t* key,
-                               blosc2_store_vlmeta* vlmeta) {
-    if (trie == NULL || trie->root == NULL || key == NULL || vlmeta == NULL) {
-        BLOSC_TRACE_ERROR("Trie, key and metadata must not be NULL");
+int path_trie_set_group_value(path_trie* trie, const uint8_t* key, void* value) {
+    if (trie == NULL || trie->root == NULL || key == NULL || value == NULL) {
+        BLOSC_TRACE_ERROR("Trie, key and group value must not be NULL");
         return BLOSC2_ERROR_NULL_POINTER;
     }
 
@@ -657,17 +684,17 @@ int path_trie_set_group_vlmeta(path_trie* trie, const uint8_t* key,
         return rc;
     }
 
-    /* Same container: the trie already owns it, replacing would free it. */
-    if (group->structural.vlmeta == vlmeta) {
+    /* Same value: the trie already owns it, replacing would free it. */
+    if (group->structural.value == value) {
         return BLOSC2_ERROR_SUCCESS;
     }
 
-    blosc2_store_vlmeta_free(group->structural.vlmeta);
-    group->structural.vlmeta = vlmeta;
+    group_value_free(trie, group);
+    group->structural.value = value;
     return BLOSC2_ERROR_SUCCESS;
 }
 
-blosc2_store_vlmeta* path_trie_get_group_vlmeta(const path_trie* trie, const uint8_t* key) {
+void* path_trie_get_group_value(const path_trie* trie, const uint8_t* key) {
     if (trie == NULL || trie->root == NULL || key == NULL) {
         BLOSC_TRACE_ERROR("Trie and key must not be NULL");
         return NULL;
@@ -677,22 +704,21 @@ blosc2_store_vlmeta* path_trie_get_group_vlmeta(const path_trie* trie, const uin
     if (node == NULL || !node_is_structural(node)) {
         return NULL;
     }
-    return node->structural.vlmeta;
+    return node->structural.value;
 }
 
-int path_trie_delete_group_vlmeta(path_trie* trie, const uint8_t* key) {
+int path_trie_delete_group_value(path_trie* trie, const uint8_t* key) {
     if (trie == NULL || trie->root == NULL || key == NULL) {
         BLOSC_TRACE_ERROR("Trie and key must not be NULL");
         return BLOSC2_ERROR_NULL_POINTER;
     }
 
     path_trie_node* node = path_trie_find(trie, key);
-    if (node == NULL || !node_is_structural(node) || node->structural.vlmeta == NULL) {
+    if (node == NULL || !node_is_structural(node) || node->structural.value == NULL) {
         return BLOSC2_ERROR_NOT_FOUND;
     }
 
-    blosc2_store_vlmeta_free(node->structural.vlmeta);
-    node->structural.vlmeta = NULL;
+    group_value_free(trie, node);
 
     /* The root keeps existing; regular groups may disappear when empty. */
     if (node != trie->root) {

@@ -31,11 +31,20 @@ typedef union {
     }f_mem;
 }b2_ds_value;
 
+typedef enum {
+    B2_DS_VLMETA_ABSENT = 0,
+    B2_DS_VLMETA_UNLOADED,
+    B2_DS_VLMETA_LOADED,
+} b2_ds_vlmeta_state;
+
 struct blosc2_dict_store {
     hash_map map;
     b2_store_persistence store_storage;
     size_t buffer_size; // Used only when store_storage.urlpath is a borrowed contiguous buffer.
-    blosc2_store_vlmeta* vlmeta; // Optional
+    // Non-NULL exactly when vlmeta_state is LOADED. ABSENT may still have a
+    // persisted entry pending deletion; UNLOADED preserves the existing entry.
+    blosc2_store_vlmeta* vlmeta;
+    b2_ds_vlmeta_state vlmeta_state;
     bool closed;
 };
 

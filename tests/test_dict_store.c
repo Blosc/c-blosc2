@@ -2249,9 +2249,11 @@ static bool s_vlmeta_has_key(void) {
 }
 
 static char* test_dict_store_vlmeta_memory(void) {
+    blosc2_store_vlmeta* borrowed = NULL;
     mu_assert("ERROR: Could not create a memory DictStore",
               blosc2_dict_store_new(&ds, NULL, NULL, 0) == 0);
-    mu_assert("ERROR: New DictStore has metadata", blosc2_dict_store_get_vlmeta(ds) == NULL);
+    mu_assert("ERROR: New DictStore has metadata",
+              blosc2_dict_store_get_vlmeta(ds, &borrowed) == 0 && borrowed == NULL);
     mu_assert("ERROR: NULL metadata accepted",
               blosc2_dict_store_set_vlmeta(ds, NULL) == BLOSC2_ERROR_NULL_POINTER);
 
@@ -2259,7 +2261,8 @@ static char* test_dict_store_vlmeta_memory(void) {
     mu_assert("ERROR: Could not build metadata", first != NULL);
     mu_assert("ERROR: Could not attach metadata",
               blosc2_dict_store_set_vlmeta(ds, first) == BLOSC2_ERROR_SUCCESS);
-    mu_assert("ERROR: Borrowed metadata differs", blosc2_dict_store_get_vlmeta(ds) == first);
+    mu_assert("ERROR: Borrowed metadata differs",
+              blosc2_dict_store_get_vlmeta(ds, &borrowed) == 0 && borrowed == first);
     mu_assert("ERROR: Attached metadata is wrong", s_vlmeta_check(first, "a"));
     mu_assert("ERROR: Same-pointer set failed",
               blosc2_dict_store_set_vlmeta(ds, first) == BLOSC2_ERROR_SUCCESS);
@@ -2268,15 +2271,22 @@ static char* test_dict_store_vlmeta_memory(void) {
     mu_assert("ERROR: Could not build replacement metadata", second != NULL);
     mu_assert("ERROR: Could not replace metadata",
               blosc2_dict_store_set_vlmeta(ds, second) == BLOSC2_ERROR_SUCCESS);
-    mu_assert("ERROR: Replacement was not adopted", blosc2_dict_store_get_vlmeta(ds) == second);
+    mu_assert("ERROR: Replacement was not adopted",
+              blosc2_dict_store_get_vlmeta(ds, &borrowed) == 0 && borrowed == second);
     mu_assert("ERROR: Replacement metadata is wrong", s_vlmeta_check(second, "b"));
 
     mu_assert("ERROR: Could not delete metadata",
               blosc2_dict_store_delete_vlmeta(ds) == BLOSC2_ERROR_SUCCESS);
-    mu_assert("ERROR: Metadata still attached after delete", blosc2_dict_store_get_vlmeta(ds) == NULL);
+    mu_assert("ERROR: Metadata still attached after delete",
+              blosc2_dict_store_get_vlmeta(ds, &borrowed) == 0 && borrowed == NULL);
     mu_assert("ERROR: delete_vlmeta is not idempotent",
               blosc2_dict_store_delete_vlmeta(ds) == BLOSC2_ERROR_SUCCESS);
-    mu_assert("ERROR: NULL store accepted by get", blosc2_dict_store_get_vlmeta(NULL) == NULL);
+    borrowed = first;  /* Getter must clear the output even on error. */
+    mu_assert("ERROR: NULL store accepted by get",
+              blosc2_dict_store_get_vlmeta(NULL, &borrowed) == BLOSC2_ERROR_NULL_POINTER &&
+              borrowed == NULL);
+    mu_assert("ERROR: NULL output accepted by get",
+              blosc2_dict_store_get_vlmeta(ds, NULL) == BLOSC2_ERROR_NULL_POINTER);
     return EXIT_SUCCESS;
 }
 
@@ -2299,7 +2309,15 @@ static char* test_dict_store_vlmeta_persist(void) {
 
         mu_assert("ERROR: Could not reopen the DictStore",
                   blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
-        mu_assert("ERROR: Metadata was not loaded", s_vlmeta_check(blosc2_dict_store_get_vlmeta(ds), "k"));
+        mu_assert("ERROR: Opening eagerly loaded metadata",
+                  ds->vlmeta_state == B2_DS_VLMETA_UNLOADED && ds->vlmeta == NULL);
+        blosc2_store_vlmeta* borrowed = NULL;
+        mu_assert("ERROR: Metadata was not loaded",
+                  blosc2_dict_store_get_vlmeta(ds, &borrowed) == 0 && s_vlmeta_check(borrowed, "k"));
+        blosc2_store_vlmeta* again = NULL;
+        mu_assert("ERROR: Getter did not cache metadata",
+                  blosc2_dict_store_get_vlmeta(ds, &again) == 0 && again == borrowed &&
+                  ds->vlmeta_state == B2_DS_VLMETA_LOADED);
         mu_assert("ERROR: Metadata key is missing after reopen", s_vlmeta_has_key());
         blosc2_dict_store_free(ds);
         ds = NULL;
@@ -2324,9 +2342,10 @@ static char* test_dict_store_vlmeta_empty_and_delete(void) {
 
     mu_assert("ERROR: Could not reopen empty metadata",
               blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    blosc2_store_vlmeta* borrowed = NULL;
     mu_assert("ERROR: Empty metadata was not preserved",
-              blosc2_dict_store_get_vlmeta(ds) != NULL &&
-              blosc2_store_vlmeta_get_length(blosc2_dict_store_get_vlmeta(ds)) == 0);
+              blosc2_dict_store_get_vlmeta(ds, &borrowed) == 0 && borrowed != NULL &&
+              blosc2_store_vlmeta_get_length(borrowed) == 0);
     blosc2_dict_store_free(ds);
     ds = NULL;
 
@@ -2341,7 +2360,8 @@ static char* test_dict_store_vlmeta_empty_and_delete(void) {
 
     mu_assert("ERROR: Could not reopen after deletion",
               blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
-    mu_assert("ERROR: Deleted metadata reappeared", blosc2_dict_store_get_vlmeta(ds) == NULL);
+    mu_assert("ERROR: Deleted metadata reappeared",
+              blosc2_dict_store_get_vlmeta(ds, &borrowed) == 0 && borrowed == NULL);
     return EXIT_SUCCESS;
 }
 
@@ -2362,8 +2382,13 @@ static char* test_dict_store_vlmeta_buffer(void) {
 
     mu_assert("ERROR: Could not load the DictStore from a buffer",
               blosc2_dict_store_from_buffer(&ds, buffer, size) == 0);
+    blosc2_store_vlmeta* borrowed = NULL;
+    mu_assert("ERROR: Buffer opening eagerly loaded metadata",
+              ds->vlmeta_state == B2_DS_VLMETA_UNLOADED && ds->vlmeta == NULL);
     mu_assert("ERROR: Buffered metadata was not preserved",
-              s_vlmeta_check(blosc2_dict_store_get_vlmeta(ds), "m"));
+              blosc2_dict_store_get_vlmeta(ds, &borrowed) == 0 && s_vlmeta_check(borrowed, "m"));
+    blosc2_dict_store_free(ds);
+    ds = NULL;
     free(buffer);
     return EXIT_SUCCESS;
 }
@@ -2388,8 +2413,9 @@ static char* test_dict_store_vlmeta_conversions(void) {
 
         mu_assert("ERROR: Could not reopen the converted DictStore",
                   blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+        blosc2_store_vlmeta* borrowed = NULL;
         mu_assert("ERROR: Converted metadata was not preserved",
-                  s_vlmeta_check(blosc2_dict_store_get_vlmeta(ds), "c"));
+                  blosc2_dict_store_get_vlmeta(ds, &borrowed) == 0 && s_vlmeta_check(borrowed, "c"));
         blosc2_dict_store_free(ds);
         ds = NULL;
     }
@@ -2419,7 +2445,9 @@ static char* test_dict_store_vlmeta_modes(void) {
 
     mu_assert("ERROR: Could not reopen read-only",
               blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
-    mu_assert("ERROR: RDONLY metadata is missing", s_vlmeta_check(blosc2_dict_store_get_vlmeta(ds), "r"));
+    blosc2_store_vlmeta* borrowed = NULL;
+    mu_assert("ERROR: RDONLY metadata is missing",
+              blosc2_dict_store_get_vlmeta(ds, &borrowed) == 0 && s_vlmeta_check(borrowed, "r"));
     rejected = blosc2_store_vlmeta_new();
     mu_assert("ERROR: Could not create rejected metadata", rejected != NULL);
     mu_assert("ERROR: RDONLY set_vlmeta succeeded",
@@ -2442,7 +2470,8 @@ static char* test_dict_store_vlmeta_mutate_through_get(void) {
     mu_assert("ERROR: Could not attach metadata",
               blosc2_dict_store_set_vlmeta(ds, meta) == BLOSC2_ERROR_SUCCESS);
 
-    blosc2_store_vlmeta* borrowed = blosc2_dict_store_get_vlmeta(ds);
+    blosc2_store_vlmeta* borrowed = NULL;
+    mu_assert("ERROR: Could not borrow metadata", blosc2_dict_store_get_vlmeta(ds, &borrowed) == 0);
     uint8_t extra[16];
     s_vlmeta_fill(extra, sizeof(extra), 77);
     mu_assert("ERROR: Could not mutate borrowed metadata",
@@ -2454,7 +2483,7 @@ static char* test_dict_store_vlmeta_mutate_through_get(void) {
 
     mu_assert("ERROR: Could not reopen after direct mutation",
               blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
-    borrowed = blosc2_dict_store_get_vlmeta(ds);
+    mu_assert("ERROR: Could not reload metadata", blosc2_dict_store_get_vlmeta(ds, &borrowed) == 0);
     mu_assert("ERROR: Direct mutation was not persisted",
               borrowed != NULL && blosc2_store_vlmeta_get_length(borrowed) == 3);
     uint8_t* content = NULL;
@@ -2465,6 +2494,518 @@ static char* test_dict_store_vlmeta_mutate_through_get(void) {
     mu_assert("ERROR: Mutated entry changed",
               (size_t)content_len == sizeof(extra) && memcmp(content, extra, sizeof(extra)) == 0);
     free(content);
+    return EXIT_SUCCESS;
+}
+
+/* The compressed payload must survive persistence byte-for-byte, even when
+ * the reader uses legal non-minimal MessagePack length encodings. */
+static char* test_dict_store_vlmeta_msgpack(void) {
+    mu_assert("ERROR: Could not create codec DictStore",
+              blosc2_dict_store_new(&ds, NULL, NULL, 0) == 0);
+    uint8_t input[1024];
+    memset(input, 42, sizeof(input));
+    uint8_t compressed[sizeof(input) + BLOSC2_MAX_OVERHEAD];
+    blosc2_cparams cp = blosc2_get_blosc2_cparams_defaults();
+    cp.clevel = 7;
+    blosc2_context* ctx = blosc2_create_cctx(cp);
+    mu_assert("ERROR: Could not create codec context", ctx != NULL);
+    int cbytes = blosc2_compress_ctx(ctx, input, sizeof(input), compressed, sizeof(compressed));
+    blosc2_free_ctx(ctx);
+    mu_assert("ERROR: Could not compress codec payload", cbytes > 0 && cbytes < 256);
+    blosc2_schunk* sc = ds->store_storage.estore->schunk;
+    for (int kind = 0; kind < 3; kind++) {
+        uint8_t packed[2048];
+        size_t pos = 0;
+        if (kind == 0) packed[pos++] = 0x81;
+        else {
+            packed[pos++] = kind == 1 ? 0xde : 0xdf;
+            size_t width = kind == 1 ? 2 : 4;
+            memset(packed + pos, 0, width);
+            packed[pos + width - 1] = 1;
+            pos += width;
+        }
+        /* str8/str16/str32, each spelling the same one-byte key. */
+        packed[pos++] = (uint8_t)(0xd9 + kind);
+        size_t width = (size_t)1 << kind;
+        memset(packed + pos, 0, width);
+        packed[pos + width - 1] = 1;
+        pos += width;
+        packed[pos++] = 'x';
+        packed[pos++] = (uint8_t)(0xc4 + kind);
+        memset(packed + pos, 0, width);
+        packed[pos + width - 1] = (uint8_t)cbytes;
+        pos += width;
+        memcpy(packed + pos, compressed, (size_t)cbytes);
+        pos += (size_t)cbytes;
+        mu_assert("ERROR: Could not install MessagePack document",
+                  (kind == 0 ? blosc2_vlmeta_add(sc, "b2dict_vlmeta", packed, (int32_t)pos, NULL)
+                             : blosc2_vlmeta_update(sc, "b2dict_vlmeta", packed, (int32_t)pos, NULL)) >= 0);
+        blosc2_store_vlmeta* meta = NULL;
+        mu_assert("ERROR: Legal MessagePack lengths rejected",
+                  b2_store_vlmeta_load(ds->store_storage.estore, "b2dict_vlmeta", &meta) == 0);
+        mu_assert("ERROR: Could not rewrite MessagePack metadata",
+                  b2_store_vlmeta_save(ds->store_storage.estore, "b2dict_vlmeta", meta) == 0);
+        blosc2_store_vlmeta_free(meta);
+        uint8_t* saved = NULL;
+        int32_t saved_len = 0;
+        mu_assert("ERROR: Could not read rewritten metadata",
+                  blosc2_vlmeta_get(sc, "b2dict_vlmeta", &saved, &saved_len) == 0);
+        mu_assert("ERROR: Compressed payload changed during roundtrip",
+                  saved_len == cbytes + 8 && saved[0] == 0x81 && saved[1] == 0xa1 &&
+                  saved[2] == 'x' && saved[3] == 0xc6 &&
+                  memcmp(saved + 8, compressed, (size_t)cbytes) == 0);
+        /* Every strict prefix is truncated; none may leave a partial map. */
+        for (int32_t length = 0; length < saved_len; length++) {
+            mu_assert("ERROR: Could not install truncated metadata",
+                      blosc2_vlmeta_update(sc, "b2dict_vlmeta", saved, length, NULL) >= 0);
+            meta = NULL;
+            mu_assert("ERROR: Truncated metadata accepted",
+                      b2_store_vlmeta_load(ds->store_storage.estore, "b2dict_vlmeta", &meta) < 0 &&
+                      meta == NULL);
+        }
+        uint8_t duplicate[4096];
+        duplicate[0] = 0x82;
+        memcpy(duplicate + 1, saved + 1, (size_t)saved_len - 1);
+        memcpy(duplicate + saved_len, saved + 1, (size_t)saved_len - 1);
+        mu_assert("ERROR: Could not install duplicate names",
+                  blosc2_vlmeta_update(sc, "b2dict_vlmeta", duplicate, 2 * saved_len - 1, NULL) >= 0);
+        meta = NULL;
+        mu_assert("ERROR: Duplicate names accepted",
+                  b2_store_vlmeta_load(ds->store_storage.estore, "b2dict_vlmeta", &meta) < 0 &&
+                  meta == NULL);
+
+        /* Discovery also works with a caller-provided EmbedStore. */
+        blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+        storage.contiguous = true;
+        blosc2_embed_store* estore = NULL;
+        mu_assert("ERROR: Could not create supplied EmbedStore",
+                  blosc2_embed_store_new(&estore, &storage,
+                      BLOSC2_EMBED_STORE_DEFAULT_CHUNKSIZE, BLOSC2_EMBED_STORE_DEFAULT_BLOCKSIZE) == 0);
+        mu_assert("ERROR: Could not install supplied metadata",
+                  blosc2_vlmeta_add(estore->schunk, "b2dict_vlmeta", saved, saved_len, NULL) >= 0);
+        blosc2_dict_store* supplied = NULL;
+        mu_assert("ERROR: Could not adopt supplied EmbedStore",
+                  blosc2_dict_store_new(&supplied, NULL, estore, 0) == 0);
+        mu_assert("ERROR: Supplied metadata was loaded eagerly",
+                  supplied->vlmeta_state == B2_DS_VLMETA_UNLOADED && supplied->vlmeta == NULL);
+        mu_assert("ERROR: Could not load supplied metadata",
+                  blosc2_dict_store_get_vlmeta(supplied, &meta) == 0 &&
+                  blosc2_store_vlmeta_exists(meta, "x") == 0);
+        blosc2_dict_store_free(supplied);
+        free(saved);
+    }
+
+    /* Exercise map16 and compressed bin32 payloads larger than 64 KiB. */
+    blosc2_store_vlmeta* many = blosc2_store_vlmeta_new();
+    mu_assert("ERROR: Could not create large metadata", many != NULL);
+    uint8_t* large = malloc(70000);
+    mu_assert("ERROR: Could not allocate large metadata", large != NULL);
+    memset(large, 11, 70000);
+    cp.clevel = 0;
+    for (int i = 0; i < 16; i++) {
+        char name[32];
+        snprintf(name, sizeof(name), "%031d", i);
+        mu_assert("ERROR: Could not add large metadata entry",
+                  blosc2_store_vlmeta_add(many, name, large, 70000, &cp) == 0);
+    }
+    mu_assert("ERROR: Could not save large metadata",
+              b2_store_vlmeta_save(ds->store_storage.estore, "b2dict_vlmeta", many) == 0);
+    blosc2_store_vlmeta_free(many);
+    many = NULL;
+    mu_assert("ERROR: Could not load map16 metadata",
+              b2_store_vlmeta_load(ds->store_storage.estore, "b2dict_vlmeta", &many) == 0 &&
+              blosc2_store_vlmeta_get_length(many) == 16);
+    uint8_t* decoded = NULL;
+    int32_t decoded_len = 0;
+    mu_assert("ERROR: Could not decode large entry",
+              blosc2_store_vlmeta_get(many, "0000000000000000000000000000000",
+                                      &decoded, &decoded_len) == 0 &&
+              decoded_len == 70000 && memcmp(decoded, large, 70000) == 0);
+    free(decoded);
+    free(large);
+    blosc2_store_vlmeta_free(many);
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_vlmeta_lazy_errors(void) {
+    mu_assert("ERROR: Could not create lazy DictStore",
+              blosc2_dict_store_new(&ds, NULL, NULL, 0) == 0);
+    /* Bad documents must be rejected only when accessed, not on open/export. */
+    const uint8_t bad[][12] = {
+        {0xc0}, {0xde}, {0xdf, 0, 0}, {0x81}, {0x81, 0xa0},
+        {0x81, 0xa1, 0}, {0x81, 0xa1, 'x', 0xc4},
+        {0x81, 0xa1, 'x', 0xc4, 0}, {0x81, 0xa1, 'x', 0xc4, 1, 0},
+        {0x81, 0xa1, 'x', 0xc6, 0x7f, 0xff, 0xff, 0xff},
+        {0x80, 0}, {0xdf, 0, 0, 0x20, 1}, {'B', '2', 'V', 'M'},
+        {0x81, 0xa1, 'x', 0xa1, 'v'}, {0x81, 0xd9, 32},
+    };
+    const size_t lengths[] = {1, 1, 3, 1, 2, 3, 4, 5, 6, 8, 2, 5, 4, 5, 3};
+    blosc2_schunk* sc = ds->store_storage.estore->schunk;
+    for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
+        mu_assert("ERROR: Could not install corrupt document",
+                  (i == 0 ? blosc2_vlmeta_add(sc, "b2dict_vlmeta", (uint8_t*)bad[i],
+                                               (int32_t)lengths[i], NULL)
+                          : blosc2_vlmeta_update(sc, "b2dict_vlmeta", (uint8_t*)bad[i],
+                                                  (int32_t)lengths[i], NULL)) >= 0);
+        void* buffer = NULL;
+        size_t size = 0;
+        /* Simulate an untouched source before exporting the corrupt document. */
+        ds->vlmeta_state = B2_DS_VLMETA_UNLOADED;
+        mu_assert("ERROR: Could not export unloaded corrupt metadata",
+                  blosc2_dict_store_to_buffer(ds, &buffer, &size) == 0);
+        blosc2_dict_store* opened = NULL;
+        mu_assert("ERROR: Opening inspected corrupt metadata",
+                  blosc2_dict_store_from_buffer(&opened, buffer, size) == 0 &&
+                  opened->vlmeta_state == B2_DS_VLMETA_UNLOADED && opened->vlmeta == NULL);
+        for (int retry = 0; retry < 2; retry++) {
+            blosc2_store_vlmeta* meta = NULL;
+            mu_assert("ERROR: Invalid metadata accepted or state lost on failure",
+                      blosc2_dict_store_get_vlmeta(opened, &meta) < 0 && meta == NULL &&
+                      opened->vlmeta_state == B2_DS_VLMETA_UNLOADED && opened->vlmeta == NULL);
+        }
+        blosc2_dict_store_free(opened);
+        free(buffer);
+    }
+    /* A failed load is retryable after the source has been repaired. */
+    uint8_t empty = 0x80;
+    mu_assert("ERROR: Could not repair metadata",
+              blosc2_vlmeta_update(sc, "b2dict_vlmeta", &empty, 1, NULL) >= 0);
+    blosc2_store_vlmeta* meta = NULL;
+    mu_assert("ERROR: Could not retry repaired metadata",
+              blosc2_dict_store_get_vlmeta(ds, &meta) == 0 && meta != NULL &&
+              blosc2_store_vlmeta_get_length(meta) == 0);
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_vlmeta_unloaded(void) {
+    mu_assert("ERROR: Could not create lazy test directory", fs_create_tmp_dir(&vlmeta_dir) == 0);
+    for (int kind = 0; kind < 2; kind++) {
+        char path[512], exported[512];
+        snprintf(path, sizeof(path), "%s/lazy.%s", vlmeta_dir, kind == 0 ? "b2d" : "b2z");
+        snprintf(exported, sizeof(exported), "%s/exported.%s", vlmeta_dir, kind == 0 ? "b2z" : "b2d");
+        mu_assert("ERROR: Could not create lazy disk DictStore",
+                  blosc2_dict_store_new(&ds, (const uint8_t*)path, NULL, 0) == 0);
+        blosc2_store_vlmeta* meta = s_vlmeta_make("l");
+        mu_assert("ERROR: Could not attach lazy metadata",
+                  meta != NULL && blosc2_dict_store_set_vlmeta(ds, meta) == 0);
+        mu_assert("ERROR: Could not persist lazy metadata", blosc2_dict_store_close(ds) == 0);
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+        mu_assert("ERROR: Could not reopen lazy metadata",
+                  blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+        mu_assert("ERROR: Could not export unloaded metadata",
+                  (kind == 0 ? blosc2_dict_store_to_b2z(ds, (const uint8_t*)exported)
+                             : blosc2_dict_store_to_b2d(ds, (const uint8_t*)exported)) == 0);
+        mu_assert("ERROR: Export materialized metadata",
+                  ds->vlmeta == NULL && ds->vlmeta_state == B2_DS_VLMETA_UNLOADED);
+        mu_assert("ERROR: Could not close unloaded metadata", blosc2_dict_store_close(ds) == 0);
+        mu_assert("ERROR: Close materialized metadata", ds->vlmeta == NULL);
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+        mu_assert("ERROR: Could not reopen unloaded export",
+                  blosc2_dict_store_open(&ds, (const uint8_t*)exported, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+        mu_assert("ERROR: Export lost unloaded metadata",
+                  blosc2_dict_store_get_vlmeta(ds, &meta) == 0 && s_vlmeta_check(meta, "l"));
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+        mu_assert("ERROR: Could not reopen closed unloaded source",
+                  blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+        mu_assert("ERROR: Close lost unloaded metadata",
+                  ds->vlmeta_state == B2_DS_VLMETA_UNLOADED);
+        meta = s_vlmeta_make("n");
+        mu_assert("ERROR: Could not replace unloaded metadata",
+                  meta != NULL && blosc2_dict_store_set_vlmeta(ds, meta) == 0);
+        mu_assert("ERROR: Could not save replacement", blosc2_dict_store_close(ds) == 0);
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+        mu_assert("ERROR: Could not reopen replacement",
+                  blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+        mu_assert("ERROR: Replacement did not persist",
+                  blosc2_dict_store_get_vlmeta(ds, &meta) == 0 && s_vlmeta_check(meta, "n"));
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+        mu_assert("ERROR: Could not reopen for unloaded deletion",
+                  blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+        mu_assert("ERROR: Could not delete unloaded metadata",
+                  ds->vlmeta == NULL && blosc2_dict_store_delete_vlmeta(ds) == 0 &&
+                  ds->vlmeta_state == B2_DS_VLMETA_ABSENT);
+        mu_assert("ERROR: Could not save unloaded deletion", blosc2_dict_store_close(ds) == 0);
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+        mu_assert("ERROR: Could not reopen after unloaded deletion",
+                  blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+        mu_assert("ERROR: Unloaded deletion was not persisted",
+                  blosc2_dict_store_get_vlmeta(ds, &meta) == 0 && meta == NULL);
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+    }
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_vlmeta_msgpack_tags(void) {
+    mu_assert("ERROR: Could not create MessagePack tag DictStore",
+              blosc2_dict_store_new(&ds, NULL, NULL, 0) == 0);
+    blosc2_store_vlmeta* original = blosc2_store_vlmeta_new();
+    mu_assert("ERROR: Could not allocate tag metadata", original != NULL);
+    uint8_t input[128];
+    for (size_t i = 0; i < sizeof(input); i++) input[i] = (uint8_t)i;
+    mu_assert("ERROR: Could not add tag metadata",
+              blosc2_store_vlmeta_add(original, "x", input, sizeof(input), NULL) == 0);
+    mu_assert("ERROR: Could not serialize tag metadata",
+              b2_store_vlmeta_save(ds->store_storage.estore, "b2dict_vlmeta", original) == 0);
+    blosc2_store_vlmeta_free(original);
+    blosc2_schunk* sc = ds->store_storage.estore->schunk;
+    uint8_t* packed = NULL;
+    int32_t packed_len = 0;
+    mu_assert("ERROR: Could not read tag fixture",
+              blosc2_vlmeta_get(sc, "b2dict_vlmeta", &packed, &packed_len) == 0);
+    mu_assert("ERROR: Unexpected tag fixture layout",
+              packed_len > 8 && packed[0] == 0x81 && packed[1] == 0xa1 &&
+              packed[2] == 'x' && packed[3] == 0xc6);
+
+    /* Exhaust every byte tag at the map, key and value positions. With the
+     * remaining bytes fixed, only the original tag is a valid document. */
+    const size_t positions[] = {0, 1, 3};
+    for (size_t field = 0; field < ARRAY_SIZE(positions); field++) {
+        size_t pos = positions[field];
+        uint8_t expected = packed[pos];
+        for (int tag = 0; tag <= UINT8_MAX; tag++) {
+            packed[pos] = (uint8_t)tag;
+            mu_assert("ERROR: Could not install MessagePack tag mutation",
+                      blosc2_vlmeta_update(sc, "b2dict_vlmeta", packed, packed_len, NULL) >= 0);
+            blosc2_store_vlmeta* loaded = NULL;
+            int rc = b2_store_vlmeta_load(ds->store_storage.estore, "b2dict_vlmeta", &loaded);
+            if (tag == expected) {
+                mu_assert("ERROR: Original tag was rejected", rc == 0 && loaded != NULL);
+                uint8_t* content = NULL;
+                int32_t content_len = 0;
+                mu_assert("ERROR: Tag fixture content changed",
+                          blosc2_store_vlmeta_get(loaded, "x", &content, &content_len) == 0 &&
+                          content_len == sizeof(input) && memcmp(content, input, sizeof(input)) == 0);
+                free(content);
+                blosc2_store_vlmeta_free(loaded);
+            } else {
+                mu_assert("ERROR: Invalid MessagePack tag accepted",
+                          rc == BLOSC2_ERROR_DATA && loaded == NULL);
+            }
+        }
+        packed[pos] = expected;
+    }
+
+    /* Invalid second entries must release a first, successfully inserted
+     * entry. This covers partial-map cleanup, not just header rejection. */
+    const struct {
+        uint8_t bytes[10];
+        size_t length;
+    } suffixes[] = {
+        {{0}, 0},                             /* Missing second entry. */
+        {{0xa0}, 1},                          /* Empty name. */
+        {{0xa3, 'a', 0, 'b'}, 4},              /* Embedded NUL. */
+        {{0xd9, 32}, 2},                      /* Name over the limit. */
+        {{0xdb, 0xff, 0xff, 0xff, 0xff}, 5},   /* Overflow-sized name. */
+        {{0xa1, 'y', 0xc0}, 3},                /* Non-binary value. */
+        {{0xa1, 'y', 0xc4, 0}, 4},             /* Empty Blosc buffer. */
+        {{0xa1, 'y', 0xc5, 0xff, 0xff}, 5},
+        {{0xa1, 'y', 0xc6, 0xff, 0xff, 0xff, 0xff}, 7},
+    };
+    uint8_t* partial = malloc((size_t)packed_len + 10);
+    mu_assert("ERROR: Could not allocate partial-map fixture", partial != NULL);
+    memcpy(partial, packed, (size_t)packed_len);
+    partial[0] = 0x82;
+    for (size_t i = 0; i < ARRAY_SIZE(suffixes); i++) {
+        memcpy(partial + packed_len, suffixes[i].bytes, suffixes[i].length);
+        mu_assert("ERROR: Could not install partial-map fixture",
+                  blosc2_vlmeta_update(sc, "b2dict_vlmeta", partial,
+                                      packed_len + (int32_t)suffixes[i].length, NULL) >= 0);
+        blosc2_store_vlmeta* loaded = NULL;
+        mu_assert("ERROR: Invalid partial map was accepted",
+                  b2_store_vlmeta_load(ds->store_storage.estore, "b2dict_vlmeta", &loaded) ==
+                      BLOSC2_ERROR_DATA && loaded == NULL);
+    }
+    free(partial);
+
+    /* The MessagePack envelope remains valid while the inner Blosc header
+     * advertises zero/negative nbytes or a compressed size inconsistent with
+     * the bin length. Integers in the Blosc header are little-endian. */
+    const size_t offsets[] = {
+        BLOSC2_CHUNK_NBYTES, BLOSC2_CHUNK_NBYTES,
+        BLOSC2_CHUNK_CBYTES, BLOSC2_CHUNK_CBYTES,
+    };
+    const uint8_t replacements[][4] = {
+        {0, 0, 0, 0}, {0xff, 0xff, 0xff, 0xff},
+        {0, 0, 0, 0}, {0xff, 0xff, 0xff, 0x7f},
+    };
+    for (size_t i = 0; i < ARRAY_SIZE(offsets); i++) {
+        uint8_t saved[4];
+        size_t pos = 8 + offsets[i];
+        memcpy(saved, packed + pos, sizeof(saved));
+        memcpy(packed + pos, replacements[i], sizeof(saved));
+        mu_assert("ERROR: Could not install corrupt Blosc header",
+                  blosc2_vlmeta_update(sc, "b2dict_vlmeta", packed, packed_len, NULL) >= 0);
+        blosc2_store_vlmeta* loaded = NULL;
+        mu_assert("ERROR: Corrupt Blosc header accepted",
+                  b2_store_vlmeta_load(ds->store_storage.estore, "b2dict_vlmeta", &loaded) ==
+                      BLOSC2_ERROR_DATA && loaded == NULL);
+        memcpy(packed + pos, saved, sizeof(saved));
+    }
+    free(packed);
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_vlmeta_corrupt_disk_recovery(void) {
+    mu_assert("ERROR: Could not create recovery test directory", fs_create_tmp_dir(&vlmeta_dir) == 0);
+    for (int kind = 0; kind < 2; kind++) {
+        for (int action = 0; action < 3; action++) {
+            char path[512];
+            snprintf(path, sizeof(path), "%s/recovery-%d.%s", vlmeta_dir, action,
+                     kind == 0 ? "b2d" : "b2z");
+            mu_assert("ERROR: Could not create corrupt disk DictStore",
+                      blosc2_dict_store_new(&ds, (const uint8_t*)path, NULL, 0) == 0);
+            /* A valid Blosc vlmetalayer containing invalid MessagePack. */
+            uint8_t bad = 0xc0;
+            mu_assert("ERROR: Could not install corrupt disk metadata",
+                      blosc2_vlmeta_add(ds->store_storage.estore->schunk, "b2dict_vlmeta",
+                                       &bad, 1, NULL) >= 0);
+            mu_assert("ERROR: Could not flush corrupt fixture",
+                      b2_store_persistence_flush(&ds->store_storage) == 0);
+            blosc2_dict_store_free(ds);
+            ds = NULL;
+            mu_assert("ERROR: Disk open eagerly decoded corrupt metadata",
+                      blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0 &&
+                      ds->vlmeta_state == B2_DS_VLMETA_UNLOADED && ds->vlmeta == NULL);
+            if (action == 0) {
+                /* The exact same handle must recover from an actual failure,
+                 * not merely from being in the initial UNLOADED state. */
+                blosc2_store_vlmeta* loaded = NULL;
+                mu_assert("ERROR: Corrupt disk metadata was accepted",
+                          blosc2_dict_store_get_vlmeta(ds, &loaded) == BLOSC2_ERROR_DATA &&
+                          loaded == NULL && ds->vlmeta_state == B2_DS_VLMETA_UNLOADED);
+            }
+            if (action < 2) {
+                blosc2_store_vlmeta* replacement = s_vlmeta_make("fixed");
+                mu_assert("ERROR: Could not replace corrupt unloaded metadata",
+                          replacement != NULL && blosc2_dict_store_set_vlmeta(ds, replacement) == 0);
+            } else {
+                mu_assert("ERROR: Could not delete corrupt unloaded metadata",
+                          blosc2_dict_store_delete_vlmeta(ds) == 0 &&
+                          ds->vlmeta_state == B2_DS_VLMETA_ABSENT);
+            }
+            mu_assert("ERROR: Could not persist recovered metadata", blosc2_dict_store_close(ds) == 0);
+            blosc2_dict_store_free(ds);
+            ds = NULL;
+            mu_assert("ERROR: Could not reopen recovered metadata",
+                      blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+            blosc2_store_vlmeta* loaded = NULL;
+            mu_assert("ERROR: Could not get recovered metadata",
+                      blosc2_dict_store_get_vlmeta(ds, &loaded) == 0);
+            mu_assert("ERROR: Recovered metadata did not persist",
+                      action < 2 ? s_vlmeta_check(loaded, "fixed") : loaded == NULL);
+            blosc2_dict_store_free(ds);
+            ds = NULL;
+        }
+    }
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_vlmeta_readonly_mutation(void) {
+    mu_assert("ERROR: Could not create read-only test directory", fs_create_tmp_dir(&vlmeta_dir) == 0);
+    for (int kind = 0; kind < 2; kind++) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/readonly.%s", vlmeta_dir, kind == 0 ? "b2d" : "b2z");
+        mu_assert("ERROR: Could not create read-only fixture",
+                  blosc2_dict_store_new(&ds, (const uint8_t*)path, NULL, 0) == 0);
+        blosc2_store_vlmeta* meta = s_vlmeta_make("ro");
+        mu_assert("ERROR: Could not attach read-only fixture metadata",
+                  meta != NULL && blosc2_dict_store_set_vlmeta(ds, meta) == 0);
+        mu_assert("ERROR: Could not persist read-only fixture", blosc2_dict_store_close(ds) == 0);
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+        mu_assert("ERROR: Could not reopen read-only fixture",
+                  blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+        mu_assert("ERROR: Could not borrow read-only metadata",
+                  blosc2_dict_store_get_vlmeta(ds, &meta) == 0 && meta != NULL);
+        uint8_t changed[] = {0, 1, 0, 255};
+        mu_assert("ERROR: Could not change borrowed read-only metadata",
+                  blosc2_store_vlmeta_update(meta, "ro0", changed, sizeof(changed), NULL) == 0);
+        mu_assert("ERROR: Could not delete borrowed read-only entry",
+                  blosc2_store_vlmeta_delete(meta, "ro1") == 1);
+        mu_assert("ERROR: Could not close read-only fixture", blosc2_dict_store_close(ds) == 0);
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+        mu_assert("ERROR: Could not reopen after read-only mutation",
+                  blosc2_dict_store_open(&ds, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+        mu_assert("ERROR: Read-only mutation was persisted",
+                  blosc2_dict_store_get_vlmeta(ds, &meta) == 0 && s_vlmeta_check(meta, "ro"));
+        blosc2_dict_store_free(ds);
+        ds = NULL;
+    }
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_vlmeta_deferred_decompression(void) {
+    mu_assert("ERROR: Could not create deferred-decompression DictStore",
+              blosc2_dict_store_new(&ds, NULL, NULL, 0) == 0);
+    uint8_t input[4096];
+    for (size_t i = 0; i < sizeof(input); i++) input[i] = (uint8_t)(i % 11);
+    uint8_t compressed[sizeof(input) + BLOSC2_MAX_OVERHEAD];
+    blosc2_cparams cp = blosc2_get_blosc2_cparams_defaults();
+    cp.typesize = 1;
+    cp.blocksize = 256;
+    blosc2_context* ctx = blosc2_create_cctx(cp);
+    mu_assert("ERROR: Could not create deferred-decompression context", ctx != NULL);
+    int cbytes = blosc2_compress_ctx(ctx, input, sizeof(input), compressed, sizeof(compressed));
+    blosc2_free_ctx(ctx);
+    mu_assert("ERROR: Deferred fixture was not block-compressed",
+              cbytes > BLOSC_EXTENDED_HEADER_LENGTH + 4 && (size_t)cbytes < sizeof(input) &&
+              (compressed[2] & BLOSC_MEMCPYED) == 0);
+    /* Keep a valid header but make the first block's offset impossible. */
+    memset(compressed + BLOSC_EXTENDED_HEADER_LENGTH, 0xff, 4);
+    size_t nbytes = 0;
+    mu_assert("ERROR: Deferred fixture does not have a valid header",
+              blosc1_cbuffer_validate(compressed, (size_t)cbytes, &nbytes) == 0 &&
+              nbytes == sizeof(input));
+    uint8_t packed[sizeof(compressed) + 8] = {0x81, 0xa1, 'x', 0xc6};
+    for (int i = 0; i < 4; i++) packed[4 + i] = (uint8_t)((uint32_t)cbytes >> (24 - 8 * i));
+    memcpy(packed + 8, compressed, (size_t)cbytes);
+    blosc2_embed_store* estore = ds->store_storage.estore;
+    mu_assert("ERROR: Could not install deferred fixture",
+              blosc2_vlmeta_add(estore->schunk, "b2dict_vlmeta", packed, cbytes + 8, NULL) >= 0);
+    /* Use the normal open path rather than assigning the lazy state directly. */
+    void* snapshot = NULL;
+    size_t snapshot_size = 0;
+    blosc2_store_vlmeta* loaded = NULL;
+    mu_assert("ERROR: Loading metadata eagerly decompressed its contents",
+              b2_store_vlmeta_load(estore, "b2dict_vlmeta", &loaded) == 0 && loaded != NULL);
+    mu_assert("ERROR: Could not attach compressed deferred metadata",
+              blosc2_dict_store_set_vlmeta(ds, loaded) == 0);
+    mu_assert("ERROR: Could not export deferred metadata",
+              blosc2_dict_store_to_buffer(ds, &snapshot, &snapshot_size) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+    mu_assert("ERROR: Could not open deferred metadata",
+              blosc2_dict_store_from_buffer(&ds, snapshot, snapshot_size) == 0);
+    mu_assert("ERROR: Getter eagerly decompressed the corrupt attribute",
+              blosc2_dict_store_get_vlmeta(ds, &loaded) == 0 && loaded != NULL);
+    for (int retry = 0; retry < 2; retry++) {
+        uint8_t* content = NULL;
+        int32_t content_len = 0;
+        mu_assert("ERROR: Corrupt compressed attribute was accepted",
+                  blosc2_store_vlmeta_get(loaded, "x", &content, &content_len) < 0 &&
+                  content == NULL && content_len == 0);
+        mu_assert("ERROR: Failed attribute read invalidated the container",
+                  ds->vlmeta_state == B2_DS_VLMETA_LOADED && ds->vlmeta == loaded);
+    }
+    mu_assert("ERROR: Could not repair corrupt compressed attribute",
+              blosc2_store_vlmeta_update(loaded, "x", input, sizeof(input), NULL) == 0);
+    uint8_t* content = NULL;
+    int32_t content_len = 0;
+    mu_assert("ERROR: Repaired compressed attribute is unreadable",
+              blosc2_store_vlmeta_get(loaded, "x", &content, &content_len) == 0 &&
+              content_len == sizeof(input) && memcmp(content, input, sizeof(input)) == 0);
+    free(content);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+    free(snapshot);
     return EXIT_SUCCESS;
 }
 
@@ -2516,6 +3057,13 @@ static char* all_tests(void) {
     RUN_TEST(test_dict_store_open_udio_with_embed);
 
     /* Store metadata tests */
+    RUN_TEST(test_dict_store_vlmeta_msgpack_tags);
+    RUN_TEST(test_dict_store_vlmeta_corrupt_disk_recovery);
+    RUN_TEST(test_dict_store_vlmeta_readonly_mutation);
+    RUN_TEST(test_dict_store_vlmeta_deferred_decompression);
+    RUN_TEST(test_dict_store_vlmeta_msgpack);
+    RUN_TEST(test_dict_store_vlmeta_lazy_errors);
+    RUN_TEST(test_dict_store_vlmeta_unloaded);
     RUN_TEST(test_dict_store_vlmeta_memory);
     RUN_TEST(test_dict_store_vlmeta_persist);
     RUN_TEST(test_dict_store_vlmeta_empty_and_delete);

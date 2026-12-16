@@ -250,9 +250,18 @@ DictStore always owns an inner EmbedStore. On top of it, a dictionary can attach
 an optional ``blosc2_store_vlmeta`` container (see :ref:`store-vlmeta`) with
 store-level vlmetalayers. The dictionary takes ownership when the container is
 attached and serializes it into a reserved vlmeta of the inner EmbedStore
-(``b2dict_vlmeta``). It is always rewritten on close and on export, so mutations
-made through the borrowed pointer are not lost. The serialized document is
-versioned and stores logical (decompressed) values.
+(``b2dict_vlmeta``). The document is a MessagePack map with string names and
+binary values containing the original compressed Blosc buffers. The outer
+vlmetalayer uses compression level zero.
+
+Opening only discovers whether metadata exists. The first
+``blosc2_dict_store_get_vlmeta()`` call materializes the container; it returns
+an error code and a borrowed pointer through an output parameter (NULL if
+absent). Attribute contents are decompressed only when requested.
+Materialized containers are rewritten on writable close and export, so
+mutations through the borrowed pointer are preserved. Unloaded metadata is
+preserved without decoding. An empty container is distinct from absent metadata.
+The former B2VM representation is no longer supported.
 
 .. doxygenfunction:: blosc2_dict_store_set_vlmeta
 

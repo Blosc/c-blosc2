@@ -11,8 +11,6 @@
 #ifndef BLOSC_PATH_TRIE_H
 #define BLOSC_PATH_TRIE_H
 
-#include <stores.h>
-
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -32,9 +30,8 @@
  *     the owned copies are plain `uint8_t *`.
  *   - Every key handed out by the traversal helpers is owned by the trie (or
  *     by the walker). The caller must copy it if it needs to outlive the call.
- *   - Group nodes can own an optional metadata container. The trie owns it and
- *     frees it when the group is replaced, removed or destroyed. A group with a
- *     container is never pruned, even if it has no children.
+ *   - Group nodes own optional, opaque values. A value prevents automatic
+ *     pruning, but never explicit recursive removal or destruction.
  */
 
 typedef enum {
@@ -57,9 +54,9 @@ struct path_trie_node {
             path_trie_node** children;
             size_t children_length;
             size_t children_capacity;
-            /* Optional group metadata. Owned by the trie; NULL when absent.
+            /* Optional opaque value. Owned by the trie; NULL when absent.
              * Valid for both NODE_ROOT and NODE_STRUCTURAL nodes. */
-            blosc2_store_vlmeta* vlmeta;
+            void* value;
         }structural;
         struct {
             void* object;
@@ -72,11 +69,19 @@ struct path_trie_node {
  * allocation passed to this callback. PathTrie frees that allocation itself,
  * including when the callback is NULL. */
 typedef void (*path_trie_free_value)(void*);
+
+/* Unlike the leaf callback, this releases the entire group value allocation,
+ * including its contents. It must not perform persistence operations.
+ * When NULL, group values are released with free(). */
+typedef void (*path_trie_free_group_value)(void*);
 typedef struct {
     path_trie_node* root;
     size_t leaf_count; // The amount of leafs in the trie
     size_t value_size; // Values are copied into trie-owned allocations.
     path_trie_free_value free_value;
+    /* Configure after init, before attaching group values; do not change while
+     * values are owned by the trie. */
+    path_trie_free_group_value free_group_value;
 }path_trie;
 
 /*
@@ -145,15 +150,19 @@ int path_trie_set(path_trie* trie, const uint8_t* key, void* value);
  * to a PathTrie and a segment (prefix). This also applies to get_prefix.
  */
 int path_trie_set_prefix(path_trie* trie, const uint8_t* prefix, const uint8_t* key, void* value);
+/* Remove the addressed subtree, including its initial node's group value.
+ * Values never prevent explicit removal. "/" clears all children and the root
+ * value while preserving the root node. Afterwards, prune empty ancestors
+ * without group values. Leaf count excludes group values. */
 int path_trie_remove(path_trie* trie, const uint8_t* key);
 
 /*
- * Group-level metadata.
+ * Opaque group values.
  *
- * Containers are attached to group nodes (root or structural). A set call takes
- * ownership of the container when it succeeds; on failure the caller keeps it.
- * Replacing a container frees the previous one. Deleting it prunes the group if
- * it has no children, propagating upwards while groups stay empty and unowned.
+ * Values are attached to group nodes (root or structural) without copying.
+ * Ownership transfers only on successful set; a value must not be shared
+ * between nodes. Replacing it releases the previous value. Deleting it prunes
+ * the group if childless, propagating upwards through empty, valueless groups.
  */
 
 /* Materialise key as a group, creating missing parents. "/" addresses the root.
@@ -161,17 +170,17 @@ int path_trie_remove(path_trie* trie, const uint8_t* key);
  * node is borrowed. */
 int path_trie_ensure_group(path_trie* trie, const uint8_t* key, path_trie_node** group);
 
-/* Attach vlmeta to the group at key, creating the group if needed. Passing the
- * container already attached to the group is a successful no-op. */
-int path_trie_set_group_vlmeta(path_trie* trie, const uint8_t* key,
-                               blosc2_store_vlmeta* vlmeta);
+/* Attach a non-NULL value, creating the group if needed. Passing the value
+ * already attached to that group is a successful no-op. */
+int path_trie_set_group_value(path_trie* trie, const uint8_t* key, void* value);
 
-/* Borrow the group's container, or NULL if the group or its container is
+/* Borrow the group's value, or NULL if the group or its value is
  * missing. Never creates a group. */
-blosc2_store_vlmeta* path_trie_get_group_vlmeta(const path_trie* trie, const uint8_t* key);
+void* path_trie_get_group_value(const path_trie* trie, const uint8_t* key);
 
-/* Release the group's container, pruning the group if it becomes empty. */
-int path_trie_delete_group_vlmeta(path_trie* trie, const uint8_t* key);
+/* Release the group's value, pruning the group if it becomes empty.
+ * Return NOT_FOUND if no group value exists. The root is never pruned. */
+int path_trie_delete_group_value(path_trie* trie, const uint8_t* key);
 
 /* Traversal helpers (visitor based) */
 int path_trie_visit_children(path_trie* trie, const uint8_t* path,

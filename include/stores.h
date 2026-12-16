@@ -890,22 +890,28 @@ BLOSC_EXPORT int blosc2_dict_store_remove(blosc2_dict_store* dstore, const uint8
  * reject the operation. The previous container, if any, is released.
  *
  * Metadata is persisted as a reserved vlmeta of the inner EmbedStore and is
- * written on close and on export, even if it was not modified.
+ * written on close and on export when materialized, even if not modified.
  *
  * @sa #blosc2_dict_store_get_vlmeta, #blosc2_dict_store_delete_vlmeta
  */
 BLOSC_EXPORT int blosc2_dict_store_set_vlmeta(blosc2_dict_store* dstore, blosc2_store_vlmeta* vlmeta);
 
 /**
- * @brief Borrow the dictionary's metadata container.
+ * @brief Lazily load and borrow the dictionary's metadata container.
  *
- * @param dstore Dictionary, or NULL.
- * @return The attached container, or NULL when the dictionary has no metadata
- * (or when @p dstore is NULL). The pointer is valid until the next
- * set_vlmeta()/delete_vlmeta() or until the dictionary is freed, and must not
- * be released by the caller.
+ * @param dstore Dictionary.
+ * @param vlmeta Output borrowed container, or NULL when metadata is absent.
+ * Set to NULL on failure. Loading failures leave metadata unloaded for retry.
+ * @return Zero on success, or a negative error code.
+ *
+ * The container is materialized only on first access. Its pointer is valid
+ * until the next set_vlmeta()/delete_vlmeta() or until the dictionary is freed,
+ * and must not be released by the caller. Reading an absent container does
+ * not create one. Individual attribute contents remain compressed until read.
+ * Mutations through this pointer are persisted on writable close/export;
+ * read-only stores do not persist them.
  */
-BLOSC_EXPORT blosc2_store_vlmeta* blosc2_dict_store_get_vlmeta(const blosc2_dict_store* dstore);
+BLOSC_EXPORT int blosc2_dict_store_get_vlmeta(blosc2_dict_store* dstore, blosc2_store_vlmeta** vlmeta);
 
 /**
  * @brief Remove all dictionary metadata.
