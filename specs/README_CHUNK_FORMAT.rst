@@ -107,8 +107,8 @@ for encoding blocks with a filter pipeline::
     :``4``:
         ``zstd``
     :``5``:
-        ``blosc2lz`` (codec ID 6, format version 1). Uses the extended header,
-        one stream per block, zero codec metadata and no outer filters.
+        ``blosc2lz`` (codec ID 6, format version 1). Requires the extended
+        header, unsplit blocks, zero codec metadata and no outer filters.
     :``6``:
         The compressor is defined in the user-defined codec slot (see below).
     :``7``:
@@ -317,45 +317,6 @@ In this variant:
 - `csize` stores the uncompressed size of the block
 - the compressed size is derived from adjacent entries in `bstarts` and the end of the chunk
 - the special `csize == 0` and `csize < 0` encodings are not used
-
-**Blosc2LZ block tag**
-
-Each Blosc2LZ payload starts with a one-byte tag. Raw copies and runs encoded
-by the enclosing chunk have no tag.
-
-* Bits 0–1 select the layout. 0 means no shuffle, 1 means byte shuffle,
-  2 means bitshuffle and 3 is reserved.
-* Bit 2 enables ByteDelta. Bitshuffle requires this bit to be zero.
-* Bits 3–5 select the encoding. 0 means extended LZ, 1 means palette,
-  2 means sparse gaps, 3 means independent byte planes and 4 means
-  separate gap and value streams. Values 5–7 are reserved.
-* Bits 6–7 must be zero.
-
-A tag of ``0x00`` denotes extended LZ without filters.
-
-**Blosc2LZ independent byte planes**
-
-Block encoding 3 contains one plane per byte of the element. Each plane
-starts with a mode byte and a little-endian 24-bit payload size. Modes 0,
-1 and 3 store raw bytes, extended LZ and signed steps respectively. Mode 4
-uses Huffman coding directly. Mode 5 starts with a little-endian 24-bit
-step stream length followed by Huffman-coded signed steps. Mode 2 and
-values above 5 are reserved. Each Huffman payload must shrink its input.
-Its decoded length is at least 256 bytes and at most the plane length,
-with an upper limit of 16,777,215 bytes.
-
-The Huffman payload stores one literal byte, then eleven one-byte counts
-of codes of lengths 1 through 11, followed by the distinct byte values in
-canonical code order. Codes start at zero. At each length, assign consecutive
-codes in the listed order and shift the next code left by one for the next
-length. The codes must exactly fill the prefix tree.
-
-Three little-endian 24-bit byte counts give the sizes of the first three
-bitstreams. The fourth occupies the rest of the payload. For a decoded
-length of ``N`` bytes including the literal, the first three streams each
-decode to ``floor((N - 1) / 4)`` consecutive bytes and the last decodes the
-remainder. Codes are packed most significant bit first. Each stream ends
-with zero to seven zero padding bits.
 
 .. _secondary compression:
 
