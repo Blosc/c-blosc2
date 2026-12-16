@@ -54,16 +54,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-// __builtin_cpu_supports() fixed in GCC 8: https://gcc.gnu.org/bugzilla/show_bug.cgi?id=85100
-// Also, clang added support for it in clang 10 at very least (and possibly since 3.8)
-// Handle clang on windows without MSVC 
-#if (defined(__clang__) && (__clang_major__ >= 10)) && !(defined(__APPLE__) && defined(__x86_64__) && defined(BUILD_STATIC)) \
-      && !defined(_WIN32)|| \
-    (defined(__GNUC__) && defined(__GNUC_MINOR__) && __GNUC__ >= 8)
-#define HAVE_CPU_FEAT_INTRIN
-#endif
-
-
 /*  Define function pointer types for shuffle/unshuffle routines. */
 typedef void(* shuffle_func)(const int32_t, const int32_t, const uint8_t*, uint8_t*);
 typedef void(* unshuffle_func)(const int32_t, const int32_t, const uint8_t*, uint8_t*);
@@ -103,7 +93,7 @@ typedef enum {
 #if (defined(SHUFFLE_AVX2_ENABLED) || defined(SHUFFLE_SSE2_ENABLED)) && \
     (defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64))  /* Intel/i686 */
 
-#if defined(HAVE_CPU_FEAT_INTRIN)
+#if defined(BLOSC_HAVE_CPU_FEAT_INTRIN)
 static blosc_cpu_features blosc_get_cpu_features(void) {
   blosc_cpu_features cpu_features = BLOSC_HAVE_NOTHING;
   if (__builtin_cpu_supports("sse2")) {
@@ -275,7 +265,7 @@ static blosc_cpu_features blosc_get_cpu_features(void) {
   }
   return result;
 }
-#endif /* HAVE_CPU_FEAT_INTRIN */
+#endif /* BLOSC_HAVE_CPU_FEAT_INTRIN */
 
 #elif defined(SHUFFLE_NEON_ENABLED) /* ARM-NEON */
 static blosc_cpu_features blosc_get_cpu_features(void) {

@@ -44,6 +44,8 @@ The standalone Huffman coder stores the first byte literally so an initial ByteD
 
 The decoder builds one 8 KiB table per Huffman payload. It uses the compressed size to estimate the average bits per symbol, including the codebook. At 6 bits or more it decodes one symbol per lookup. Below 6 bits it combines pairs that fit in 11 bits. If every pair fits, each lookup always writes two symbols. Otherwise, below 3.5 bits it also combines triples that fit. These choices affect only the decoder and require no extra bits in the payload.
 
+The four streams share one output offset when every lookup emits the same number of symbols. When that number varies, each stream advances its own output pointer. On supported x86-64 builds, the encoder and decoder select BMI2 shifts at runtime. Both paths use the same format.
+
 Planes with 224–255 zeros in the sample can also try signed steps. A single byte encodes a gap of up to 126 zeros followed by +1 or −1. A zero token skips 127 zeros. Token 255 introduces a gap byte and another nonzero value. Both sparse formats omit trailing zeros.
 
 Direct Huffman coding needs at least one bit per byte. When at least two thirds of the sample is zero, the entropy path first tries combining signed steps with Huffman coding. The step stream must be at least 256 bytes and at most one third of the original plane. The encoder keeps this representation only when it also shrinks the step stream, including its length field.
@@ -86,7 +88,7 @@ The harness takes the element width, raw file, threads, trial-order seed and chu
 
 ## Entropy coding comparison
 
-The [decoder comparison](results-blosc2lz/huffman-decoder.md) covers levels 8 and 9 at one thread and full concurrency on the M4 Pro, Ryzen 7 7800X3D and Core i9-13900K. The [initial Huffman experiments](results-blosc2lz/huffman.md) also compare against Zstd's internal Huffman routines.
+The [decoder comparison](results-blosc2lz/huffman-decoder.md) covers levels 8 and 9 at one thread and full concurrency on the M4 Pro, Ryzen 7 7800X3D and Core i9-13900K. It includes a [follow-up on the optimized loops](results-blosc2lz/huffman-decoder.md#fixed-and-variable-output-loops). The [initial Huffman experiments](results-blosc2lz/huffman.md) also compare against Zstd's internal Huffman routines.
 
 ## Internal LZ comparison
 

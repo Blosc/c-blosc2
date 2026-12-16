@@ -435,6 +435,26 @@ static inline void store24(uint8_t* dst, int n) {
 // Canonical Huffman codes. Five 11-bit symbols fit a word at any bit offset.
 enum { HUF_BITS = 11, HUF_SLOTS = 1 << HUF_BITS };
 
+#if defined(_MSC_VER)
+  #define HUF_INLINE static __forceinline
+  #define HUF_NOINLINE static __declspec(noinline)
+  #define HUF_RESTRICT __restrict
+#elif defined(__GNUC__) || defined(__clang__)
+  #define HUF_INLINE static inline __attribute__((always_inline))
+  #define HUF_NOINLINE static __attribute__((noinline))
+  #define HUF_RESTRICT restrict
+#else
+  #define HUF_INLINE static inline
+  #define HUF_NOINLINE static
+  #define HUF_RESTRICT restrict
+#endif
+
+// BMI2 lets each stream shift by a different register. Keep baseline
+// binaries portable, and skip dispatch if the entire build targets BMI2.
+#if defined(BLOSC_HAVE_CPU_FEAT_INTRIN) && defined(__x86_64__) && !defined(__BMI2__)
+  #define HUF_BMI2 static __attribute__((noinline, target("bmi2")))
+#endif
+
 static int huffman_lengths(const uint8_t* src, int len, uint8_t* symbols, int* counts) {
   uint32_t hist[4][256] = {0};
   int k = 0;
@@ -495,7 +515,9 @@ static int huffman_lengths(const uint8_t* src, int len, uint8_t* symbols, int* c
   return n;
 }
 
-static int huffman_write(const uint8_t* src, int len, uint8_t* out, int cap, const uint32_t* codes) {
+HUF_INLINE int huffman_write_core(const uint8_t* HUF_RESTRICT src, int len,
+                                  uint8_t* HUF_RESTRICT out, int cap,
+                                  const uint32_t* HUF_RESTRICT codes) {
   uint64_t bits = 0;
   unsigned used = 0;
   int i = 0, pos = 0;
@@ -530,6 +552,20 @@ static int huffman_write(const uint8_t* src, int len, uint8_t* out, int cap, con
     out[pos++] = (uint8_t)(bits << (8 - used));
   }
   return pos;
+}
+
+#ifdef HUF_BMI2
+HUF_BMI2 int huffman_write_bmi2(const uint8_t* src, int len, uint8_t* out, int cap,
+                                const uint32_t* codes) {
+  return huffman_write_core(src, len, out, cap, codes);
+}
+#endif
+
+static int huffman_write(const uint8_t* src, int len, uint8_t* out, int cap, const uint32_t* codes) {
+#ifdef HUF_BMI2
+  if (__builtin_cpu_supports("bmi2")) return huffman_write_bmi2(src, len, out, cap, codes);
+#endif
+  return huffman_write_core(src, len, out, cap, codes);
 }
 
 static int huffman_encode(const uint8_t* src, int len, uint8_t* out, int cap) {
@@ -574,14 +610,18 @@ static int huffman_encode(const uint8_t* src, int len, uint8_t* out, int cap) {
 static int huffman_table(const uint8_t* src, int size, int len, uint32_t* table,
                          uint8_t* lengths, int* stride) {
   const uint8_t* symbols = src + HUF_BITS;
+  // Keep the code lengths in canonical order for the nested lookup-table
+  // loops, and indexed by byte for decoding the tail.
+  uint8_t sym_len[256];
   int n = 0, slots = 0, longest = 0;
   for (int d = 1; d <= HUF_BITS; ++d) {
     int count = src[d - 1];
     if (count) longest = d;
-    if (n + count > size - HUF_BITS - 9) return 0;
+    if (n + count > 256 || n + count > size - HUF_BITS - 9) return 0;
     for (int i = 0; i < count; ++i) {
-      uint8_t b = symbols[n++];
+      uint8_t b = symbols[n];
       if (lengths[b]) return 0;
+      sym_len[n++] = (uint8_t)d;
       lengths[b] = (uint8_t)d;
     }
     slots += count * (HUF_SLOTS >> d);
@@ -600,16 +640,16 @@ static int huffman_table(const uint8_t* src, int size, int len, uint32_t* table,
   // sequences first, then use the shorter prefix for all remaining slots.
   int pos = 0;
   for (int i = 0; i < n; ++i) {
-    int d = lengths[symbols[i]];
+    int d = sym_len[i];
     uint32_t one = ((uint32_t)symbols[i] << 8) | (1 << 6) | d;
     int end = pos + (HUF_SLOTS >> d);
     for (int j = 0; pairs && j < n; ++j) {
-      int e = lengths[symbols[j]];
+      int e = sym_len[j];
       if (d + e > HUF_BITS) break;
       uint32_t two = (one + (1 << 6) + e) | ((uint32_t)symbols[j] << 16);
       int stop = pos + (HUF_SLOTS >> (d + e));
       for (int k = 0; triples && k < n; ++k) {
-        int f = lengths[symbols[k]];
+        int f = sym_len[k];
         if (d + e + f > HUF_BITS) break;
         uint32_t three = (two + (1 << 6) + f) | ((uint32_t)symbols[k] << 24);
         int limit = pos + (HUF_SLOTS >> (d + e + f));
@@ -622,26 +662,19 @@ static int huffman_table(const uint8_t* src, int size, int len, uint32_t* table,
   return HUF_BITS + n;
 }
 
-// Inline so each call specializes the loop for one, two or a variable
-// number of symbols (stride zero). Five lookups use at most 55 bits per stream.
-#if defined(_MSC_VER)
-static __forceinline
-#elif defined(__GNUC__) || defined(__clang__)
-static inline __attribute__((always_inline))
-#else
-static inline
-#endif
-void huffman_read4(const uint8_t* src, uint8_t* out, const uint32_t* table, int quarter,
-                   int* bit, const int* end, int* used, int stride) {
+// A fixed stride lets all four streams share one output offset.
+// Five lookups use at most 55 bits per stream.
+HUF_INLINE void huffman_read4_fixed(const uint8_t* HUF_RESTRICT src, uint8_t* HUF_RESTRICT out,
+                                    const uint32_t* HUF_RESTRICT table, int quarter,
+                                    int* HUF_RESTRICT bit, const int* HUF_RESTRICT end,
+                                    int* HUF_RESTRICT used, int stride) {
   int i = 0;
-  while (stride ? i <= quarter - 5 * stride :
-         (used[0] <= quarter - 16 && used[1] <= quarter - 16 &&
-          used[2] <= quarter - 16 && used[3] <= quarter - 16)) {
+  while (i <= quarter - 5 * stride) {
     if (end[0] - bit[0] < 64 || end[1] - bit[1] < 64 ||
         end[2] - bit[2] < 64 || end[3] - bit[3] < 64) break;
     uint64_t word[4];
     for (int j = 0; j < 4; ++j) {
-      endian_handler(false, &word[j], src + (bit[j] >> 3), 8);
+      endian_handler(false, &word[j], src + ((unsigned)bit[j] >> 3), 8);
       word[j] <<= bit[j] & 7;
     }
     for (int k = 0; k < 5; ++k) {
@@ -652,25 +685,84 @@ void huffman_read4(const uint8_t* src, uint8_t* out, const uint32_t* table, int 
         if (stride == 1) {
           dst[i + k] = (uint8_t)bytes;
         }
-        else if (stride == 2) {
+        else {
           uint16_t pair = (uint16_t)bytes;
           endian_handler(true, dst + i + 2 * k, &pair, 2);
         }
-        else {
-          // The fifth store ends at most 4 * 3 + 4 bytes into this batch.
-          endian_handler(true, dst + used[j], &bytes, 4);
-          used[j] += (entry >> 6) & 3;
-        }
-        word[j] <<= entry & 63;
+        if (k < 4) word[j] <<= entry & 63;
         bit[j] += entry & 63;
       }
     }
     i += 5 * stride;
   }
-  if (stride) {
-    for (int j = 0; j < 4; ++j) used[j] = i;
-  }
+  for (int j = 0; j < 4; ++j) used[j] = i;
 }
+
+// Each lookup emits one to three bytes. Advance four independent pointers
+// and keep this loop separate to reduce register spills on x86-64.
+HUF_INLINE void huffman_read4_variable_core(
+    const uint8_t* HUF_RESTRICT src, uint8_t* HUF_RESTRICT out,
+    const uint32_t* HUF_RESTRICT table, int quarter, int* HUF_RESTRICT bit,
+    const int* HUF_RESTRICT end, int* HUF_RESTRICT used) {
+  uint8_t* d0 = out;
+  uint8_t* d1 = out + quarter;
+  uint8_t* d2 = out + 2 * quarter;
+  uint8_t* d3 = out + 3 * quarter;
+  const uint8_t* l0 = d0 + quarter - 16;
+  const uint8_t* l1 = d1 + quarter - 16;
+  const uint8_t* l2 = d2 + quarter - 16;
+  const uint8_t* l3 = d3 + quarter - 16;
+  int e0 = end[0] - 64, e1 = end[1] - 64, e2 = end[2] - 64, e3 = end[3] - 64;
+  int b0 = bit[0], b1 = bit[1], b2 = bit[2], b3 = bit[3];
+  while (d0 <= l0 && d1 <= l1 && d2 <= l2 && d3 <= l3 &&
+         b0 <= e0 && b1 <= e1 && b2 <= e2 && b3 <= e3) {
+    uint64_t w0, w1, w2, w3;
+    endian_handler(false, &w0, src + ((unsigned)b0 >> 3), 8); w0 <<= b0 & 7;
+    endian_handler(false, &w1, src + ((unsigned)b1 >> 3), 8); w1 <<= b1 & 7;
+    endian_handler(false, &w2, src + ((unsigned)b2 >> 3), 8); w2 <<= b2 & 7;
+    endian_handler(false, &w3, src + ((unsigned)b3 >> 3), 8); w3 <<= b3 & 7;
+#if defined(__GNUC__) && __GNUC__ >= 8 && !defined(__clang__)
+    #pragma GCC unroll 1
+#endif
+    for (int k = 0; k < 5; ++k) {
+      uint32_t t0 = table[w0 >> (64 - HUF_BITS)];
+      uint32_t t1 = table[w1 >> (64 - HUF_BITS)];
+      uint32_t t2 = table[w2 >> (64 - HUF_BITS)];
+      uint32_t t3 = table[w3 >> (64 - HUF_BITS)];
+      uint32_t v0 = t0 >> 8, v1 = t1 >> 8, v2 = t2 >> 8, v3 = t3 >> 8;
+      // The fifth store ends at most 4 * 3 + 4 bytes into this batch.
+      endian_handler(true, d0, &v0, 4); d0 += (t0 >> 6) & 3;
+      endian_handler(true, d1, &v1, 4); d1 += (t1 >> 6) & 3;
+      endian_handler(true, d2, &v2, 4); d2 += (t2 >> 6) & 3;
+      endian_handler(true, d3, &v3, 4); d3 += (t3 >> 6) & 3;
+      w0 <<= t0 & 63; w1 <<= t1 & 63; w2 <<= t2 & 63; w3 <<= t3 & 63;
+      b0 += t0 & 63; b1 += t1 & 63; b2 += t2 & 63; b3 += t3 & 63;
+    }
+  }
+  bit[0] = b0; bit[1] = b1; bit[2] = b2; bit[3] = b3;
+  used[0] = (int)(d0 - out);
+  used[1] = (int)(d1 - (out + quarter));
+  used[2] = (int)(d2 - (out + 2 * quarter));
+  used[3] = (int)(d3 - (out + 3 * quarter));
+}
+
+HUF_NOINLINE void huffman_read4_variable(const uint8_t* src, uint8_t* out, const uint32_t* table,
+                                         int quarter, int* bit, const int* end, int* used) {
+  huffman_read4_variable_core(src, out, table, quarter, bit, end, used);
+}
+
+#ifdef HUF_BMI2
+HUF_BMI2 void huffman_read4_variable_bmi2(const uint8_t* src, uint8_t* out, const uint32_t* table,
+                                          int quarter, int* bit, const int* end, int* used) {
+  huffman_read4_variable_core(src, out, table, quarter, bit, end, used);
+}
+
+HUF_BMI2 void huffman_read4_fixed_bmi2(const uint8_t* src, uint8_t* out, const uint32_t* table,
+                                       int quarter, int* bit, const int* end, int* used, int stride) {
+  if (stride == 1) huffman_read4_fixed(src, out, table, quarter, bit, end, used, 1);
+  else huffman_read4_fixed(src, out, table, quarter, bit, end, used, 2);
+}
+#endif
 
 static int huffman_decode(const uint8_t* src, int size, uint8_t* out, int len) {
   if (size < HUF_BITS + 10 || size >= len || len < 256 || len >= (1 << 24)) return 0;
@@ -693,9 +785,18 @@ static int huffman_decode(const uint8_t* src, int size, uint8_t* out, int len) {
     end[j] = pos * 8;
   }
   int used[4] = {0};
-  if (stride == 1) huffman_read4(src, out, table, quarter, bit, end, used, 1);
-  else if (stride == 2) huffman_read4(src, out, table, quarter, bit, end, used, 2);
-  else huffman_read4(src, out, table, quarter, bit, end, used, 0);
+#ifdef HUF_BMI2
+  if (__builtin_cpu_supports("bmi2")) {
+    if (stride) huffman_read4_fixed_bmi2(src, out, table, quarter, bit, end, used, stride);
+    else huffman_read4_variable_bmi2(src, out, table, quarter, bit, end, used);
+  }
+  else
+#endif
+  {
+    if (stride == 1) huffman_read4_fixed(src, out, table, quarter, bit, end, used, 1);
+    else if (stride == 2) huffman_read4_fixed(src, out, table, quarter, bit, end, used, 2);
+    else huffman_read4_variable(src, out, table, quarter, bit, end, used);
+  }
 
   // Finish each quarter independently and require exact consumption with zero padding.
   for (int j = 0; j < 4; ++j) {
