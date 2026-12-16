@@ -20,11 +20,15 @@
 
 static const char* HEX = "0123456789abcdef";
 
-static bool is_valid_char(uint8_t c) {
-    return ( c >= '0' && c <= '9' ) ||
-           ( c >= 'a' && c <= 'z' ) ||
-           ( c >= 'A' && c <= 'Z' ) ||
-            ( c == ':' || c == '-' || c == '_' || c == '.' );
+/* Uppercase bytes are always escaped, so only lowercase device names
+ * can survive verbatim on a case-insensitive filesystem. */
+static bool is_device_name(const char* key) {
+    size_t stem = strcspn(key, ".");
+    if (stem == 3)
+        return !memcmp(key, "con", 3) || !memcmp(key, "prn", 3) ||
+               !memcmp(key, "aux", 3) || !memcmp(key, "nul", 3);
+    return stem == 4 && key[3] >= '1' && key[3] <= '9' &&
+           (!memcmp(key, "com", 3) || !memcmp(key, "lpt", 3));
 }
 
 int key_escape(const uint8_t* to_encode, uint8_t** encoded) {
@@ -39,15 +43,14 @@ int key_escape(const uint8_t* to_encode, uint8_t** encoded) {
     uint8_t* t = buffer;
     const uint8_t* ptr = (const uint8_t*)to_encode;
 
-    if (*ptr == '.') {
-        *t++ = '%'; *t++ = '2'; *t++ = 'e';
-        ptr++;
-    }
+    bool escape_first = *ptr == '.' || is_device_name((const char*)ptr);
     while (*ptr != '\0') {
         uint8_t current = *ptr;
         if (current == '/') {
             *t++ = '-';
-        } else if (current == '-' || !is_valid_char(current)) {
+        } else if ((ptr == to_encode && escape_first) ||
+                   !((current >= 'a' && current <= 'z') || (current >= '0' && current <= '9') ||
+                     current == '_' || current == '.')) {
             *t++ = '%';
             *t++ = HEX[current >> 4];
             *t++ = HEX[current & 0x0f];

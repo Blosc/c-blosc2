@@ -17,8 +17,10 @@ empty components and ``.``/``..`` components in uncompressed file member names
 are rejected when opening a B2Z.
 DictStore retains its escaped representation of dictionary keys.
 Its flat member names use ``-`` for ``/`` and ``%HH`` escapes for literal
-hyphens, percent signs, backslashes and other unsafe bytes; a leading dot
-is escaped as ``%2e``. This replaces the legacy ``\xHH`` representation,
+hyphens, percent signs, colons, backslashes and other unsafe bytes. ASCII
+uppercase letters are escaped to distinguish keys on case-insensitive filesystems.
+A leading dot and the first letter of an otherwise literal DOS device name
+are escaped too. This replaces the legacy ``\xHH`` representation,
 which is not accepted by the current decoder. Python readers/writers must
 use the same encoding when exchanging externalized DictStore values.
 

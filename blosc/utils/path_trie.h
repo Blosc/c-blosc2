@@ -128,6 +128,8 @@ int path_trie_init(path_trie* trie, size_t value_size, path_trie_free_value free
 void path_trie_destroy(path_trie* trie);
 
 path_trie_node* path_trie_find(const path_trie* trie, const uint8_t* key);
+/* Missing groups return success and NULL. Leaf/object ancestors are invalid. */
+int path_trie_find_group(const path_trie* trie, const uint8_t* key, path_trie_node** group);
 int path_trie_get(const path_trie* trie, const uint8_t* key, void** value);
 /* Borrow the node's value; NULL nodes and group nodes return NOT_FOUND. */
 int path_trie_get_from_node(const path_trie_node* node, void** value);
@@ -155,6 +157,8 @@ int path_trie_set_prefix(path_trie* trie, const uint8_t* prefix, const uint8_t* 
  * value while preserving the root node. Afterwards, prune empty ancestors
  * without group values. Leaf count excludes group values. */
 int path_trie_remove(path_trie* trie, const uint8_t* key);
+/* Remove one subtree without pruning ancestors during a post-order traversal. */
+void path_trie_remove_child(path_trie* trie, path_trie_node* node);
 
 /*
  * Opaque group values.

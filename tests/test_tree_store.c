@@ -1636,6 +1636,40 @@ static char* test_tree_store_vlmeta_close_retry(void) {
     return EXIT_SUCCESS;
 }
 
+static char* test_tree_store_failed_moves_and_remove(void) {
+    disk_store_is_b2d = true;
+    snprintf(disk_store_path, sizeof(disk_store_path), "tree_move_%ld.b2d", (long)GETPID());
+    const uint8_t* key = (const uint8_t*)"/g/a";
+    blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = schunks[0]};
+    mu_assert("ERROR: Could not seed move test",
+              blosc2_tree_store_new(&ts, (const uint8_t*)disk_store_path, NULL, 0) == 0 &&
+              blosc2_tree_store_set(ts, key, &value) == 0 &&
+              blosc2_tree_store_set(ts, (const uint8_t*)"/g/b", &value) == 0);
+    char file[180], backup[180];
+    snprintf(file, sizeof(file), "%s/g/a.b2f", disk_store_path);
+    snprintf(backup, sizeof(backup), "%s/g/saved", disk_store_path);
+    mu_assert("ERROR: Could not obstruct old member removal",
+              rename(file, backup) == 0 && fs_mkdir(file) == 0);
+    value.schunk = schunks[1];
+    mu_assert("ERROR: Failed migration left a duplicate in EmbedStore",
+              blosc2_tree_store_set_threshold(ts, 1024) == 0 &&
+              blosc2_tree_store_set(ts, key, &value) < 0 &&
+              !blosc2_embed_store_contains_key(ts->owner.store_storage.estore, key));
+    mu_assert("ERROR: Partial removal left a stale leaf or lost the failed member",
+              blosc2_tree_store_remove(ts, (const uint8_t*)"/g") < 0 &&
+              blosc2_tree_store_get_length(ts) == 1 && blosc2_tree_store_contains_key(ts, key) &&
+              !blosc2_tree_store_contains_key(ts, (const uint8_t*)"/g/b"));
+    mu_assert("ERROR: Could not restore old member", RMDIR(file) == 0 && rename(backup, file) == 0);
+    blosc2_store_value old = {0};
+    mu_assert("ERROR: Failed move changed the original location", blosc2_tree_store_get(ts, key, &old) == 0);
+    blosc2_store_value_free(&old);
+    mu_assert("ERROR: Could not retry move and recursive removal",
+              blosc2_tree_store_set(ts, key, &value) == 0 &&
+              blosc2_tree_store_remove(ts, (const uint8_t*)"/g") == 0 &&
+              blosc2_tree_store_get_length(ts) == 0 && blosc2_tree_store_close(ts) == 0);
+    return EXIT_SUCCESS;
+}
+
 static char* test_tree_store_remove_mixed_groups(void) {
     disk_store_is_b2d = true;
     snprintf(disk_store_path, sizeof(disk_store_path), "tree_remove_mixed_%ld.b2d", (long)GETPID());
@@ -1662,6 +1696,7 @@ static char* test_tree_store_remove_mixed_groups(void) {
     mu_assert("ERROR: Could not reopen mixed group",
               blosc2_tree_store_open(&ts, (const uint8_t*)disk_store_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0 &&
               blosc2_tree_store_get_length(ts) == 4);
+    mu_assert("ERROR: WRONLY creation did not persist b2tree", blosc2_tree_store_get_version(ts) == 2);
     mu_assert("ERROR: Could not remove metadata-only group",
               blosc2_tree_store_remove(ts, (const uint8_t*)"/g/onlymeta") == 0);
     mu_assert("ERROR: Could not recursively remove both storage tiers",
@@ -1734,6 +1769,7 @@ static char* s_run_tests(void) {
     RUN_TEST(test_tree_store_reject_sparse_embed);
     RUN_TEST(test_tree_store_vlmeta_carriers);
     RUN_TEST(test_tree_store_vlmeta_close_retry);
+    RUN_TEST(test_tree_store_failed_moves_and_remove);
     RUN_TEST(test_tree_store_remove_mixed_groups);
     RUN_TEST(test_tree_store_supplied_embed);
     RUN_TEST(test_path_trie_group_values);

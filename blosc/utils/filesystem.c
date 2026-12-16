@@ -1065,6 +1065,18 @@ int fs_atomic_file_rename(const char* from, const char* to) {
     return BLOSC2_ERROR_SUCCESS;
 }
 
+int fs_remove_file(const char* path) {
+    assert(path != NULL);
+#ifdef _WIN32
+    int rc = _unlink(path);
+#else
+    int rc = unlink(path);
+#endif
+    if (rc == 0 || errno == ENOENT) return BLOSC2_ERROR_SUCCESS;
+    BLOSC_TRACE_ERROR("Could not remove file '%s'", path);
+    return BLOSC2_ERROR_FILE_REMOVE;
+}
+
 int fs_file_exists(const char* path) {
     struct stat st;
     if (stat(path, &st) == 0) {

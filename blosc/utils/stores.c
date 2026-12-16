@@ -15,13 +15,13 @@
 #include <string.h>
 
 #include "blosc-private.h"
+#include "embed-store/embed-store-private.h"
 #include "hash_map.h"
 #include "filesystem.h"
 #include "string_manipulation.h"
 #include "ziputils.h"
 
 const uint8_t b2e_name[] = "embed.b2e";
-const uint8_t b2e_name_extensionless[] = "embed";
 const uint8_t b2nd_extension[] = "b2nd";
 const uint8_t schunk_extension[] = "b2f";
 const uint8_t object_array_extension[] = "b2o";
@@ -907,24 +907,7 @@ int b2_store_persistence_remove_file(const b2_store_persistence* storage, const 
         return rc;
     }
 
-    rc = fs_file_exists(full_path);
-    if (rc == BLOSC2_ERROR_NOT_FOUND) {
-        free(full_path);
-        return BLOSC2_ERROR_SUCCESS;
-    }
-    if (rc < 0) {
-        BLOSC_TRACE_ERROR("Could not check whether '%s' exists", full_path);
-        free(full_path);
-        return rc;
-    }
-
-    if (blosc2_remove_urlpath(full_path) != 0) {
-        BLOSC_TRACE_ERROR("Could not remove '%s'", full_path);
-        rc = BLOSC2_ERROR_FILE_REMOVE;
-    } else {
-        rc = BLOSC2_ERROR_SUCCESS;
-    }
-
+    rc = fs_remove_file(full_path);
     free(full_path);
     return rc;
 }
@@ -963,14 +946,7 @@ int b2_store_persistence_write(
     }
 
     if (store_in_embed) {
-        int rc = blosc2_embed_store_remove(storage->estore, key);
-        if (rc < 0) {
-            BLOSC_TRACE_ERROR("Could not remove the previous embedded value for key '%s'",
-                              (const char*)key);
-            return rc;
-        }
-
-        rc = blosc2_embed_store_set(storage->estore, key, value);
+        int rc = priv_embed_store_upsert(storage->estore, key, value);
         if (rc < 0) {
             BLOSC_TRACE_ERROR("Could not store value in the EmbedStore for key '%s'",
                               (const char*)key);
@@ -984,6 +960,10 @@ int b2_store_persistence_write(
     assert(relative_path[0] != '\0');
     assert(relative_path[0] != '/' && relative_path[0] != '\\');
 
+    if (!fs_relative_path_is_valid((const char*)relative_path)) {
+        BLOSC_TRACE_ERROR("Invalid external member name '%s'", (const char*)relative_path);
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
     const uint8_t* base_path;
     if (storage->storage_type == BLOSC2_STORE_B2Z) {
         assert(storage->tmpdir != NULL);
@@ -1017,6 +997,23 @@ int b2_store_persistence_write(
 
     *target = B2_STORE_WRITE_FILE;
     return BLOSC2_ERROR_SUCCESS;
+}
+
+int b2_store_finish_move(const b2_store_persistence* storage, const uint8_t* key,
+                         const uint8_t* old_path, const uint8_t* new_path) {
+    assert(storage != NULL && key != NULL);
+    /* A NULL path denotes an embedded member. Same-location writes already
+     * replaced the old snapshot, so there is nothing to remove. */
+    if (old_path == new_path || (old_path != NULL && new_path != NULL &&
+        strcmp((const char*)old_path, (const char*)new_path) == 0)) return 0;
+    int rc = old_path == NULL ? blosc2_embed_store_remove(storage->estore, key)
+                              : b2_store_persistence_remove_file(storage, old_path);
+    if (rc < 0) {
+        int rollback = new_path == NULL ? blosc2_embed_store_remove(storage->estore, key)
+                                        : b2_store_persistence_remove_file(storage, new_path);
+        if (rollback < 0) BLOSC_TRACE_ERROR("Could not roll back move of '%s'", (const char*)key);
+    }
+    return rc;
 }
 
 static int s_store_storage_persist_embed_store(
@@ -1429,6 +1426,8 @@ typedef struct {
     void* ctx;
     bool recursive;
     bool zip_offsets;
+    int64_t embed_offset;
+    size_t embed_length;
 }zip_context;
 
 /* Positive means skip this entry; negative means abort opening the store. */
@@ -1440,7 +1439,16 @@ static int s_b2z_entry_compression(zip_archive* archive, const zip_entry* entry)
                           (const char*)entry->filename);
         return BLOSC2_ERROR_FILE_OPEN;
     }
-    if (stat.m_method == 0) return BLOSC2_ERROR_SUCCESS; /* ZIP STORED. */
+    if (stat.m_method == 0) {
+        if (entry->offset <= 0 || (uint64_t)entry->offset > archive->archive.m_archive_size ||
+            stat.m_comp_size != stat.m_uncomp_size || stat.m_uncomp_size > INT64_MAX ||
+            stat.m_uncomp_size > archive->archive.m_archive_size - (uint64_t)entry->offset ||
+            stat.m_uncomp_size != entry->length) {
+            BLOSC_TRACE_ERROR("Invalid B2Z member window for '%s'", (const char*)entry->filename);
+            return BLOSC2_ERROR_DATA;
+        }
+        return BLOSC2_ERROR_SUCCESS;
+    }
     if (strcmp((const char*)entry->filename, (const char*)b2e_name) == 0) {
         BLOSC_TRACE_ERROR("Cannot open B2Z: EmbedStore '%s' uses ZIP compression method %u",
                           (const char*)entry->filename, (unsigned)stat.m_method);
@@ -1467,6 +1475,12 @@ static int s_zip_callback(zip_archive* archive, void* ctx, zip_entry* entry) {
     }
     if (strcmp((const char*)entry->filename, (const char*)b2e_name) == 0) {
         free(entry->filename);
+        if (zctx->embed_offset != 0) {
+            BLOSC_TRACE_ERROR("Duplicate EmbedStore in B2Z");
+            return BLOSC2_ERROR_DATA;
+        }
+        zctx->embed_offset = entry->offset;
+        zctx->embed_length = entry->length;
         return BLOSC2_ERROR_SUCCESS;
     }
     if (!fs_relative_path_is_valid((const char*)entry->filename)) {
@@ -1487,6 +1501,37 @@ static int s_zip_callback(zip_archive* archive, void* ctx, zip_entry* entry) {
     disk_entry.offset = zctx->zip_offsets ? entry->offset : -1;
     disk_entry.length = entry->length;
     int rc = zctx->on_entry(zctx->ctx, &disk_entry);
+    return rc;
+}
+
+int b2_store_open_buffer(b2_store_persistence* storage, void* buffer, size_t size,
+                         b2_store_open_entry_fn on_entry, void* ctx, bool recursive) {
+    assert(storage != NULL && buffer != NULL && size != 0 && on_entry != NULL);
+    zip_archive archive = {0};
+    if (!ziputils_reader_init_heap(&archive, buffer, size)) {
+        BLOSC_TRACE_ERROR("Could not open B2Z buffer");
+        return BLOSC2_ERROR_FAILURE;
+    }
+    storage->storage_type = BLOSC2_STORE_CONTIGUOUS;
+    storage->mode = BLOSC2_STORE_OPEN_MODE_RDONLY;
+    storage->urlpath = buffer;
+    zip_context index = {.on_entry = on_entry, .ctx = ctx, .recursive = recursive, .zip_offsets = true};
+    int rc = ziputils_reader_foreach(&archive, &index, s_zip_callback);
+    ziputils_reader_end(&archive);
+    if (rc < 0) return rc;
+    if (index.embed_length == 0) {
+        BLOSC_TRACE_ERROR("Missing or empty EmbedStore in B2Z buffer");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    blosc2_schunk* sc = blosc2_schunk_from_buffer((uint8_t*)buffer + index.embed_offset,
+                                                  (int64_t)index.embed_length, true);
+    if (sc == NULL) {
+        BLOSC_TRACE_ERROR("Could not read EmbedStore frame from buffer");
+        return BLOSC2_ERROR_FAILURE;
+    }
+    rc = blosc2_embed_store_from_schunk(&storage->estore, sc, false);
+    if (rc < 0) blosc2_schunk_free(sc);
+    else priv_embed_store_private(storage->estore)->mode = storage->mode;
     return rc;
 }
 

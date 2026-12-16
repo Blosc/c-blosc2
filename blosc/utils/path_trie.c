@@ -450,12 +450,14 @@ int path_trie_set(path_trie* trie, const uint8_t* key, void* value) {
             path_trie_node_type type = is_last ? NODE_LEAF : NODE_STRUCTURAL;
             child = node_new(segment, length, node, type);
             if (child == NULL) {
+                node_prune_empty_groups(trie, node);
                 free(value_copy);
                 return BLOSC2_ERROR_MEMORY_ALLOC;
             }
             int rc = node_add_child(node, child);
             if (rc < 0) {
                 node_free(trie, child);
+                node_prune_empty_groups(trie, node);
                 free(value_copy);
                 return rc;
             }
@@ -483,9 +485,10 @@ int path_trie_set(path_trie* trie, const uint8_t* key, void* value) {
         node = child;
     }
 
-    /* Empty key (or just "/"): nothing to store */
+    /* The root is always a group. */
     free(value_copy);
-    return BLOSC2_ERROR_SUCCESS;
+    BLOSC_TRACE_ERROR("Cannot store a leaf at the trie root");
+    return BLOSC2_ERROR_INVALID_PARAM;
 }
 
 int path_trie_set_prefix(path_trie* trie, const uint8_t* prefix, const uint8_t* key, void* value) {
@@ -519,23 +522,41 @@ int path_trie_set_prefix(path_trie* trie, const uint8_t* prefix, const uint8_t* 
     return BLOSC2_ERROR_SUCCESS;
 }
 
-path_trie_node* path_trie_find(const path_trie* trie, const uint8_t* key) {
+static int find_node(const path_trie* trie, const uint8_t* key, path_trie_node** result) {
     assert(trie != NULL);
     assert(trie->root != NULL);
     assert(key != NULL);
 
+    assert(result != NULL);
+    *result = NULL;
     path_trie_node* node = trie->root;
     size_t pos = 0;
     size_t length = 0;
     const uint8_t* segment = NULL;
 
     while ( ( segment = next_segment(key, &pos, &length) ) != NULL ) {
+        if (!node_is_structural(node)) return BLOSC2_ERROR_INVALID_PARAM;
         node = node_get_child(node, segment, length);
-        if (node == NULL) {
-            return NULL;
-        }
+        if (node == NULL) return 0;
     }
+    *result = node;
+    return 0;
+}
+
+path_trie_node* path_trie_find(const path_trie* trie, const uint8_t* key) {
+    path_trie_node* node;
+    (void)find_node(trie, key, &node);
     return node;
+}
+
+int path_trie_find_group(const path_trie* trie, const uint8_t* key, path_trie_node** group) {
+    int rc = find_node(trie, key, group);
+    if (rc < 0 || (*group != NULL && !node_is_structural(*group))) {
+        *group = NULL;
+        BLOSC_TRACE_ERROR("A leaf or object cannot be a group or have children");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    return 0;
 }
 
 int path_trie_get_from_node(const path_trie_node* node, void** value) {
@@ -630,6 +651,13 @@ int path_trie_get_prefix(const path_trie* trie, const uint8_t* prefix, const uin
     return BLOSC2_ERROR_NOT_FOUND;
 }
 
+void path_trie_remove_child(path_trie* trie, path_trie_node* node) {
+    assert(trie != NULL && node != NULL && node->parent != NULL);
+    trie->leaf_count -= node_count_values(node);
+    node_remove_child(node->parent, node);
+    node_free(trie, node);
+}
+
 int path_trie_remove(path_trie* trie, const uint8_t* key) {
     assert(trie != NULL);
     assert(trie->root != NULL);
@@ -640,15 +668,14 @@ int path_trie_remove(path_trie* trie, const uint8_t* key) {
         return BLOSC2_ERROR_NOT_FOUND;
     }
 
-    trie->leaf_count -= node_count_values(node);
     if (node == trie->root) {
+        trie->leaf_count = 0;
         node_clear_group(trie, node);
         return BLOSC2_ERROR_SUCCESS;
     }
 
     path_trie_node* parent = node->parent;
-    node_remove_child(parent, node);
-    node_free(trie, node);
+    path_trie_remove_child(trie, node);
 
     node_prune_empty_groups(trie, parent);
     return BLOSC2_ERROR_SUCCESS;

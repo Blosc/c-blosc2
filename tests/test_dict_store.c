@@ -1500,6 +1500,15 @@ static char* test_dict_store_embed_overwrite(void) {
 
     mu_assert("ERROR: Could not set an embedded value",
         blosc2_dict_store_set(ds, key, &remote) == 0);
+    blosc2_store_value invalid = remote;
+    invalid.remote.path = NULL;
+    blosc2_store_value previous = {0};
+    mu_assert("ERROR: Failed embedded replacement lost the previous value",
+        blosc2_dict_store_set(ds, key, &invalid) < 0 &&
+        blosc2_dict_store_get(ds, key, &previous) == 0 &&
+        previous.tag == BLOSC2_STORE_VALUE_REMOTE &&
+        strcmp((const char*)previous.remote.path, (const char*)remote_path) == 0);
+    blosc2_store_value_free(&previous);
     mu_assert("ERROR: Could not overwrite it with a schunk in the map",
         blosc2_dict_store_set(ds, key, &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
     mu_assert("ERROR: The length changed after overwriting across tiers",
@@ -2004,8 +2013,10 @@ static char* test_key_encode(void) {
         }
     }
 
-    static const char* plain[] = {"/with-dash", "/literal%41", "/with\\backslash", ".hidden"};
-    static const char* encoded[] = {"-with%2ddash", "-literal%2541", "-with%5cbackslash", "%2ehidden"};
+    static const char* plain[] = {"/with-dash", "/literal%41", "/with\\backslash", ".hidden",
+                                  "a:b", "A", "con.txt", "lpt1", "COM2"};
+    static const char* encoded[] = {"-with%2ddash", "-literal%2541", "-with%5cbackslash", "%2ehidden",
+                                    "a%3ab", "%41", "%63on.txt", "%6cpt1", "%43%4f%4d2"};
     for (size_t i = 0; i < ARRAY_SIZE(plain); i++) {
         uint8_t* result = NULL;
         mu_assert("ERROR: Could not encode expected name", key_escape((const uint8_t*)plain[i], &result) == 0);
@@ -2062,6 +2073,7 @@ static char* test_dict_store_percent_keys(void) {
     static const char* keys[] = {
         "/with-dash", "/with%2ddash", "/with space", "/literal\\x41",
         "/literal%41", "/unicode/ñ/日本語", "/percent%",
+        "con", "NUL", "a:b", "Case", "case", "com1.txt",
     };
     for (int backend = 0; backend < 2; backend++) {
         const uint8_t* path = backend ? archive_path : dir_path;

@@ -180,12 +180,17 @@ int ziputils_reader_iter_get_filename( zip_archive_iter *iter, uint8_t** pfilena
 
     // if mz_zip_reader_get_filename succeeds with the parameters shown in the previous line, returns the size of the
     // filename including the null character terminator '\0'
-    const uint8_t* filename_buffer = malloc(filename_length * sizeof(uint8_t));
+    uint8_t* filename_buffer = malloc(filename_length);
     if (filename_buffer == NULL) return BLOSC2_ERROR_MEMORY_ALLOC;
 
-    filename_length = mz_zip_reader_get_filename(iter->archive, iter->index, (char*)filename_buffer, filename_length);
+    if (mz_zip_reader_get_filename(iter->archive, iter->index, (char*)filename_buffer, filename_length) != filename_length ||
+        strlen((const char*)filename_buffer) + 1 != filename_length) {
+        BLOSC_TRACE_ERROR("Invalid ZIP member name");
+        free(filename_buffer);
+        return BLOSC2_ERROR_DATA;
+    }
 
-    *pfilename_buffer = (uint8_t*)filename_buffer;
+    *pfilename_buffer = filename_buffer;
     *pfilename_length = filename_length;
     return BLOSC2_ERROR_SUCCESS;
 }

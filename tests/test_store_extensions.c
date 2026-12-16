@@ -21,8 +21,9 @@ int tests_run = 0;
         printf("FINISHED TEST: '" #func "'\n"); \
     } while (0)
 
-static const char* keys[] = {"plain", "array", "batch"};
-static const char* members[] = {"plain.b2f", "array.b2nd", "batch.b2b"};
+/* The user key "embed" must not collide with the private embed.b2e member. */
+static const char* keys[] = {"embed", "array", "batch"};
+static const char* members[] = {"embed.b2f", "array.b2nd", "batch.b2b"};
 static const char* metalayers[] = {NULL, "b2nd", "batcharray"};
 
 static char* directory = NULL;
@@ -114,8 +115,18 @@ static char* s_check_extensions(bool is_tree, int backend) {
     int rc = is_tree ? blosc2_tree_store_new(&tree, urlpath, NULL, 0)
                      : blosc2_dict_store_new(&dict, urlpath, NULL, 0);
     mu_assert("ERROR: Could not create extension store", rc == 0);
+    if (is_tree) {
+        blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = chunks[0]};
+        mu_assert("ERROR: A leaf replaced the root group",
+                  blosc2_tree_store_set(tree, (const uint8_t*)"/", &value) == BLOSC2_ERROR_INVALID_PARAM &&
+                  blosc2_tree_store_set(tree, (const uint8_t*)"///", &value) == BLOSC2_ERROR_INVALID_PARAM);
+    }
     for (size_t i = 0; i < 3; i++) {
-        blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = chunks[i]};
+        blosc2_store_value value = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = chunks[(i + 1) % 3]};
+        rc = is_tree ? blosc2_tree_store_set(tree, (const uint8_t*)keys[i], &value)
+                     : blosc2_dict_store_set(dict, (const uint8_t*)keys[i], &value);
+        mu_assert("ERROR: Could not seed member with a different extension", rc == 0);
+        value.schunk = chunks[i];
         rc = is_tree ? blosc2_tree_store_set(tree, (const uint8_t*)keys[i], &value)
                      : blosc2_dict_store_set(dict, (const uint8_t*)keys[i], &value);
         mu_assert("ERROR: Could not store typed value", rc == 0);

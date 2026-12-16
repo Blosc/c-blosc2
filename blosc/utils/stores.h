@@ -14,7 +14,6 @@
 #include <stdint.h>
 
 extern const uint8_t b2e_name[];
-extern const uint8_t b2e_name_extensionless[];
 extern const uint8_t b2nd_extension[];
 extern const uint8_t schunk_extension[];
 extern const uint8_t object_array_extension[];
@@ -122,7 +121,12 @@ int b2_store_persistence_write(
     const uint8_t* key, // This is needed in case the value is stored in the EmbedStore
     const uint8_t* relative_path, // Canonical member name, '/' separators, no root or dot segments.
     blosc2_store_value* value,
-    b2_store_persistence_write_target* target); // The last parameter returns where the value was stored, either in disk or the EmbedStore
+    b2_store_persistence_write_target* target);
+
+/* Finish a move across tiers or extensions. On failure discard the newly
+ * written member and leave the old index entry in place. */
+int b2_store_finish_move(const b2_store_persistence* storage, const uint8_t* key,
+                         const uint8_t* old_path, const uint8_t* new_path);
 
 // In case the file is not found it successfully returns, in case it finds the file but can't remove it, returns an error
 int b2_store_persistence_remove_file(const b2_store_persistence* storage, const uint8_t* relative_path);
@@ -157,11 +161,14 @@ int b2_store_to_b2z_from_buffer(
 
 typedef struct {
     uint8_t* filename; // Canonical relative member name using '/'; on_entry owns and frees it.
-    int64_t offset; // Valid for entries read directly from a ZIP
+    int64_t offset; // ZIP member offset, or -1 for a file in the working directory.
     size_t length;
 }b2_store_disk_entry;
 
 typedef int (*b2_store_open_entry_fn)(void* ctx, b2_store_disk_entry* entry);
+
+int b2_store_open_buffer(b2_store_persistence* storage, void* buffer, size_t size,
+                         b2_store_open_entry_fn on_entry, void* ctx, bool recursive);
 /*
  * It does not follow subdirectories, in other words, it just takes into account the first level of a B2D store
  */

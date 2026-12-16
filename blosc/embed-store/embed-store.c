@@ -243,17 +243,22 @@ static int s_embed_save_schunk(embed_store_private* es, const uint8_t* key, blos
     }
 
     int64_t start = es->current_offset;
+    if (frame_length > INT64_MAX - start) {
+        BLOSC_TRACE_ERROR("Embedded snapshot exceeds the offset range");
+        if (needs_free) free(frame);
+        return BLOSC2_ERROR_MAX_BUFSIZE_EXCEEDED;
+    }
     int64_t stop = start + frame_length;
     int rc = s_set_slice(es->estore.schunk, start, stop, frame);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not set slice buffer");
         goto cleanup;
     }
-    es->current_offset = stop;
     /* Publish only after the new snapshot has been written. On failure an
        existing entry still addresses its previous snapshot. */
     value val = s_value_create_local(start, (size_t)frame_length);
     rc = hash_map_set(&es->hm, key, &val);
+    if (rc == 0) es->current_offset = stop;
 
 cleanup:
     if (needs_free) {
@@ -284,19 +289,6 @@ static int s_embed_save_remote(embed_store_private* estore, const uint8_t* key, 
         free(val.f_remote.path);
     }
     return rc;
-}
-
-static int s_embed_check_set_op(embed_store_private* estore, const uint8_t* key) {
-    if (estore->mode == BLOSC2_STORE_OPEN_MODE_RDONLY) {
-        BLOSC_TRACE_ERROR("Cannot call set with open_mode equal to BLOSC2_STORE_OPEN_MODE_RDONLY");
-        return BLOSC2_ERROR_INVALID_PARAM;
-    }
-
-    if (hash_map_contains_key(&estore->hm, key)) {
-        BLOSC_TRACE_ERROR("EmbedStore already contains key '%s'", (const char*)key);
-        return BLOSC2_ERROR_INVALID_PARAM;
-    }
-    return BLOSC2_ERROR_SUCCESS;
 }
 
 static int s_embed_validate_schunk_and_return_version(blosc2_schunk* schunk) {
@@ -706,27 +698,31 @@ int blosc2_embed_store_set(blosc2_embed_store* estore, const uint8_t* key, blosc
         BLOSC_TRACE_ERROR("Neither es, nor key, nor schunk can be equal to NULL");
         return BLOSC2_ERROR_NULL_POINTER;
     }
-    embed_store_private* es = priv_embed_store_private(estore);
-    int rc = s_embed_check_set_op(es, key);
-    if (rc < 0) {
-        BLOSC_TRACE_ERROR("Cannot call blosc2_embed_store_set");
-        return rc;
+    if (blosc2_embed_store_contains_key(estore, key)) {
+        BLOSC_TRACE_ERROR("EmbedStore already contains key '%s'", (const char*)key);
+        return BLOSC2_ERROR_INVALID_PARAM;
     }
+    return priv_embed_store_upsert(estore, key, value);
+}
 
-    blosc2_schunk* schunk = NULL;
+int priv_embed_store_upsert(blosc2_embed_store* estore, const uint8_t* key, blosc2_store_value* value) {
+    assert(estore != NULL && key != NULL && value != NULL);
+    embed_store_private* es = priv_embed_store_private(estore);
+    if (es->mode == BLOSC2_STORE_OPEN_MODE_RDONLY) {
+        BLOSC_TRACE_ERROR("Cannot write to a read-only EmbedStore");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
     switch (value->tag) {
     case BLOSC2_STORE_VALUE_SCHUNK:
-        schunk = value->schunk;
-        rc = s_embed_save_schunk(es, key, schunk);
+        if (value->schunk != NULL) return s_embed_save_schunk(es, key, value->schunk);
         break;
     case BLOSC2_STORE_VALUE_REMOTE:
-        rc = s_embed_save_remote(es, key, value->remote.urlbase, value->remote.path);
+        if (value->remote.urlbase != NULL && value->remote.path != NULL)
+            return s_embed_save_remote(es, key, value->remote.urlbase, value->remote.path);
         break;
     }
-    if (rc < 0) {
-        BLOSC_TRACE_ERROR("Could not insert value in EmbedStore");
-    }
-    return rc;
+    BLOSC_TRACE_ERROR("Invalid EmbedStore value");
+    return BLOSC2_ERROR_INVALID_PARAM;
 }
 
 int blosc2_embed_store_remove(blosc2_embed_store* estore, const uint8_t* key) {

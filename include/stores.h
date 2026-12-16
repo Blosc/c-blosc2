@@ -1137,6 +1137,7 @@ BLOSC_EXPORT int blosc2_tree_store_get(const blosc2_tree_store* tstore, const ui
 /**
  * @brief Insert or replace a SChunk at a nonempty key.
  *
+ * The owner's root is always a group and cannot be replaced by a leaf.
  * Intermediate group nodes are created as needed. Sparse memory owners
  * borrow the SChunk; disk owners serialize it. The input value is not consumed.
  * A view writes to its owner at the translated key. RDONLY and closed owners

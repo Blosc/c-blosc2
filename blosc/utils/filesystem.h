@@ -61,6 +61,8 @@ int fs_create_tmp_file(const char* path, char** out);
 int fs_create_tmp_dir(char** ptmpdir_path);
 int fs_create_tmp_dir_alongside(const char* base, char** ptmpdir_path);
 int fs_remove_dir_recursive(const char* dir_path);
+/* Remove a file, never a directory. Missing files are already removed. */
+int fs_remove_file(const char* path);
 int fs_create_dir_recursive(const char* dir_path);
 int fs_create_dir_recursive_check_extension_paths(const char* dir_path);
 int fs_atomic_file_rename(const char* from, const char* to);
