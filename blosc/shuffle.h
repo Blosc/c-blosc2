@@ -23,6 +23,14 @@
 
 #include <stdint.h>
 
+/* Shared by shuffle and codec dispatch. GCC 8 fixed PR 85100. Avoid
+ * Clang's CPU runtime symbols on Windows and static x86-64 macOS builds. */
+#if (defined(__clang__) && __clang_major__ >= 10 && !defined(_WIN32) && \
+     !(defined(__APPLE__) && defined(__x86_64__) && defined(BUILD_STATIC))) || \
+    (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8)
+  #define BLOSC_HAVE_CPU_FEAT_INTRIN 1
+#endif
+
 /**
   Internal bitshuffle routine that accepts a scratch buffer `tmp` of at least `blocksize` bytes.
   With NULL, it allocates a temporary one (as blosc2_bitshuffle() does).
