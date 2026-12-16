@@ -16,8 +16,6 @@
 #include "blosc2.h"
 
 void register_codecs(void) {
-  // May add .free func in future
-
   blosc2_codec ndlz = BLOSC2_CODEC_DEFAULTS;
   ndlz.compcode = BLOSC_CODEC_NDLZ;
   ndlz.version = 1;

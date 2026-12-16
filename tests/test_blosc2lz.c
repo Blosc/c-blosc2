@@ -120,20 +120,32 @@ static void check_auto_shuffle(void) {
   blosc2_free_ctx(dc);
   blosc2_free_ctx(cc);
 
-  // A postfilter needs a separate buffer for its input.
+  // The secondary decoder and postfilter both need scratch during this round trip.
+  // Vary the step every 16 elements so the encoded matches repeat enough for LZ4.
+  for (int i = 0; i < B / 2; ++i) {
+    int step = i / 16;
+    input[2 * i] = (uint8_t)(step * (step + 1) / 2);
+  }
+  cp.second_codec = BLOSC2_SECOND_CODEC_LZ4;
   blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
   blosc2_postfilter_params postparams = {0};
   dp.postfilter = copy_postfilter;
   dp.postparams = &postparams;
-  cc = blosc2_create_cctx(cp);
-  dc = blosc2_create_dctx(dp);
-  CHECK(cc && dc);
-  n = blosc2_compress_ctx(cc, input, 2 * B, buf, sizeof(buf));
-  CHECK(n > 0 && n < 2 * B);
-  memset(output, 0, 2 * B);
-  CHECK(blosc2_decompress_ctx(dc, buf, n, output, 2 * B) == 2 * B && !memcmp(input, output, 2 * B));
-  blosc2_free_ctx(dc);
-  blosc2_free_ctx(cc);
+  // L4 guarantees an LZ payload. At L5 a sparse result can make the
+  // second codec unnecessary. Both cases must survive the postfilter.
+  for (int level = 4; level <= 5; ++level) {
+    cp.clevel = level;
+    cc = blosc2_create_cctx(cp);
+    dc = blosc2_create_dctx(dp);
+    CHECK(cc && dc);
+    n = blosc2_compress_ctx(cc, input, 2 * B, buf, sizeof(buf));
+    CHECK(n > 0 && n < 2 * B);
+    if (level == 4) CHECK(buf[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_SECONDARY_MASK);
+    memset(output, 0, 2 * B);
+    CHECK(blosc2_decompress_ctx(dc, buf, n, output, 2 * B) == 2 * B && !memcmp(input, output, 2 * B));
+    blosc2_free_ctx(dc);
+    blosc2_free_ctx(cc);
+  }
 }
 
 static void check_repetitive_planes(void) {

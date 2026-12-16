@@ -95,6 +95,12 @@ The harness takes the element width, raw file, threads, trial-order seed and chu
 
 ## Entropy coding comparison
 
-The measurements below used the same codec implementation on the `next` development branch before the backport to `main`.
-
 The [decoder comparison](results-blosc2lz/huffman-decoder.md) covers levels 8 and 9 at one thread and full concurrency on the M4 Pro, Ryzen 7 7800X3D and Core i9-13900K. It includes a [follow-up on the optimized loops](results-blosc2lz/huffman-decoder.md#fixed-and-variable-output-loops). The [initial Huffman experiments](results-blosc2lz/huffman.md) also compare against Zstd's internal Huffman routines.
+
+## Internal LZ comparison
+
+The [paired measurements](results-blosc2lz/internal-lz.csv) compare revision `d7d3a3fd` with the internal LZ format at all levels. Both builds used 8 MiB chunks, automatic block sizing and no outer filters. The six real inputs above ran at one thread and at full concurrency on each CPU. The x86 single-thread runs used CPU 0.
+
+Each real input and level has six alternating pairs. Single-thread timings alternated the two libraries in one process. Full-thread timings used separate benchmark processes with matching seeds. The `check` columns give a second full-thread measurement with 20 pairs in one process. The `long` columns cover selected cases, including all full-thread slowdowns of at least 5% in either run, with at least 512 MiB processed per timing. Rates are medians. Percentage changes are medians of paired changes, so they can differ from the change between the two displayed rates.
+
+The synthetic rows use 8 MiB of one-byte elements and 16 single-thread pairs. `runN` repeats each random byte N times. `litN` alternates N random bytes with 96 zero bytes. These stress the match and literal length boundaries. For example, `lit64` at level 1 improved ratio by 1.38% and reduced decode speed by 24.7% on M4 Pro, 7.2% on Zen 4 and 0.5% on the i9-13900K.
