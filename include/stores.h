@@ -34,34 +34,203 @@
 /**
  * @brief Handle to a store's variable-length metadata.
  *
- * The handle starts empty and uses inline storage for up to two entries and an
- * internal hash map from the third one on. Create it with
- * blosc2_store_vlmeta_new() and release it with blosc2_store_vlmeta_free().
+ * Behaves like the variable-length metalayers of a SChunk, but is detached from
+ * any frame. Entries are kept in an internal hash map and each content is
+ * compressed independently with Blosc. The handle is opaque; use the
+ * blosc2_store_vlmeta_* functions to access it.
  *
- * Names are NUL-terminated strings of at most BLOSC2_METALAYER_NAME_MAXLEN
- * characters. Contents are opaque byte buffers: set() borrows them and keeps an
- * internally compressed copy; get() returns a newly allocated decompressed copy
- * that the caller must free(). Names returned by get_names() are borrowed and
- * remain valid until the next mutation or free().
+ * Names are non-NULL, non-empty NUL-terminated strings of at most
+ * BLOSC2_METALAYER_NAME_MAXLEN characters. Contents are opaque byte buffers and
+ * are not NUL-terminated. Contents passed to add()/update() are borrowed and
+ * copied internally; get() and the iterator accessors return a newly allocated
+ * decompressed copy that the caller must free(). Names returned by get_names()
+ * and by the iterator are owned by the handle and remain valid only until the
+ * next mutation or free().
+ *
+ * Iteration order is unspecified and may change after any mutation. Do not
+ * modify the handle while iterating over it.
  */
 typedef struct blosc2_store_vlmeta blosc2_store_vlmeta;
 
+/**
+ * @brief Creates a new, empty metadata handle.
+ *
+ * @return A new handle, or NULL on allocation failure.
+ */
 BLOSC_EXPORT blosc2_store_vlmeta* blosc2_store_vlmeta_new(void);
 
+/**
+ * @brief Releases a metadata handle and all of its entries.
+ *
+ * @param vlmeta Handle to release. If NULL, this function does nothing.
+ */
 BLOSC_EXPORT void blosc2_store_vlmeta_free(blosc2_store_vlmeta* vlmeta);
 
+/**
+ * @brief Returns the number of stored entries.
+ *
+ * This is the analogue of an SChunk's @c nvlmetalayers field.
+ *
+ * @param vlmeta Metadata handle. If NULL, this function returns 0.
+ * @return The number of entries.
+ */
 BLOSC_EXPORT size_t blosc2_store_vlmeta_get_length(const blosc2_store_vlmeta* vlmeta);
 
-BLOSC_EXPORT int blosc2_store_vlmeta_set(blosc2_store_vlmeta* vlmeta, const uint8_t* name,
-                                         const uint8_t* content, int32_t content_len,
-                                         const blosc2_cparams* cparams);
+/**
+ * @brief Checks whether an entry exists.
+ *
+ * @param vlmeta Metadata handle. Must not be NULL.
+ * @param name Entry name. Must not be NULL.
+ * @return 0 if the entry exists, BLOSC2_ERROR_NOT_FOUND if it does not, or
+ * another negative error code.
+ */
+BLOSC_EXPORT int blosc2_store_vlmeta_exists(const blosc2_store_vlmeta* vlmeta, const char* name);
 
-BLOSC_EXPORT int blosc2_store_vlmeta_get(const blosc2_store_vlmeta* vlmeta, const uint8_t* name,
-                                         uint8_t** content, size_t* content_len);
+/**
+ * @brief Adds a new entry.
+ *
+ * The name must not exist yet. @p content is borrowed and copied internally as
+ * a compressed buffer; it is never modified. @p cparams controls how the
+ * content is compressed (NULL means the Blosc defaults); metadata is not chunk
+ * data, so any prefilter it carries is ignored.
+ *
+ * @param vlmeta Metadata handle. Must not be NULL.
+ * @param name Entry name. Must not be NULL and must not exist yet.
+ * @param content Content to store. Must not be NULL.
+ * @param content_len Content length in bytes. Must be greater than 0.
+ * @param cparams Compression parameters, or NULL for the defaults.
+ * @return BLOSC2_ERROR_SUCCESS on success, BLOSC2_ERROR_INVALID_PARAM if the
+ * name already exists or an argument is invalid, or another negative error
+ * code.
+ */
+BLOSC_EXPORT int blosc2_store_vlmeta_add(blosc2_store_vlmeta* vlmeta, const char* name,
+                                         uint8_t* content, int32_t content_len,
+                                         blosc2_cparams* cparams);
 
-BLOSC_EXPORT int blosc2_store_vlmeta_delete(blosc2_store_vlmeta* vlmeta, const uint8_t* name);
+/**
+ * @brief Replaces the content of an existing entry.
+ *
+ * The name must already exist. Ownership and compression rules are the same as
+ * for blosc2_store_vlmeta_add().
+ *
+ * @param vlmeta Metadata handle. Must not be NULL.
+ * @param name Entry name. Must not be NULL and must exist.
+ * @param content New content. Must not be NULL.
+ * @param content_len New content length in bytes. Must be greater than 0.
+ * @param cparams Compression parameters, or NULL for the defaults.
+ * @return BLOSC2_ERROR_SUCCESS on success, BLOSC2_ERROR_NOT_FOUND if the entry
+ * does not exist, BLOSC2_ERROR_INVALID_PARAM for invalid arguments, or another
+ * negative error code.
+ */
+BLOSC_EXPORT int blosc2_store_vlmeta_update(blosc2_store_vlmeta* vlmeta, const char* name,
+                                            uint8_t* content, int32_t content_len,
+                                            blosc2_cparams* cparams);
 
+/**
+ * @brief Returns a decompressed copy of an entry's content.
+ *
+ * On success, @p *content is a malloc'ed buffer that the caller must free().
+ * Both outputs are cleared before any validation, so they are NULL/0 on
+ * failure.
+ *
+ * @param vlmeta Metadata handle. Must not be NULL.
+ * @param name Entry name. Must not be NULL.
+ * @param content Receives the allocated content. Must not be NULL.
+ * @param content_len Receives the content length in bytes. Must not be NULL.
+ * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND if the entry is missing,
+ * or another negative error code.
+ */
+BLOSC_EXPORT int blosc2_store_vlmeta_get(const blosc2_store_vlmeta* vlmeta, const char* name,
+                                         uint8_t** content, int32_t* content_len);
+
+/**
+ * @brief Deletes an entry.
+ *
+ * @param vlmeta Metadata handle. Must not be NULL.
+ * @param name Entry name to delete. Must not be NULL.
+ * @return The number of remaining entries on success, BLOSC2_ERROR_NOT_FOUND if
+ * the entry does not exist, or another negative error code.
+ */
+BLOSC_EXPORT int blosc2_store_vlmeta_delete(blosc2_store_vlmeta* vlmeta, const char* name);
+
+/**
+ * @brief Lists the names of all entries.
+ *
+ * This is a lower-level alternative to the iterator. @p names must have room
+ * for blosc2_store_vlmeta_get_length() pointers. The returned pointers are
+ * borrowed from the handle and must not be freed; they remain valid until the
+ * next mutation or free(). Order is unspecified.
+ *
+ * @param vlmeta Metadata handle. Must not be NULL.
+ * @param names Output array with room for all names. Must not be NULL.
+ * @return The number of names written, or a negative error code.
+ */
 BLOSC_EXPORT int blosc2_store_vlmeta_get_names(const blosc2_store_vlmeta* vlmeta, char** names);
+
+/** @brief Opaque handle to a read-only iterator over a metadata handle. */
+typedef struct blosc2_store_vlmeta_iter blosc2_store_vlmeta_iter;
+
+/**
+ * @brief Creates an iterator over the entries of a metadata handle.
+ *
+ * The iterator borrows @p vlmeta, which must outlive it and must not be mutated
+ * while iterating. The iterator starts before the first entry; call
+ * blosc2_store_vlmeta_iter_next() to advance it.
+ *
+ * @param vlmeta Metadata handle. Must not be NULL.
+ * @return A new iterator, or NULL on allocation failure.
+ */
+BLOSC_EXPORT blosc2_store_vlmeta_iter* blosc2_store_vlmeta_iter_new(const blosc2_store_vlmeta* vlmeta);
+
+/**
+ * @brief Releases an iterator.
+ *
+ * Only the iterator is freed; the metadata handle and its entries remain valid.
+ *
+ * @param iter Iterator to release. If NULL, this function does nothing.
+ */
+BLOSC_EXPORT void blosc2_store_vlmeta_iter_free(blosc2_store_vlmeta_iter* iter);
+
+/**
+ * @brief Advances the iterator to the next entry.
+ *
+ * The key and content accessors are valid only while the most recent call
+ * returned true. Once the iteration is over, further calls keep returning
+ * false.
+ *
+ * @param iter Iterator. Must not be NULL.
+ * @return true if the iterator is positioned on an entry, false when the
+ * iteration is over (or if @p iter is NULL).
+ */
+BLOSC_EXPORT bool blosc2_store_vlmeta_iter_next(blosc2_store_vlmeta_iter* iter);
+
+/**
+ * @brief Returns the name of the current entry.
+ *
+ * @param iter Iterator positioned by a successful
+ * blosc2_store_vlmeta_iter_next() call.
+ * @return A borrowed NUL-terminated name valid until the next call to
+ * blosc2_store_vlmeta_iter_next() or the next mutation of the handle, or NULL
+ * if @p iter is NULL or is not positioned on an entry.
+ */
+BLOSC_EXPORT const uint8_t* blosc2_store_vlmeta_iter_get_key(const blosc2_store_vlmeta_iter* iter);
+
+/**
+ * @brief Returns a decompressed copy of the current entry's content.
+ *
+ * Equivalent to calling blosc2_store_vlmeta_get() with the current key. On
+ * success, @p *content is a malloc'ed buffer that the caller must free(). Both
+ * outputs are cleared before any validation, so they are NULL/0 on failure.
+ *
+ * @param iter Iterator positioned by a successful
+ * blosc2_store_vlmeta_iter_next() call.
+ * @param content Receives the allocated content. Must not be NULL.
+ * @param content_len Receives the content length in bytes. Must not be NULL.
+ * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_INVALID_PARAM if the iterator is
+ * not positioned on an entry, or another negative error code.
+ */
+BLOSC_EXPORT int blosc2_store_vlmeta_iter_get_contents(const blosc2_store_vlmeta_iter* iter,
+                                                       uint8_t** content, int32_t* content_len);
 
 
 typedef enum {
@@ -432,7 +601,10 @@ BLOSC_EXPORT void blosc2_embed_store_iter_free( blosc2_embed_store_iter* iter );
   DictStore.
 *********************************************************************/
 
-/** @brief Opaque handle to a dictionary. */
+/** @brief Opaque handle to a dictionary.
+ *
+ * A dictionary always owns an inner EmbedStore, which backs embedded values and
+ * persistence metadata. */
 typedef struct blosc2_dict_store blosc2_dict_store;
 
 /** @brief Opaque handle to a dictionary iterator. */
@@ -681,8 +853,9 @@ BLOSC_EXPORT int64_t blosc2_dict_store_get_threshold(const blosc2_dict_store* ds
 /**
  * @brief Sets the EmbedStore threshold of the dictionary.
  *
- * Super-chunks smaller than @p threshold are stored in the inner EmbedStore; with a
- * threshold of 0 or less, the inner EmbedStore is no longer used.
+ * Super-chunks smaller than @p threshold are stored in the inner EmbedStore;
+ * with a threshold of 0 or less, values are always externalized. The dictionary
+ * always keeps its inner EmbedStore.
  *
  * @param dstore Dictionary. Must not be NULL.
  * @param threshold New threshold.
@@ -810,10 +983,10 @@ BLOSC_EXPORT int blosc2_dict_store_iter_get_container( const blosc2_dict_store_i
 /**
  * @brief Opaque handle to an owning hierarchical store or a borrowed subtree view.
  *
- * Owners manage the index and persistence resources. Views share an owner's
- * data and interpret keys relative to their own root; the owner must outlive
- * all its views. Release either kind of handle with blosc2_tree_store_free().
- * Paths use '/' separators.
+ * Owners manage the index and persistence resources and always own an inner
+ * EmbedStore. Views share an owner's data and interpret keys relative to their
+ * own root; the owner must outlive all its views. Release either kind of handle
+ * with blosc2_tree_store_free(). Paths use '/' separators.
  *
  * @sa blosc2_tree_store_new, blosc2_tree_store_open, blosc2_tree_store_from_buffer
  * @sa blosc2_tree_store_get_subtree
@@ -836,8 +1009,9 @@ typedef struct blosc2_tree_store_walker blosc2_tree_store_walker;
  *
  * @param tstore Output handle; free it with blosc2_tree_store_free().
  * @param urlpath NULL for sparse memory storage, or a new .b2d/.b2z path.
- * @param estore Optional EmbedStore backed by a contiguous SChunk. On success
- * the TreeStore owns it. A non-contiguous EmbedStore is rejected with
+ * @param estore Optional EmbedStore backed by a contiguous SChunk. If NULL, a
+ * new one is created, so every TreeStore owner always has one. On success the
+ * TreeStore owns it. A non-contiguous EmbedStore is rejected with
  * BLOSC2_ERROR_INVALID_PARAM without taking ownership.
  * @param threshold Disk values with nbytes strictly below this threshold are
  * embedded. Nonpositive values disable embedding of SChunks. Sparse memory

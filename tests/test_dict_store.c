@@ -2216,7 +2216,7 @@ static blosc2_store_vlmeta* s_vlmeta_make(const char* prefix) {
         uint8_t content[32];
         snprintf(name, sizeof(name), "%s%d", prefix, i);
         s_vlmeta_fill(content, sizeof(content), (uint8_t)(i + 1));
-        if (blosc2_store_vlmeta_set(meta, (const uint8_t*)name, content,
+        if (blosc2_store_vlmeta_add(meta, name, content,
                                     (int32_t)sizeof(content), NULL) < 0) {
             blosc2_store_vlmeta_free(meta);
             return NULL;
@@ -2231,11 +2231,11 @@ static bool s_vlmeta_check(blosc2_store_vlmeta* meta, const char* prefix) {
         char name[16];
         uint8_t expected[32];
         uint8_t* content = NULL;
-        size_t content_len = 0;
+        int32_t content_len = 0;
         snprintf(name, sizeof(name), "%s%d", prefix, i);
         s_vlmeta_fill(expected, sizeof(expected), (uint8_t)(i + 1));
-        int rc = blosc2_store_vlmeta_get(meta, (const uint8_t*)name, &content, &content_len);
-        bool ok = rc == BLOSC2_ERROR_SUCCESS && content_len == sizeof(expected) &&
+        int rc = blosc2_store_vlmeta_get(meta, name, &content, &content_len);
+        bool ok = rc == BLOSC2_ERROR_SUCCESS && (size_t)content_len == sizeof(expected) &&
                   memcmp(content, expected, sizeof(expected)) == 0;
         free(content);
         if (!ok) return false;
@@ -2446,7 +2446,7 @@ static char* test_dict_store_vlmeta_mutate_through_get(void) {
     uint8_t extra[16];
     s_vlmeta_fill(extra, sizeof(extra), 77);
     mu_assert("ERROR: Could not mutate borrowed metadata",
-              blosc2_store_vlmeta_set(borrowed, (const uint8_t*)"extra", extra,
+              blosc2_store_vlmeta_add(borrowed, "extra", extra,
                                       (int32_t)sizeof(extra), NULL) == BLOSC2_ERROR_SUCCESS);
     mu_assert("ERROR: Could not close after direct mutation", blosc2_dict_store_close(ds) == 0);
     blosc2_dict_store_free(ds);
@@ -2458,12 +2458,12 @@ static char* test_dict_store_vlmeta_mutate_through_get(void) {
     mu_assert("ERROR: Direct mutation was not persisted",
               borrowed != NULL && blosc2_store_vlmeta_get_length(borrowed) == 3);
     uint8_t* content = NULL;
-    size_t content_len = 0;
+    int32_t content_len = 0;
     mu_assert("ERROR: Could not read the mutated entry",
-              blosc2_store_vlmeta_get(borrowed, (const uint8_t*)"extra", &content, &content_len) ==
+              blosc2_store_vlmeta_get(borrowed, "extra", &content, &content_len) ==
               BLOSC2_ERROR_SUCCESS);
     mu_assert("ERROR: Mutated entry changed",
-              content_len == sizeof(extra) && memcmp(content, extra, sizeof(extra)) == 0);
+              (size_t)content_len == sizeof(extra) && memcmp(content, extra, sizeof(extra)) == 0);
     free(content);
     return EXIT_SUCCESS;
 }

@@ -2,13 +2,14 @@ Stores
 ======
 
 C-Blosc2 general purpose data stores.  The ``EmbedStore`` is a compact key/value
-store built on top of a super-chunk; the ``DictStore`` is a dictionary that can
-live in memory or on disk (a ``.b2z`` archive or a ``.b2d`` directory) and can
-embed an ``EmbedStore``.  The ``TreeStore`` provides hierarchical paths and
-borrowed subtree views over the same memory and disk backends.
+store built on top of a super-chunk that works as a standalone store.  The
+``DictStore`` is a dictionary that always owns an inner ``EmbedStore`` and can
+live in memory or on disk (a ``.b2z`` archive or a ``.b2d`` directory).  The
+``TreeStore`` provides hierarchical paths and borrowed subtree views over the
+same memory and disk backends and also always owns an inner ``EmbedStore``.
 
 Paths and disk backends
-----------------------
+-----------------------
 
 TreeStore keys always use ``/`` as the hierarchy separator, including on Windows.
 ZIP members use relative names with ``/`` separators; absolute names, backslashes,
@@ -65,6 +66,60 @@ Values
 .. doxygenenumvalue:: BLOSC2_STORE_OPEN_MODE_RDWR
 
 
+.. _store-vlmeta:
+
+Variable-length metadata
+------------------------
+
+The ``blosc2_store_vlmeta`` handle is a standalone collection of named,
+variable-length byte buffers. It mirrors the variable-length metalayers of a
+super-chunk, but it is not attached to a frame: entries live in an internal
+hash map and each content is compressed independently with Blosc. DictStore
+uses it to carry store-level metadata (see :ref:`dict-store-metadata`), and it
+can also be created and manipulated on its own.
+
+Names are non-empty strings of at most ``BLOSC2_METALAYER_NAME_MAXLEN``
+characters. Contents are opaque byte buffers. ``add`` and ``update`` borrow the
+content and keep a compressed copy; ``get`` and the iterator return a newly
+allocated, decompressed copy that the caller must free. Iteration order is
+unspecified, and the handle must not be modified while iterating.
+
+.. doxygentypedef:: blosc2_store_vlmeta
+
+.. doxygenfunction:: blosc2_store_vlmeta_new
+
+.. doxygenfunction:: blosc2_store_vlmeta_free
+
+.. doxygenfunction:: blosc2_store_vlmeta_get_length
+
+.. doxygenfunction:: blosc2_store_vlmeta_exists
+
+.. doxygenfunction:: blosc2_store_vlmeta_add
+
+.. doxygenfunction:: blosc2_store_vlmeta_update
+
+.. doxygenfunction:: blosc2_store_vlmeta_get
+
+.. doxygenfunction:: blosc2_store_vlmeta_delete
+
+.. doxygenfunction:: blosc2_store_vlmeta_get_names
+
+Iterator
+~~~~~~~~
+
+.. doxygentypedef:: blosc2_store_vlmeta_iter
+
+.. doxygenfunction:: blosc2_store_vlmeta_iter_new
+
+.. doxygenfunction:: blosc2_store_vlmeta_iter_free
+
+.. doxygenfunction:: blosc2_store_vlmeta_iter_next
+
+.. doxygenfunction:: blosc2_store_vlmeta_iter_get_key
+
+.. doxygenfunction:: blosc2_store_vlmeta_iter_get_contents
+
+
 EmbedStore
 ----------
 
@@ -89,8 +144,6 @@ EmbedStore
 .. doxygenfunction:: blosc2_embed_store_open_udio
 
 .. doxygenfunction:: blosc2_embed_store_open_offset_udio
-
-.. doxygenfunction:: blosc2_embed_store_close
 
 .. doxygenfunction:: blosc2_embed_store_to_file
 
@@ -132,9 +185,10 @@ EmbedStore
 DictStore
 ---------
 
-.. doxygentypedef:: blosc2_dict_store
+Store API
+~~~~~~~~~
 
-.. doxygentypedef:: blosc2_dict_store_iter
+.. doxygentypedef:: blosc2_dict_store
 
 .. doxygenfunction:: blosc2_dict_store_new
 
@@ -172,21 +226,10 @@ DictStore
 
 .. doxygenfunction:: blosc2_dict_store_remove
 
-Store metadata
-~~~~~~~~~~~~~~
+Iterator
+~~~~~~~~
 
-DictStore can carry an optional ``blosc2_store_vlmeta`` container with
-store-level metadata. The dictionary takes ownership when the container is
-attached and serializes it into a reserved vlmeta of its inner EmbedStore
-(``b2dict_vlmeta``). It is always rewritten on close and on export, so
-mutations made through the borrowed pointer are not lost. The serialized
-document is versioned and stores logical (decompressed) values.
-
-.. doxygenfunction:: blosc2_dict_store_set_vlmeta
-
-.. doxygenfunction:: blosc2_dict_store_get_vlmeta
-
-.. doxygenfunction:: blosc2_dict_store_delete_vlmeta
+.. doxygentypedef:: blosc2_dict_store_iter
 
 .. doxygenfunction:: blosc2_dict_store_iter_new
 
@@ -198,6 +241,25 @@ document is versioned and stores logical (decompressed) values.
 
 .. doxygenfunction:: blosc2_dict_store_iter_get_container
 
+.. _dict-store-metadata:
+
+Metalayers
+~~~~~~~~~~
+
+DictStore always owns an inner EmbedStore. On top of it, a dictionary can attach
+an optional ``blosc2_store_vlmeta`` container (see :ref:`store-vlmeta`) with
+store-level vlmetalayers. The dictionary takes ownership when the container is
+attached and serializes it into a reserved vlmeta of the inner EmbedStore
+(``b2dict_vlmeta``). It is always rewritten on close and on export, so mutations
+made through the borrowed pointer are not lost. The serialized document is
+versioned and stores logical (decompressed) values.
+
+.. doxygenfunction:: blosc2_dict_store_set_vlmeta
+
+.. doxygenfunction:: blosc2_dict_store_get_vlmeta
+
+.. doxygenfunction:: blosc2_dict_store_delete_vlmeta
+
 
 TreeStore
 ---------
@@ -206,8 +268,6 @@ Store API
 ~~~~~~~~~
 
 .. doxygentypedef:: blosc2_tree_store
-
-.. doxygentypedef:: blosc2_tree_store_walker
 
 .. doxygenfunction:: blosc2_tree_store_new
 
@@ -250,6 +310,11 @@ Store API
 .. doxygenfunction:: blosc2_tree_store_get_descendants
 
 .. doxygenfunction:: blosc2_tree_store_get_subtree
+
+Iterator
+~~~~~~~~
+
+.. doxygentypedef:: blosc2_tree_store_walker
 
 .. doxygenfunction:: blosc2_tree_store_walker_new
 
