@@ -12,6 +12,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include "test_common.h"
 #include "../blosc/context.h"
 
@@ -405,9 +406,16 @@ static char *test_many_contexts_share_pool(void)
 /* The filters below count the threads that run them for the first time */
 static __thread bool this_thread_seen = false;
 static int32_t nthreads_seen = 0;
+/* Blocks are claimed dynamically and the caller runs one share of them: when
+   set, the caller pauses in its filters so that a pool thread claims a block */
+static __thread bool slow_caller = false;
 
 static void see_thread(void)
 {
+  if (slow_caller) {
+    struct timespec pause = {0, 20 * 1000 * 1000};
+    nanosleep(&pause, NULL);
+  }
   if (!this_thread_seen) {
     this_thread_seen = true;
     __atomic_fetch_add(&nthreads_seen, 1, __ATOMIC_RELAXED);
@@ -480,7 +488,10 @@ static char *test_one_call_contexts_reuse_threads(void)
   /* blosc2_free_resources() destroys the pools that no context uses */
   blosc2_free_resources();
   before = get_nthreads_seen();
-  mu_assert("round trip failed", one_call_roundtrip(REUSE_NTHREADS, dest, cbuf));
+  slow_caller = true;
+  bool ok = one_call_roundtrip(REUSE_NTHREADS, dest, cbuf);
+  slow_caller = false;
+  mu_assert("round trip failed", ok);
   mu_assert("blosc2_free_resources() should destroy the unused pools", get_nthreads_seen() > before);
 
   return EXIT_SUCCESS;
