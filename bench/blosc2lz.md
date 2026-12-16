@@ -38,9 +38,15 @@ For multi-byte elements, an LZ payload at most 25% of the input leaves room to t
 
 Mode 4 separates gap bytes from values so that similar label transitions can match even when their positions differ. Each stream uses extended LZ tokens only if they save space. The six-byte header contains three little-endian uint16 lengths in order, the original gap bytes, the number of values and the stored gap bytes. The rest of the payload after the stored gaps holds the values. A stored length equal to its original length denotes raw bytes.
 
-The plane alternative uses byte shuffle and the adaptive ByteDelta probe even if the first pass selected bitshuffle. Each complete plane with 256 to 16,777,215 bytes gets the same four-window sample. With 2–134 observed symbols and fewer than 220 equal adjacent pairs it tries standalone rANS. Other planes try extended LZ tokens. Either can fall back to raw bytes. The rANS implementation uses four interleaved states, 12-bit probabilities and 16-bit refills. It has no Zstd dependency.
+The plane alternative uses byte shuffle and the adaptive ByteDelta probe even if the first pass selected bitshuffle. Each complete plane with 256 to 16,777,215 bytes gets the same four-window sample. With 2–134 observed symbols and fewer than 220 equal adjacent pairs it tries four-stream Huffman coding. Other planes try extended LZ tokens. Either can fall back to raw bytes.
+
+The standalone Huffman coder stores the first byte literally so an initial ByteDelta value need not enlarge the alphabet. It shares one canonical codebook across four contiguous streams. Codes are at most 11 bits long. No Zstd library is needed.
+
+The decoder builds one 8 KiB table per Huffman payload. It uses the compressed size to estimate the average bits per symbol, including the codebook. At 6 bits or more it decodes one symbol per lookup. Below 6 bits it combines pairs that fit in 11 bits. If every pair fits, each lookup always writes two symbols. Otherwise, below 3.5 bits it also combines triples that fit. These choices affect only the decoder and require no extra bits in the payload.
 
 Planes with 224–255 zeros in the sample can also try signed steps. A single byte encodes a gap of up to 126 zeros followed by +1 or −1. A zero token skips 127 zeros. Token 255 introduces a gap byte and another nonzero value. Both sparse formats omit trailing zeros.
+
+Direct Huffman coding needs at least one bit per byte. When at least two thirds of the sample is zero, the entropy path first tries combining signed steps with Huffman coding. The step stream must be at least 256 bytes and at most one third of the original plane. The encoder keeps this representation only when it also shrinks the step stream, including its length field.
 
 ## Reproduce the six real inputs
 
@@ -77,3 +83,9 @@ echo "$work"
 ```
 
 The harness takes the element width, raw file, threads, trial-order seed and chunk size in KiB. Use `u8` for one-byte data. It runs all nine levels, warms up both directions and checks decoded bytes. Rates are median decimal GB/s of original data over three encode and five decode passes. Compare the median across seeds per level and input. The CSV's first field identifies the width argument, so keep the input name in the filename.
+
+## Entropy coding comparison
+
+The measurements below used the same codec implementation on the `next` development branch before the backport to `main`.
+
+The [decoder comparison](results-blosc2lz/huffman-decoder.md) covers levels 8 and 9 at one thread and full concurrency on the M4 Pro, Ryzen 7 7800X3D and Core i9-13900K. The [initial Huffman experiments](results-blosc2lz/huffman.md) also compare against Zstd's internal Huffman routines.
