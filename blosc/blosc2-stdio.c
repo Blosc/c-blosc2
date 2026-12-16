@@ -783,6 +783,19 @@ int blosc2_stdio_mmap_truncate(void *stream, int64_t size) {
   /* On Windows, we can truncate the file only at the end after we released the mapping */
   return 0;
 #else
+#if defined(__OpenBSD__)
+  /* OpenBSD has no unified buffer cache: shrinking the file to a size that is
+     not page-aligned drops what was written through the mapping into the page
+     that keeps the new end of the file, so write that page out first */
+  long page_size = sysconf(_SC_PAGESIZE);
+  if (page_size > 0 && target_size % (size_t)page_size != 0 && target_size < mmap_file->mapping_size) {
+    size_t page_start = target_size - target_size % (size_t)page_size;
+    if (msync(mmap_file->addr + page_start, (size_t)page_size, MS_SYNC) < 0) {
+      BLOSC_TRACE_ERROR("Cannot write the last page out before truncating (error: %s).", strerror(errno));
+      return -1;
+    }
+  }
+#endif
   return ftruncate(mmap_file->fd, size);
 #endif
 }
