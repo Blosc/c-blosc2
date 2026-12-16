@@ -294,7 +294,7 @@ static void check_tag(int level, int mode) {
   CHECK((*tag >> 3) == mode);
   if (mode == BLOSC2LZ_EXTENDED_LZ) CHECK(*tag == 0);
   if (mode == BLOSC2LZ_PLANES) {
-    // Exercise every initial lane and the exact output budget for a single plane.
+    // Exercise all four quarter-length remainders and the exact output budget for a single plane.
     for (int size = SIZE - 3; size <= SIZE; ++size) {
       n = blosc2_compress_ctx(cc, input, size, buf, size + BLOSC2_MAX_OVERHEAD);
       CHECK(n > 0 && n < size && (*tag >> 3) == BLOSC2LZ_PLANES);
@@ -302,8 +302,8 @@ static void check_tag(int level, int mode) {
       CHECK(blosc2_compress_ctx(cc, input, size, buf, n) == n);
       CHECK(blosc2_decompress_ctx(dc, buf, n, output, size) == size && !memcmp(input, output, size));
     }
-    CHECK(tag[1] == 2);  // rANS
-    tag[7] = tag[8] = 0;  // zero frequency
+    CHECK(tag[1] == 4);  // Huffman
+    tag[6] = 3;  // Three one-bit codes cannot fit.
     CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) < 0);
     tag[1] = 255;
     CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) < 0);
@@ -439,23 +439,107 @@ static void check_sparse_planes(void) {
   CHECK(!blosc2lz_decode_payload(tag, plane, 6, output, 256, 1, NULL));
 }
 
-static void check_rans_refills(void) {
-  // Equal frequencies, four refill words in stream order, then three tail bytes.
+static void check_huffman_streams(void) {
+  // Two one-bit codes, four alternating streams, one extra bit in the last.
   uint8_t plane[] = {
-    2, 31, 0, 0,                      // rANS plane and payload size
-    1, 0, 0, 8, 1, 0, 8,              // symbols 0 and 1, each with frequency 2048
-    0, 0, 1, 0, 255, 27, 1, 0,        // initial states
-    0, 0, 1, 0, 255, 139, 0, 0,
-    0, 248, 0, 0, 0, 248, 0, 0
+    4, 56, 0, 0, 7,
+    2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 42,
+    8, 0, 0, 8, 0, 0, 8, 0, 0,
+    0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55,
+    0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55,
+    0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55,
+    0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0
   };
   const uint8_t tag = BLOSC2LZ_PLANES << 3;
-  CHECK(blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 67, 1, NULL) == 67);
-  for (int i = 0; i < 67; ++i) CHECK(output[i] == (i & 1));
-  // Truncate inside the plane, keeping the outer length consistent.
-  for (int missing = 1; missing <= 8; ++missing) {
-    --plane[1];
-    CHECK(!blosc2lz_decode_payload(tag, plane, sizeof(plane) - missing, output, 67, 1, NULL));
+  CHECK(blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL) == 258);
+  CHECK(output[0] == 7);
+  for (int i = 1; i < 258; ++i) CHECK(output[i] == ((i & 1) ? 13 : 42));
+
+  // Keep the plane length consistent while truncating each part of the header and streams.
+  for (int n = 1; n < 56; ++n) {
+    plane[1] = (uint8_t)n;
+    CHECK(!blosc2lz_decode_payload(tag, plane, n + 4, output, 258, 1, NULL));
   }
+  plane[1] = 56;
+  plane[sizeof(plane) - 1] = 1;  // Nonzero padding.
+  CHECK(!blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
+  plane[sizeof(plane) - 1] = 0;
+  plane[18] = 9;  // One extra byte in stream zero.
+  CHECK(!blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
+  plane[18] = 8;
+  plane[17] = 13;  // Duplicate symbol.
+  CHECK(!blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
+  plane[17] = 42;
+  plane[5] = 1;  // Incomplete codebook.
+  CHECK(!blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
+  plane[5] = 3;  // Oversubscribed codebook.
+  CHECK(!blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
+  plane[5] = 2;
+  plane[0] = 2;  // Reserved plane mode.
+  CHECK(!blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
+}
+
+static void check_huffman_depths(void) {
+  // A Fibonacci tail pushes the unconstrained tree past 11 bits. A dominant
+  // symbol gives the decoder room for triples, including a partial final one.
+  static const int fib[] = {1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377};
+  int pos = 0;
+  for (size_t i = 0; i < sizeof(fib) / sizeof(fib[0]); ++i) {
+    for (int j = 0; j < fib[i]; ++j) input[pos++] = (uint8_t)(i + 10);
+  }
+  while (pos < 4092) {
+    input[pos] = pos % 2 ? 1 : (uint8_t)(pos % 9);
+    ++pos;
+  }
+  uint32_t rnd = 1234;
+  for (int i = pos - 1; i > 0; --i) {
+    rnd = rnd * 1664525u + 1013904223u;
+    int j = (int)(rnd % (uint32_t)(i + 1));
+    uint8_t tmp = input[i];
+    input[i] = input[j];
+    input[j] = tmp;
+  }
+  blosc2_context* cc = blosc2_create_cctx(params(9, 1));
+  CHECK(cc);
+  for (int len = 4092; len < 4096; ++len) {
+    input[len - 1] = 1;
+    int n = blosc2_compress_ctx(cc, input, len, buf, sizeof(buf));
+    CHECK(n > 0 && n < len);
+    const uint8_t* tag = buf + BLOSC_EXTENDED_HEADER_LENGTH + 8;
+    CHECK((*tag >> 3) == BLOSC2LZ_PLANES && tag[1] == 4);
+    CHECK(tag[16] != 0);  // Count of 11-bit codes after the literal.
+    CHECK(blosc2_compress_ctx(cc, input, len, buf, n - 1) <= 0);
+    CHECK(blosc2_compress_ctx(cc, input, len, buf, n) == n);
+    output[len] = 0xa5;
+    CHECK(blosc2_decompress(buf, n, output, len) == len && !memcmp(input, output, len));
+    CHECK(output[len] == 0xa5);
+  }
+  blosc2_free_ctx(cc);
+}
+
+static void check_huffman_steps(void) {
+  // A pair of independent random walks produces mostly zero deltas and occasional ±1s.
+  enum { SIZE = 131072 };
+  uint8_t x[2] = {0, 0};
+  for (int i = 0; i < SIZE; ++i) {
+    uint8_t r = random_byte();
+    if (r < 32) x[i & 1] += (r & 1) ? 1 : -1;
+    input[i] = x[i & 1];
+  }
+  blosc2_cparams cp = params(9, 2);
+  cp.blocksize = SIZE;
+  blosc2_context* cc = blosc2_create_cctx(cp);
+  CHECK(cc);
+  int n = blosc2_compress_ctx(cc, input, SIZE, buf, sizeof(buf));
+  CHECK(n > 0 && n < SIZE / 10);
+  uint8_t* tag = buf + BLOSC_EXTENDED_HEADER_LENGTH + 8;
+  CHECK((*tag >> 3) == BLOSC2LZ_PLANES && tag[1] == 5);
+  CHECK(blosc2_decompress(buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
+  tag[5] = tag[6] = tag[7] = 255;  // Intermediate length cannot exceed a plane.
+  CHECK(blosc2_decompress(buf, n, output, SIZE) < 0);
+  tag[5] = tag[6] = tag[7] = 0;
+  CHECK(blosc2_decompress(buf, n, output, SIZE) < 0);
+  blosc2_free_ctx(cc);
 }
 
 static void check_plane_budget(void) {
@@ -534,7 +618,9 @@ int main(void) {
   check_tag(7, BLOSC2LZ_SPARSE);
   check_tag(8, BLOSC2LZ_PLANES);
   check_tag(9, BLOSC2LZ_PLANES);
-  check_rans_refills();
+  check_huffman_streams();
+  check_huffman_depths();
+  check_huffman_steps();
   check_plane_budget();
   check_sparse_blocks();
   check_sparse_planes();
