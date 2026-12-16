@@ -43,15 +43,28 @@ int blosc_stune_init(void * config, blosc2_context* cctx, blosc2_context* dctx) 
   return BLOSC2_ERROR_SUCCESS;
 }
 
+// Target 128 KiB per block. For small chunks, share the work across the
+// largest power of two up to nthreads, with a 32 KiB minimum before alignment.
+static int32_t fast_codec_blocksize(int32_t nbytes, int16_t nthreads) {
+  int32_t target_blocks = 1;
+  while (target_blocks * 2 <= nthreads) {
+    target_blocks *= 2;
+  }
+  int32_t blocksize = nbytes / target_blocks;
+  if (blocksize < 32 * 1024) {
+    return 32 * 1024;
+  }
+  return blocksize > 128 * 1024 ? 128 * 1024 : blocksize;
+}
+
 // Set the automatic blocksize 0 to its real value
 int blosc_stune_next_blocksize(blosc2_context *context) {
   int32_t clevel = context->clevel;
   int32_t typesize = context->typesize;
   int32_t nbytes = context->sourcesize;
-  bool blosc2lz = context->compcode == BLOSC_BLOSC2LZ;
-  bool parallel_fast = context->nthreads > 1 &&
-                       (context->compcode == BLOSC_BLOSCLZ || context->compcode == BLOSC_LZ4);
-  bool thread_aware = clevel > 0 && context->tuner_id == BLOSC_STUNE && (blosc2lz || parallel_fast);
+  bool thread_aware = clevel > 0 && context->tuner_id == BLOSC_STUNE &&
+                      (context->compcode == BLOSC_BLOSCLZ || context->compcode == BLOSC_LZ4 ||
+                       context->compcode == BLOSC_BLOSC2LZ);
   // On reuse, the previous chunk's tuned size is not a user override.
   int32_t user_blocksize = thread_aware && context->auto_blocksize ? 0 : context->blocksize;
   int32_t blocksize = nbytes;
@@ -68,11 +81,12 @@ int blosc_stune_next_blocksize(blosc2_context *context) {
     goto last;
   }
 
-  if (blosc2lz && thread_aware) {
-    // All levels use one stream per block. Scale down for small chunks below.
-    blocksize = 128 * 1024;
+  if (thread_aware) {
+    blocksize = fast_codec_blocksize(nbytes, context->nthreads);
+    goto last;
   }
-  else if (nbytes >= L1) {
+
+  if (nbytes >= L1) {
     blocksize = L1;
 
     /* For HCR codecs, increase the block sizes by a factor of 2 because they
@@ -155,23 +169,6 @@ int blosc_stune_next_blocksize(blosc2_context *context) {
     }
   }
 
-  if (thread_aware) {
-    // Workers process whole blocks. Target the largest power of two up to nthreads.
-    int32_t target_blocks = 1;
-    while (target_blocks * 2 <= context->nthreads) {
-      target_blocks *= 2;
-    }
-    // Split blocks need more room to retain useful history in each byte plane.
-    int32_t min_limit = (blosc2lz ? 32 : (splitmode ? 128 : 64)) * 1024;
-    int32_t limit = nbytes / target_blocks;
-    if (limit < min_limit) {
-      limit = min_limit;
-    }
-    if (blocksize > limit) {
-      blocksize = limit;
-    }
-  }
-
   last:
   /* Check that blocksize is not too large */
   if (blocksize > nbytes) {
@@ -233,8 +230,9 @@ int split_block(blosc2_context *context, int32_t typesize, int32_t blocksize) {
   }
 
   int compcode = context->compcode;
-  if (compcode == BLOSC_BLOSC2LZ || compcode == BLOSC_CODEC_OPENZL) {
-    // Both codecs handle layout within each block.
+  if (compcode == BLOSC_BLOSC2LZ) return 0;
+  if (compcode == BLOSC_CODEC_OPENZL) {
+    // Never split blocks for OpenZL, as it has its own block mechanisms
     return 0;
   }
   return (
