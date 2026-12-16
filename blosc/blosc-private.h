@@ -183,6 +183,17 @@ static inline bool chunksize_after_adding(int32_t *chunksize, int64_t nchunks, i
    with `cparams` (NULL for the defaults of blosc2_vlmeta_add()). */
 int schunk_copy_vlmetalayers(blosc2_schunk *schunk, blosc2_schunk *new_schunk, blosc2_cparams *cparams);
 
+/* Reserved metadata identifying wrapped codecs. User-authored SChunk metalayers
+   (fixed or variable-length) must not use this name. The content starts with
+   a version byte followed by the outer codec id. */
+#define BLOSC2_CRYPTO_METALAYER "b2crypto"
+#define BLOSC2_CRYPTO_METALAYER_VERSION 1
+#define BLOSC2_CRYPTO_METALAYER_MINLEN 2
+
+/* Synchronize cached vlmetalayers with the backing frame. The caller owns a
+   valid SChunk; no-op without a frame. Returns a nonnegative value on success. */
+int vlmetalayer_flush(blosc2_schunk* schunk);
+
 /* A copy of `schunk` in `storage` with the chunks as they are stored, for serializing:
    unlike blosc2_schunk_copy(), it never applies a postfilter of `schunk`.  This holds
    because `storage->cparams` must be NULL (the cparams of `schunk` are used), so no

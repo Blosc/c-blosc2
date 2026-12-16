@@ -31,6 +31,7 @@
 
 #include <inttypes.h>
 #include <limits.h>
+#include <assert.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -3063,6 +3064,7 @@ int blosc2_vlmeta_exists(blosc2_schunk *schunk, const char *name) {
 }
 
 int vlmetalayer_flush(blosc2_schunk* schunk) {
+  assert(schunk != NULL);
   int rc = BLOSC2_ERROR_SUCCESS;
   blosc2_frame_s* frame = (blosc2_frame_s*)schunk->frame;
   if (frame == NULL) {
@@ -3119,9 +3121,21 @@ int blosc2_vlmeta_add(blosc2_schunk *schunk, const char *name, uint8_t *content,
     BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for wrapped-codec metadata.", name);
     return BLOSC2_ERROR_INVALID_PARAM;
   }
+  if (schunk->nvlmetalayers < 0 || schunk->nvlmetalayers > BLOSC2_MAX_VLMETALAYERS) {
+    BLOSC_TRACE_ERROR("Invalid number of variable-length metalayers.");
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
   int nvlmetalayer = blosc2_vlmeta_exists(schunk, name);
   if (nvlmetalayer >= 0) {
     BLOSC_TRACE_ERROR("Variable-length metalayer \"%s\" already exists.", name);
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (nvlmetalayer != BLOSC2_ERROR_NOT_FOUND) {
+    BLOSC_TRACE_ERROR("Could not look up variable-length metalayer \"%s\".", name);
+    return nvlmetalayer;
+  }
+  if (schunk->nvlmetalayers < 0 || schunk->nvlmetalayers >= BLOSC2_MAX_VLMETALAYERS) {
+    BLOSC_TRACE_ERROR("The maximum number of variable-length metalayers was reached.");
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   if (content_len < 0) {
