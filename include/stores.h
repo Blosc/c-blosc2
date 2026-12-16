@@ -167,6 +167,46 @@ BLOSC_EXPORT int blosc2_store_vlmeta_delete(blosc2_store_vlmeta* vlmeta, const c
  */
 BLOSC_EXPORT int blosc2_store_vlmeta_get_names(const blosc2_store_vlmeta* vlmeta, char** names);
 
+/**
+ * @brief Copy metadata into a new contiguous, in-memory SChunk.
+ *
+ * Names and compressed buffers are copied without decompression or
+ * recompression. The SChunk has no data chunks or fixed metalayers and is
+ * ready for serialization. Neither object borrows memory from the other.
+ * The metadata must fit the frame format's uint16 name/offset index and
+ * int32 trailer offsets; oversized metadata is rejected.
+ * The SChunk-reserved name @c b2crypto is also rejected; standalone metadata
+ * handles and DictStore's MessagePack namespace do not reserve this name.
+ *
+ * @param vlmeta Metadata handle. Must not be NULL.
+ * @param schunk Receives a new SChunk owned by the caller, to be released with
+ * blosc2_schunk_free(). Must not be NULL; set to NULL on failure.
+ * @return Zero on success, BLOSC2_ERROR_INVALID_PARAM if the frame format
+ * limits are exceeded or a name is reserved, or another negative error code.
+ */
+BLOSC_EXPORT int blosc2_store_vlmeta_to_schunk(const blosc2_store_vlmeta* vlmeta,
+                                               blosc2_schunk** schunk);
+
+/**
+ * @brief Copy an SChunk's variable-length metalayers into a new metadata handle.
+ *
+ * Copies the currently cached vlmetalayers without changing the source.
+ * Data chunks and fixed metalayers are ignored. Names, duplicate entries and
+ * compressed buffer headers/sizes are validated; empty logical contents are
+ * rejected, as is the reserved vlmetalayer name @c b2crypto (fixed metalayers
+ * are still ignored). Contents are not decompressed until requested by get() or the
+ * iterator. Both objects own independent copies, with no guaranteed order.
+ * The source must not be mutated concurrently.
+ *
+ * @param schunk Source SChunk. Must not be NULL.
+ * @param vlmeta Receives a new handle owned by the caller, to be released with
+ * blosc2_store_vlmeta_free(). Must not be NULL; set to NULL on failure.
+ * @return Zero on success, BLOSC2_ERROR_DATA for invalid metadata, or another
+ * negative error code.
+ */
+BLOSC_EXPORT int blosc2_store_vlmeta_from_schunk(const blosc2_schunk* schunk,
+                                                 blosc2_store_vlmeta** vlmeta);
+
 /** @brief Opaque handle to a read-only iterator over a metadata handle. */
 typedef struct blosc2_store_vlmeta_iter blosc2_store_vlmeta_iter;
 

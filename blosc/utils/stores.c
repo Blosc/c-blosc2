@@ -14,6 +14,7 @@
 #include <assert.h>
 #include <string.h>
 
+#include "blosc-private.h"
 #include "hash_map.h"
 #include "filesystem.h"
 #include "string_manipulation.h"
@@ -65,6 +66,35 @@ static int s_vlmeta_validate_name(const char* name) {
         return BLOSC2_ERROR_INVALID_PARAM;
     }
     return BLOSC2_ERROR_SUCCESS;
+}
+
+/* Import one externally supplied compressed value. The name is a C string
+ * (wire-format parsers must reject embedded NULs before calling this).
+ * No reserved-name policy here: DictStore's MessagePack namespace is separate
+ * from the SChunk namespace. The map owns a copy only after successful insert. */
+static int s_vlmeta_add_compressed(blosc2_store_vlmeta* vlmeta, const char* name,
+                                   const uint8_t* content, size_t content_len) {
+    assert(vlmeta != NULL);
+    size_t nbytes = 0;
+    if (s_vlmeta_validate_name(name) < 0 || content == NULL || content_len > INT32_MAX ||
+        blosc1_cbuffer_validate(content, content_len, &nbytes) < 0 || nbytes == 0 ||
+        hash_map_contains_key(&vlmeta->map, (const uint8_t*)name) ||
+        hash_map_get_length(&vlmeta->map) >= BLOSC2_MAX_VLMETALAYERS) {
+        BLOSC_TRACE_ERROR("Invalid or duplicate compressed metadata entry");
+        return BLOSC2_ERROR_DATA;
+    }
+    vlmeta_value value = {malloc(content_len), content_len};
+    if (value.content == NULL) {
+        BLOSC_TRACE_ERROR("Could not allocate compressed metadata value");
+        return BLOSC2_ERROR_MEMORY_ALLOC;
+    }
+    memcpy(value.content, content, content_len);
+    int rc = hash_map_set(&vlmeta->map, (const uint8_t*)name, &value);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not insert compressed metadata entry");
+        free(value.content);
+    }
+    return rc;
 }
 
 /* Compress a logical value into a Blosc buffer. Metadata is not chunk data, so
@@ -330,6 +360,98 @@ int blosc2_store_vlmeta_get_names(const blosc2_store_vlmeta* vlmeta, char** name
     return s_vlmeta_get_names(vlmeta, names);
 }
 
+int blosc2_store_vlmeta_to_schunk(const blosc2_store_vlmeta* vlmeta,
+                                  blosc2_schunk** schunk) {
+    if (schunk != NULL) *schunk = NULL;
+    if (vlmeta == NULL || schunk == NULL) {
+        BLOSC_TRACE_ERROR("Metadata and SChunk output must not be NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+
+    blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+    storage.contiguous = true;
+    blosc2_schunk* result = blosc2_schunk_new(&storage);
+    if (result == NULL) {
+        BLOSC_TRACE_ERROR("Could not create metadata SChunk");
+        return BLOSC2_ERROR_MEMORY_ALLOC;
+    }
+    hash_map_iter iter = {0};
+    hash_map_iter_init(&iter, &vlmeta->map);
+    while (hash_map_iter_next(&iter)) {
+        const char* name = (const char*)hash_map_iter_get_key(&iter);
+        const vlmeta_value* value = hash_map_iter_get_value(&iter);
+        if (strcmp(name, BLOSC2_CRYPTO_METALAYER) == 0) {
+            BLOSC_TRACE_ERROR("Metadata name '%s' is reserved by SChunk", name);
+            blosc2_schunk_free(result);
+            return BLOSC2_ERROR_INVALID_PARAM;
+        }
+        assert(result->nvlmetalayers < BLOSC2_MAX_VLMETALAYERS);
+        assert(value->content_len > 0 && value->content_len <= INT32_MAX);
+        blosc2_metalayer* entry = calloc(1, sizeof(*entry));
+        if (entry == NULL) goto memory_error;
+        /* Attach immediately so the SChunk destructor also handles partial
+         * allocations. The result remains private until its frame is updated. */
+        result->vlmetalayers[result->nvlmetalayers++] = entry;
+        size_t name_len = strlen(name) + 1;
+        entry->name = malloc(name_len);
+        entry->content = malloc(value->content_len);
+        if (entry->name == NULL || entry->content == NULL) goto memory_error;
+        memcpy(entry->name, name, name_len);
+        memcpy(entry->content, value->content, value->content_len);
+        entry->content_len = (int32_t)value->content_len;
+    }
+
+    /* Direct copies bypass vlmeta_add(): synchronize the newly created frame
+     * once, so to_buffer()/to_file() also see the compressed metalayers. */
+    int rc = vlmetalayer_flush(result);
+    if (rc < 0) {
+        BLOSC_TRACE_ERROR("Could not serialize metadata SChunk");
+        blosc2_schunk_free(result);
+        return rc;
+    }
+    *schunk = result;
+    return BLOSC2_ERROR_SUCCESS;
+
+memory_error:
+    BLOSC_TRACE_ERROR("Could not allocate metadata SChunk entry");
+    blosc2_schunk_free(result);
+    return BLOSC2_ERROR_MEMORY_ALLOC;
+}
+
+int blosc2_store_vlmeta_from_schunk(const blosc2_schunk* schunk,
+                                    blosc2_store_vlmeta** vlmeta) {
+    if (vlmeta != NULL) *vlmeta = NULL;
+    if (schunk == NULL || vlmeta == NULL) {
+        BLOSC_TRACE_ERROR("SChunk and metadata output must not be NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+    if (schunk->nvlmetalayers < 0 || schunk->nvlmetalayers > BLOSC2_MAX_VLMETALAYERS) {
+        BLOSC_TRACE_ERROR("Invalid SChunk vlmetalayer count");
+        return BLOSC2_ERROR_DATA;
+    }
+    blosc2_store_vlmeta* result = blosc2_store_vlmeta_new();
+    if (result == NULL) return BLOSC2_ERROR_MEMORY_ALLOC;
+
+    int rc = BLOSC2_ERROR_SUCCESS;
+    for (int i = 0; i < schunk->nvlmetalayers; i++) {
+        const blosc2_metalayer* entry = schunk->vlmetalayers[i];
+        if (entry == NULL ||
+            (entry->name != NULL && strcmp(entry->name, BLOSC2_CRYPTO_METALAYER) == 0)) {
+            BLOSC_TRACE_ERROR("Invalid or reserved SChunk vlmetalayer at index %d", i);
+            rc = BLOSC2_ERROR_DATA;
+            break;
+        }
+        rc = s_vlmeta_add_compressed(result, entry->name, entry->content, (size_t)entry->content_len);
+        if (rc < 0) break;
+    }
+    if (rc < 0) {
+        blosc2_store_vlmeta_free(result);
+        return rc;
+    }
+    *vlmeta = result;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
 struct blosc2_store_vlmeta_iter {
     hash_map_iter map_iter;
     bool valid;  /* The last blosc2_store_vlmeta_iter_next() positioned an entry */
@@ -526,26 +648,14 @@ static int s_vlmeta_deserialize(const uint8_t* data, size_t size,
         name[name_len] = '\0';
         position += name_len;
 
-        if (hash_map_contains_key(&vlmeta->map, (const uint8_t*)name) ||
-            !s_vlmeta_has_bytes(size, position, 1)) break;
+        if (!s_vlmeta_has_bytes(size, position, 1)) break;
         tag = data[position++];
         if (tag != 0xc4 && tag != 0xc5 && tag != 0xc6) break;
         uint32_t content_len = 0;
         size_t width = tag == 0xc4 ? 1 : (tag == 0xc5 ? 2 : 4);
         if (!s_vlmeta_read_be(data, size, &position, width, &content_len) ||
-            content_len > INT32_MAX || !s_vlmeta_has_bytes(size, position, content_len)) break;
-        size_t nbytes = 0;
-        if (blosc1_cbuffer_validate(data + position, content_len, &nbytes) < 0 ||
-            nbytes == 0 || nbytes > INT32_MAX) break;
-        vlmeta_value value = {malloc(content_len), content_len};
-        if (value.content == NULL) {
-            BLOSC_TRACE_ERROR("Could not allocate compressed metadata value");
-            rc = BLOSC2_ERROR_MEMORY_ALLOC;
-            break;
-        }
-        memcpy(value.content, data + position, content_len);
-        rc = hash_map_set(&vlmeta->map, (const uint8_t*)name, &value);
-        if (rc < 0) free(value.content);
+            !s_vlmeta_has_bytes(size, position, content_len)) break;
+        rc = s_vlmeta_add_compressed(vlmeta, name, data + position, content_len);
         position += content_len;
     }
     if (rc == BLOSC2_ERROR_SUCCESS && position != size) {

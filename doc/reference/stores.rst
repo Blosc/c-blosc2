@@ -84,6 +84,20 @@ content and keep a compressed copy; ``get`` and the iterator return a newly
 allocated, decompressed copy that the caller must free. Iteration order is
 unspecified, and the handle must not be modified while iterating.
 
+``blosc2_store_vlmeta_to_schunk()`` produces a contiguous, in-memory SChunk
+with no data chunks, ready for serialization. The inverse conversion copies
+only the source's currently cached vlmetalayers, ignoring data and fixed
+metalayers. Both conversions copy names and compressed buffers without
+decompression or recompression; the resulting object owns its memory
+independently of the source. Empty containers are supported, but attributes
+with empty logical contents are not.
+The output must fit the frame format's 64 KiB name/offset index and int32
+trailer offsets; exceeding either limit returns an error without modifying
+the source.
+Conversions reject the SChunk-reserved vlmetalayer name ``b2crypto``.
+Standalone handles and DictStore's MessagePack document keep their own user
+namespace and do not reserve this name.
+
 .. doxygentypedef:: blosc2_store_vlmeta
 
 .. doxygenfunction:: blosc2_store_vlmeta_new
@@ -103,6 +117,10 @@ unspecified, and the handle must not be modified while iterating.
 .. doxygenfunction:: blosc2_store_vlmeta_delete
 
 .. doxygenfunction:: blosc2_store_vlmeta_get_names
+
+.. doxygenfunction:: blosc2_store_vlmeta_to_schunk
+
+.. doxygenfunction:: blosc2_store_vlmeta_from_schunk
 
 Iterator
 ~~~~~~~~

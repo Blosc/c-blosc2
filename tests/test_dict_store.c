@@ -3009,6 +3009,108 @@ static char* test_dict_store_vlmeta_deferred_decompression(void) {
     return EXIT_SUCCESS;
 }
 
+static char* test_dict_store_vlmeta_import_validation(void) {
+    mu_assert("ERROR: Could not create shared-validation DictStore",
+              blosc2_dict_store_new(&ds, NULL, NULL, 0) == 0);
+    uint8_t input[] = {1, 0, 42, 255};
+    uint8_t compressed[sizeof(input) + BLOSC2_MAX_OVERHEAD];
+    int cbytes = blosc2_compress(5, 0, 1, input, sizeof(input), compressed, sizeof(compressed));
+    mu_assert("ERROR: Could not compress shared-validation fixture", cbytes > 0);
+    blosc2_schunk fixture = {0};
+    blosc2_metalayer first = {.name = "a", .content = compressed, .content_len = cbytes};
+    blosc2_metalayer second = {0};
+    fixture.nvlmetalayers = 2;
+    fixture.vlmetalayers[0] = &first;
+    fixture.vlmetalayers[1] = &second;
+    for (int kind = 0; kind < 8; kind++) {
+        uint8_t damaged[sizeof(compressed)];
+        memcpy(damaged, compressed, (size_t)cbytes);
+        second = (blosc2_metalayer){.name = "b", .content = damaged, .content_len = cbytes};
+        switch (kind) {
+            case 1: second.name = "a"; break;  /* Duplicate after one valid entry. */
+            case 2: second.name = ""; break;
+            case 3: second.name = "01234567890123456789012345678901"; break;
+            case 4: second.content_len = 1; break;
+            case 5: memset(damaged + BLOSC2_CHUNK_NBYTES, 0, 4); break;
+            case 6: memset(damaged + BLOSC2_CHUNK_CBYTES, 0, 4); break;
+            case 7:
+                second.content_len = blosc2_compress(5, 0, 1, input, 0, damaged, sizeof(damaged));
+                mu_assert("ERROR: Could not create empty shared-validation value", second.content_len > 0);
+                break;
+        }
+        uint8_t packed[256] = {0x82};
+        size_t pos = 1;
+        for (int i = 0; i < 2; i++) {
+            const blosc2_metalayer* entry = fixture.vlmetalayers[i];
+            size_t name_len = strlen(entry->name);
+            if (name_len < 32) packed[pos++] = (uint8_t)(0xa0 | name_len);
+            else {
+                packed[pos++] = 0xd9;
+                packed[pos++] = (uint8_t)name_len;
+            }
+            memcpy(packed + pos, entry->name, name_len);
+            pos += name_len;
+            packed[pos++] = 0xc6;
+            for (int j = 0; j < 4; j++)
+                packed[pos++] = (uint8_t)((uint32_t)entry->content_len >> (24 - 8 * j));
+            memcpy(packed + pos, entry->content, (size_t)entry->content_len);
+            pos += (size_t)entry->content_len;
+        }
+        blosc2_schunk* backing = ds->store_storage.estore->schunk;
+        mu_assert("ERROR: Could not install shared-validation document",
+                  (kind == 0 ? blosc2_vlmeta_add(backing, "b2dict_vlmeta", packed, (int32_t)pos, NULL)
+                             : blosc2_vlmeta_update(backing, "b2dict_vlmeta", packed, (int32_t)pos, NULL)) >= 0);
+        blosc2_store_vlmeta* from_schunk = NULL;
+        blosc2_store_vlmeta* from_msgpack = NULL;
+        int sc_rc = blosc2_store_vlmeta_from_schunk(&fixture, &from_schunk);
+        int mp_rc = b2_store_vlmeta_load(ds->store_storage.estore, "b2dict_vlmeta", &from_msgpack);
+        mu_assert("ERROR: SChunk and MessagePack compressed-value validation differ",
+                  sc_rc == mp_rc && sc_rc == (kind == 0 ? 0 : BLOSC2_ERROR_DATA));
+        if (kind == 0) {
+            mu_assert("ERROR: Shared validation lost valid entries",
+                      blosc2_store_vlmeta_get_length(from_schunk) == 2 &&
+                      blosc2_store_vlmeta_get_length(from_msgpack) == 2);
+            blosc2_store_vlmeta_free(from_schunk);
+            blosc2_store_vlmeta_free(from_msgpack);
+        } else {
+            mu_assert("ERROR: Shared validation returned a partial map",
+                      from_schunk == NULL && from_msgpack == NULL);
+        }
+    }
+    return EXIT_SUCCESS;
+}
+
+static char* test_dict_store_vlmeta_reserved_namespace(void) {
+    mu_assert("ERROR: Could not create reserved-namespace DictStore",
+              blosc2_dict_store_new(&ds, NULL, NULL, 0) == 0);
+    uint8_t input[] = {0, 42, 255};
+    blosc2_store_vlmeta* meta = blosc2_store_vlmeta_new();
+    mu_assert("ERROR: Could not create reserved-namespace metadata", meta != NULL);
+    mu_assert("ERROR: DictStore user namespace incorrectly reserves SChunk names",
+              blosc2_store_vlmeta_add(meta, "b2crypto", input, sizeof(input), NULL) == 0 &&
+              blosc2_dict_store_set_vlmeta(ds, meta) == 0);
+    void* snapshot = NULL;
+    size_t snapshot_size = 0;
+    mu_assert("ERROR: Could not serialize reserved-namespace DictStore",
+              blosc2_dict_store_to_buffer(ds, &snapshot, &snapshot_size) == 0);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+    mu_assert("ERROR: Could not reopen reserved-namespace DictStore",
+              blosc2_dict_store_from_buffer(&ds, snapshot, snapshot_size) == 0);
+    mu_assert("ERROR: Shared validation rejected a DictStore user name",
+              blosc2_dict_store_get_vlmeta(ds, &meta) == 0 && meta != NULL);
+    uint8_t* content = NULL;
+    int32_t content_len = 0;
+    mu_assert("ERROR: Reserved-namespace user value changed",
+              blosc2_store_vlmeta_get(meta, "b2crypto", &content, &content_len) == 0 &&
+              content_len == sizeof(input) && memcmp(content, input, sizeof(input)) == 0);
+    free(content);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+    free(snapshot);
+    return EXIT_SUCCESS;
+}
+
 static char* all_tests(void) {
     RUN_TEST(test_dict_store_close_retry);
     RUN_TEST(test_dict_store_percent_keys);
@@ -3057,6 +3159,8 @@ static char* all_tests(void) {
     RUN_TEST(test_dict_store_open_udio_with_embed);
 
     /* Store metadata tests */
+    RUN_TEST(test_dict_store_vlmeta_import_validation);
+    RUN_TEST(test_dict_store_vlmeta_reserved_namespace);
     RUN_TEST(test_dict_store_vlmeta_msgpack_tags);
     RUN_TEST(test_dict_store_vlmeta_corrupt_disk_recovery);
     RUN_TEST(test_dict_store_vlmeta_readonly_mutation);

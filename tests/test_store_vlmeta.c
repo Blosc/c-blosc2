@@ -4,6 +4,8 @@
  */
 #include "test_common.h"
 #include <stores.h>
+#include "blosc-private.h"
+#include "frame.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,10 +21,17 @@ int tests_run = 0;
     } while (0)
 
 static blosc2_store_vlmeta* vlmeta = NULL;
+static blosc2_schunk* source = NULL;
+static blosc2_schunk* converted = NULL;
+static blosc2_schunk* reopened = NULL;
 
 static void s_tear_down(void) {
     blosc2_store_vlmeta_free(vlmeta);
     vlmeta = NULL;
+    if (source != NULL) blosc2_schunk_free(source);
+    if (converted != NULL) blosc2_schunk_free(converted);
+    if (reopened != NULL) blosc2_schunk_free(reopened);
+    source = converted = reopened = NULL;
 }
 
 /* Deterministic bytes, including embedded NULs and incompressible data. */
@@ -371,6 +380,389 @@ static char* test_store_vlmeta_iterator(void) {
     return EXIT_SUCCESS;
 }
 
+static char* test_store_vlmeta_schunk_empty(void) {
+    blosc2_schunk* out = (blosc2_schunk*)0x1;
+    blosc2_store_vlmeta* meta = (blosc2_store_vlmeta*)0x1;
+    mu_assert("ERROR: NULL metadata accepted by to_schunk",
+              blosc2_store_vlmeta_to_schunk(NULL, &out) == BLOSC2_ERROR_NULL_POINTER && out == NULL);
+    mu_assert("ERROR: NULL SChunk accepted by from_schunk",
+              blosc2_store_vlmeta_from_schunk(NULL, &meta) == BLOSC2_ERROR_NULL_POINTER && meta == NULL);
+    vlmeta = blosc2_store_vlmeta_new();
+    mu_assert("ERROR: Could not create empty conversion metadata", vlmeta != NULL);
+    mu_assert("ERROR: NULL SChunk output accepted",
+              blosc2_store_vlmeta_to_schunk(vlmeta, NULL) == BLOSC2_ERROR_NULL_POINTER);
+    mu_assert("ERROR: Could not convert empty metadata",
+              blosc2_store_vlmeta_to_schunk(vlmeta, &converted) == 0 && converted != NULL);
+    mu_assert("ERROR: Empty conversion produced data or fixed metadata",
+              converted->nchunks == 0 && converted->nbytes == 0 && converted->cbytes == 0 &&
+              converted->nmetalayers == 0 && converted->nvlmetalayers == 0 &&
+              converted->storage->contiguous && converted->storage->urlpath == NULL);
+    mu_assert("ERROR: NULL metadata output accepted",
+              blosc2_store_vlmeta_from_schunk(converted, NULL) == BLOSC2_ERROR_NULL_POINTER);
+    uint8_t* frame = NULL;
+    bool needs_free = false;
+    int64_t frame_len = blosc2_schunk_to_buffer(converted, &frame, &needs_free);
+    mu_assert("ERROR: Empty converted SChunk is not serializable", frame_len > 0);
+    reopened = blosc2_schunk_from_buffer(frame, frame_len, true);
+    if (needs_free) free(frame);
+    mu_assert("ERROR: Empty converted frame cannot be opened", reopened != NULL);
+    blosc2_store_vlmeta_free(vlmeta);
+    vlmeta = NULL;
+    mu_assert("ERROR: Empty SChunk conversion did not create an empty handle",
+              blosc2_store_vlmeta_from_schunk(reopened, &vlmeta) == 0 && vlmeta != NULL &&
+              blosc2_store_vlmeta_get_length(vlmeta) == 0);
+    return EXIT_SUCCESS;
+}
+
+static char* test_store_vlmeta_schunk_roundtrip(void) {
+    const char* names[] = {"first", "0123456789012345678901234567890", "binary", "last"};
+    uint8_t contents[4][512];
+    for (int contiguous = 0; contiguous < 2; contiguous++) {
+        blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+        storage.contiguous = contiguous != 0;
+        source = blosc2_schunk_new(&storage);
+        mu_assert("ERROR: Could not create conversion source", source != NULL);
+        uint8_t fixed[] = {1, 0, 2};
+        mu_assert("ERROR: Could not add fixed metadata to source",
+                  blosc2_meta_add(source, "ignored", fixed, sizeof(fixed)) >= 0);
+        mu_assert("ERROR: Could not add data to source",
+                  blosc2_schunk_append_buffer(source, fixed, sizeof(fixed)) == 1);
+        for (int i = 0; i < 4; i++) {
+            s_fill_content(contents[i], sizeof(contents[i]), (uint32_t)i + 70);
+            blosc2_cparams cp = blosc2_get_blosc2_cparams_defaults();
+            cp.clevel = (uint8_t)(i * 3);
+            cp.typesize = 1 << i;
+            mu_assert("ERROR: Could not add source vlmetalayer",
+                      blosc2_vlmeta_add(source, names[i], contents[i], sizeof(contents[i]), &cp) == i);
+        }
+        mu_assert("ERROR: Could not copy source metadata",
+                  blosc2_store_vlmeta_from_schunk(source, &vlmeta) == 0);
+        mu_assert("ERROR: Conversion included fixed metadata",
+                  blosc2_store_vlmeta_get_length(vlmeta) == 4 &&
+                  blosc2_store_vlmeta_exists(vlmeta, "ignored") == BLOSC2_ERROR_NOT_FOUND);
+        mu_assert("ERROR: Could not convert metadata to SChunk",
+                  blosc2_store_vlmeta_to_schunk(vlmeta, &converted) == 0);
+        mu_assert("ERROR: Conversion copied source chunks or fixed metadata",
+                  converted->nchunks == 0 && converted->nbytes == 0 && converted->cbytes == 0 &&
+                  converted->nmetalayers == 0 && converted->nvlmetalayers == 4 &&
+                  converted->storage->contiguous);
+        for (int i = 0; i < 4; i++) {
+            int index = blosc2_vlmeta_exists(converted, names[i]);
+            mu_assert("ERROR: Converted metadata name is missing", index >= 0);
+            const blosc2_metalayer* original = source->vlmetalayers[i];
+            const blosc2_metalayer* copy = converted->vlmetalayers[index];
+            mu_assert("ERROR: Conversion changed compressed bytes or borrowed source memory",
+                      original->content_len == copy->content_len &&
+                      original->content != copy->content && original->name != copy->name &&
+                      memcmp(original->content, copy->content, (size_t)copy->content_len) == 0);
+            mu_assert("ERROR: Converted logical content changed",
+                      s_check_get(names[i], contents[i], sizeof(contents[i])));
+        }
+        uint8_t* frame = NULL;
+        bool needs_free = false;
+        int64_t frame_len = blosc2_schunk_to_buffer(converted, &frame, &needs_free);
+        mu_assert("ERROR: Converted SChunk could not be serialized", frame_len > 0);
+        reopened = blosc2_schunk_from_buffer(frame, frame_len, true);
+        if (needs_free) free(frame);
+        mu_assert("ERROR: Converted CFrame lost metadata",
+                  reopened != NULL && reopened->nvlmetalayers == 4 && reopened->nchunks == 0);
+        for (int i = 0; i < 4; i++) {
+            int index = blosc2_vlmeta_exists(reopened, names[i]);
+            mu_assert("ERROR: Persisted metadata name is missing", index >= 0);
+            const blosc2_metalayer* original = source->vlmetalayers[i];
+            const blosc2_metalayer* copy = reopened->vlmetalayers[index];
+            mu_assert("ERROR: CFrame serialization changed compressed metadata",
+                      original->content_len == copy->content_len &&
+                      memcmp(original->content, copy->content, (size_t)copy->content_len) == 0);
+        }
+        /* Mutations in either source must not affect the converted copy. */
+        uint8_t replacement[] = {99, 0, 42};
+        mu_assert("ERROR: Could not mutate source SChunk",
+                  blosc2_vlmeta_update(source, names[0], replacement, sizeof(replacement), NULL) >= 0);
+        mu_assert("ERROR: Source mutation changed the metadata copy",
+                  s_check_get(names[0], contents[0], sizeof(contents[0])));
+        blosc2_schunk_free(source);
+        source = NULL;
+        mu_assert("ERROR: Could not mutate source metadata",
+                  blosc2_store_vlmeta_update(vlmeta, names[0], replacement, sizeof(replacement), NULL) == 0);
+        uint8_t* content = NULL;
+        int32_t content_len = 0;
+        mu_assert("ERROR: Metadata mutation changed the SChunk copy",
+                  blosc2_vlmeta_get(converted, names[0], &content, &content_len) == 0 &&
+                  content_len == sizeof(contents[0]) &&
+                  memcmp(content, contents[0], sizeof(contents[0])) == 0);
+        free(content);
+        blosc2_schunk_free(converted);
+        converted = NULL;
+        mu_assert("ERROR: Destroying the converted SChunk invalidated metadata",
+                  s_check_get(names[0], replacement, sizeof(replacement)));
+        blosc2_store_vlmeta_free(vlmeta);
+        vlmeta = NULL;
+        mu_assert("ERROR: Could not import persisted metadata",
+                  blosc2_store_vlmeta_from_schunk(reopened, &vlmeta) == 0);
+        blosc2_schunk_free(reopened);
+        reopened = NULL;
+        for (int i = 0; i < 4; i++) {
+            mu_assert("ERROR: Imported metadata borrowed memory from its CFrame",
+                      s_check_get(names[i], contents[i], sizeof(contents[i])));
+        }
+        blosc2_store_vlmeta_free(vlmeta);
+        vlmeta = NULL;
+    }
+    return EXIT_SUCCESS;
+}
+
+static char* test_store_vlmeta_schunk_invalid(void) {
+    /* A synthetic cached list lets us test malformed entries without making
+     * the SChunk destructor own any deliberately invalid pointers/counts. */
+    blosc2_schunk fixture = {0};
+    blosc2_store_vlmeta* output = (blosc2_store_vlmeta*)0x1;
+    fixture.nvlmetalayers = -1;
+    mu_assert("ERROR: Negative vlmetalayer count accepted",
+              blosc2_store_vlmeta_from_schunk(&fixture, &output) == BLOSC2_ERROR_DATA && output == NULL);
+    fixture.nvlmetalayers = BLOSC2_MAX_VLMETALAYERS + 1;
+    mu_assert("ERROR: Excessive vlmetalayer count accepted",
+              blosc2_store_vlmeta_from_schunk(&fixture, &output) == BLOSC2_ERROR_DATA && output == NULL);
+    uint8_t input[] = {1, 0, 2, 255};
+    uint8_t compressed[sizeof(input) + BLOSC2_MAX_OVERHEAD];
+    int cbytes = blosc2_compress(5, 0, 1, input, sizeof(input), compressed, sizeof(compressed));
+    mu_assert("ERROR: Could not compress validation fixture", cbytes > 0);
+    blosc2_metalayer first = {.name = "first", .content = compressed, .content_len = cbytes};
+    blosc2_metalayer second = {.name = "second", .content = compressed, .content_len = cbytes};
+    fixture.nvlmetalayers = 2;
+    fixture.vlmetalayers[0] = &first;
+    fixture.vlmetalayers[1] = &second;
+    /* Each failure occurs after copying the first valid entry. */
+    for (int kind = 0; kind < 10; kind++) {
+        second = (blosc2_metalayer){.name = "second", .content = compressed, .content_len = cbytes};
+        fixture.vlmetalayers[1] = &second;
+        switch (kind) {
+            case 0: fixture.vlmetalayers[1] = NULL; break;
+            case 1: second.name = NULL; break;
+            case 2: second.name = ""; break;
+            case 3: second.name = "01234567890123456789012345678901"; break;
+            case 4: second.name = "first"; break;
+            case 5: second.content = NULL; break;
+            case 6: second.content_len = -1; break;
+            case 7: second.content_len = 0; break;
+            case 8: second.content_len = 1; break;
+            case 9: second.content_len = cbytes - 1; break;
+        }
+        output = (blosc2_store_vlmeta*)0x1;
+        mu_assert("ERROR: Invalid SChunk metadata accepted or output not cleared",
+                  blosc2_store_vlmeta_from_schunk(&fixture, &output) == BLOSC2_ERROR_DATA &&
+                  output == NULL);
+        mu_assert("ERROR: Failed conversion modified source metadata",
+                  fixture.nvlmetalayers == 2 && fixture.vlmetalayers[0] == &first &&
+                  first.content == compressed && first.content_len == cbytes);
+    }
+    uint8_t empty[BLOSC2_MAX_OVERHEAD];
+    int empty_len = blosc2_compress(5, 0, 1, input, 0, empty, sizeof(empty));
+    mu_assert("ERROR: Could not create empty-content SChunk fixture", empty_len > 0);
+    second = (blosc2_metalayer){.name = "second", .content = empty, .content_len = empty_len};
+    fixture.vlmetalayers[1] = &second;
+    mu_assert("ERROR: Empty logical content accepted by conversion",
+              blosc2_store_vlmeta_from_schunk(&fixture, &output) == BLOSC2_ERROR_DATA && output == NULL);
+    second = (blosc2_metalayer){.name = "second", .content = compressed, .content_len = cbytes};
+    mu_assert("ERROR: Failed conversion prevented a subsequent valid conversion",
+              blosc2_store_vlmeta_from_schunk(&fixture, &vlmeta) == 0 &&
+              blosc2_store_vlmeta_get_length(vlmeta) == 2 &&
+              s_check_get("first", input, sizeof(input)) && s_check_get("second", input, sizeof(input)));
+    return EXIT_SUCCESS;
+}
+
+static char* test_store_vlmeta_schunk_limit(void) {
+    uint8_t content[] = {1, 0, 255};
+    blosc2_cparams cp = blosc2_get_blosc2_cparams_defaults();
+    cp.clevel = 0;
+    vlmeta = blosc2_store_vlmeta_new();
+    mu_assert("ERROR: Could not create limit metadata", vlmeta != NULL);
+    for (int i = 0; i < BLOSC2_MAX_VLMETALAYERS; i++) {
+        /* Short, unique printable names keep even 8192 entries within the
+         * frame's uint16-sized name/offset index. */
+        char name[3] = {(char)('!' + i), 0, 0};
+        if (i >= 90) {
+            name[0] = (char)('!' + (i - 90) / 90);
+            name[1] = (char)('!' + (i - 90) % 90);
+        }
+        mu_assert("ERROR: Could not fill metadata up to the SChunk limit",
+                  blosc2_store_vlmeta_add(vlmeta, name, content, sizeof(content), &cp) == 0);
+    }
+    mu_assert("ERROR: Could not convert the maximum vlmetalayer count",
+              blosc2_store_vlmeta_to_schunk(vlmeta, &converted) == 0 &&
+              converted->nvlmetalayers == BLOSC2_MAX_VLMETALAYERS);
+    int64_t tick = converted->change_tick;
+    mu_assert("ERROR: Full SChunk accepted an additional vlmetalayer",
+              blosc2_vlmeta_add(converted, "overflow", content, sizeof(content), &cp) ==
+                  BLOSC2_ERROR_INVALID_PARAM);
+    mu_assert("ERROR: Rejected SChunk add changed metadata state",
+              converted->nvlmetalayers == BLOSC2_MAX_VLMETALAYERS && converted->change_tick == tick &&
+              blosc2_vlmeta_exists(converted, "overflow") == BLOSC2_ERROR_NOT_FOUND);
+    mu_assert("ERROR: Full SChunk cannot update an existing vlmetalayer",
+              blosc2_vlmeta_update(converted, "!", content, sizeof(content), &cp) >= 0);
+    blosc2_store_vlmeta_free(vlmeta);
+    vlmeta = NULL;
+    uint8_t* frame = NULL;
+    bool needs_free = false;
+    int64_t frame_len = blosc2_schunk_to_buffer(converted, &frame, &needs_free);
+    mu_assert("ERROR: Maximum-size metadata SChunk is not serializable", frame_len > 0);
+    reopened = blosc2_schunk_from_buffer(frame, frame_len, true);
+    if (needs_free) free(frame);
+    mu_assert("ERROR: Could not reopen maximum-size metadata",
+              reopened != NULL && reopened->nvlmetalayers == BLOSC2_MAX_VLMETALAYERS);
+    mu_assert("ERROR: Could not import maximum-size metadata",
+              blosc2_store_vlmeta_from_schunk(reopened, &vlmeta) == 0 &&
+              blosc2_store_vlmeta_get_length(vlmeta) == BLOSC2_MAX_VLMETALAYERS);
+    mu_assert("ERROR: Imported metadata accepted too many entries",
+              blosc2_store_vlmeta_add(vlmeta, "overflow", content, sizeof(content), NULL) ==
+                  BLOSC2_ERROR_INVALID_PARAM);
+    for (int i = 0; i < BLOSC2_MAX_VLMETALAYERS; i++) {
+        char name[3] = {(char)('!' + i), 0, 0};
+        if (i >= 90) {
+            name[0] = (char)('!' + (i - 90) / 90);
+            name[1] = (char)('!' + (i - 90) % 90);
+        }
+        mu_assert("ERROR: Maximum-size conversion lost an entry",
+                  s_check_get(name, content, sizeof(content)));
+    }
+    mu_assert("ERROR: Could not delete a vlmetalayer from a full SChunk",
+              blosc2_vlmeta_delete(converted, "!") >= 0);
+    mu_assert("ERROR: Could not reuse a freed vlmetalayer slot",
+              blosc2_vlmeta_add(converted, "overflow", content, sizeof(content), &cp) >= 0 &&
+              converted->nvlmetalayers == BLOSC2_MAX_VLMETALAYERS);
+    s_tear_down();
+
+    /* With maximum-length names, the index limit is reached before the count
+     * limit. The last fitting index succeeds; one more name must fail cleanly. */
+    vlmeta = blosc2_store_vlmeta_new();
+    mu_assert("ERROR: Could not create index-limit metadata", vlmeta != NULL);
+    int count = (UINT16_MAX - 6) / (BLOSC2_METALAYER_NAME_MAXLEN + 6);
+    for (int i = 0; i < count; i++) {
+        char name[BLOSC2_METALAYER_NAME_MAXLEN + 1];
+        snprintf(name, sizeof(name), "%031d", i);
+        mu_assert("ERROR: Could not fill metadata up to the frame index limit",
+                  blosc2_store_vlmeta_add(vlmeta, name, content, sizeof(content), &cp) == 0);
+    }
+    mu_assert("ERROR: Fitting metadata index was rejected",
+              blosc2_store_vlmeta_to_schunk(vlmeta, &converted) == 0 &&
+              converted->nvlmetalayers == count);
+    char name[BLOSC2_METALAYER_NAME_MAXLEN + 1];
+    snprintf(name, sizeof(name), "%031d", count);
+    tick = converted->change_tick;
+    mu_assert("ERROR: Public SChunk add ignored the frame index limit",
+              blosc2_vlmeta_add(converted, name, content, sizeof(content), &cp) ==
+                  BLOSC2_ERROR_INVALID_PARAM &&
+              converted->nvlmetalayers == count && converted->change_tick == tick);
+    mu_assert("ERROR: Failed SChunk add retained an overflowing entry",
+              blosc2_vlmeta_exists(converted, name) == BLOSC2_ERROR_NOT_FOUND);
+    uint8_t* unchanged_frame = NULL;
+    bool unchanged_needs_free = false;
+    int64_t unchanged_len = blosc2_schunk_to_buffer(converted, &unchanged_frame, &unchanged_needs_free);
+    mu_assert("ERROR: Failed SChunk add left an unserializable frame", unchanged_len > 0);
+    reopened = blosc2_schunk_from_buffer(unchanged_frame, unchanged_len, true);
+    if (unchanged_needs_free) free(unchanged_frame);
+    mu_assert("ERROR: Failed SChunk add corrupted the existing frame",
+              reopened != NULL && reopened->nvlmetalayers == count);
+    blosc2_schunk_free(converted);
+    converted = NULL;
+    mu_assert("ERROR: Could not add overflowing index entry",
+              blosc2_store_vlmeta_add(vlmeta, name, content, sizeof(content), &cp) == 0);
+    blosc2_schunk* output = (blosc2_schunk*)0x1;
+    mu_assert("ERROR: Oversized metadata index accepted or output not cleared",
+              blosc2_store_vlmeta_to_schunk(vlmeta, &output) == BLOSC2_ERROR_INVALID_PARAM &&
+              output == NULL && blosc2_store_vlmeta_get_length(vlmeta) == (size_t)count + 1);
+    mu_assert("ERROR: Failed conversion modified source metadata",
+              s_check_get(name, content, sizeof(content)));
+    return EXIT_SUCCESS;
+}
+
+static char* test_store_vlmeta_schunk_reserved(void) {
+    uint8_t content[] = {42, 0, 255};
+    vlmeta = blosc2_store_vlmeta_new();
+    mu_assert("ERROR: Could not create reserved-name metadata", vlmeta != NULL);
+    mu_assert("ERROR: Standalone metadata incorrectly reserves SChunk names",
+              blosc2_store_vlmeta_add(vlmeta, "b2crypto", content, sizeof(content), NULL) == 0);
+    mu_assert("ERROR: Could not add ordinary sibling",
+              blosc2_store_vlmeta_add(vlmeta, "ordinary", content, sizeof(content), NULL) == 0);
+    blosc2_schunk* output = (blosc2_schunk*)0x1;
+    mu_assert("ERROR: Conversion bypassed SChunk reserved-name policy",
+              blosc2_store_vlmeta_to_schunk(vlmeta, &output) == BLOSC2_ERROR_INVALID_PARAM &&
+              output == NULL && blosc2_store_vlmeta_get_length(vlmeta) == 2 &&
+              s_check_get("b2crypto", content, sizeof(content)));
+    mu_assert("ERROR: Could not remove reserved entry",
+              blosc2_store_vlmeta_delete(vlmeta, "b2crypto") == 1);
+    mu_assert("ERROR: Reserved prefix incorrectly rejected",
+              blosc2_store_vlmeta_add(vlmeta, "b2crypto.user", content, sizeof(content), NULL) == 0 &&
+              blosc2_store_vlmeta_to_schunk(vlmeta, &converted) == 0);
+
+    blosc2_metalayer* entry = converted->vlmetalayers[1];
+    char* original_name = entry->name;
+    entry->name = "b2crypto";
+    blosc2_store_vlmeta* imported = (blosc2_store_vlmeta*)0x1;
+    int rc = blosc2_store_vlmeta_from_schunk(converted, &imported);
+    entry->name = original_name;  /* Restore ownership even if the assertion fails. */
+    mu_assert("ERROR: Reserved SChunk vlmetalayer was imported",
+              rc == BLOSC2_ERROR_DATA && imported == NULL && converted->nvlmetalayers == 2);
+    mu_assert("ERROR: Reserved-name failure prevented later conversion",
+              blosc2_store_vlmeta_from_schunk(converted, &imported) == 0 &&
+              blosc2_store_vlmeta_get_length(imported) == 2);
+    blosc2_store_vlmeta_free(imported);
+
+    blosc2_schunk invalid = {0};
+    invalid.nvlmetalayers = -1;
+    mu_assert("ERROR: SChunk add accepted a negative metadata count",
+              blosc2_vlmeta_add(&invalid, "x", content, sizeof(content), NULL) ==
+                  BLOSC2_ERROR_INVALID_PARAM && invalid.nvlmetalayers == -1);
+    invalid.nvlmetalayers = BLOSC2_MAX_VLMETALAYERS + 1;
+    mu_assert("ERROR: SChunk add used an out-of-range metadata count",
+              blosc2_vlmeta_add(&invalid, "x", content, sizeof(content), NULL) ==
+                  BLOSC2_ERROR_INVALID_PARAM &&
+              invalid.nvlmetalayers == BLOSC2_MAX_VLMETALAYERS + 1);
+    return EXIT_SUCCESS;
+}
+
+static char* test_store_vlmeta_frame_validation(void) {
+    uint8_t content[] = {42, 0, 1};
+    vlmeta = blosc2_store_vlmeta_new();
+    mu_assert("ERROR: Could not create frame validation metadata", vlmeta != NULL);
+    mu_assert("ERROR: Could not create frame validation SChunk",
+              blosc2_store_vlmeta_add(vlmeta, "x", content, sizeof(content), NULL) == 0 &&
+              blosc2_store_vlmeta_to_schunk(vlmeta, &converted) == 0);
+    uint8_t* frame = NULL;
+    bool needs_free = false;
+    int64_t frame_len = blosc2_schunk_to_buffer(converted, &frame, &needs_free);
+    mu_assert("ERROR: Could not serialize frame validation fixture", frame_len > 0 && !needs_free);
+    uint8_t* snapshot = malloc((size_t)frame_len);
+    mu_assert("ERROR: Could not allocate frame validation snapshot", snapshot != NULL);
+    memcpy(snapshot, frame, (size_t)frame_len);
+    blosc2_metalayer* entry = converted->vlmetalayers[0];
+    blosc2_metalayer original = *entry;
+    for (int kind = 0; kind < 6; kind++) {
+        switch (kind) {
+            case 0: entry->content_len = INT32_MAX; break;  /* No huge allocation or content read. */
+            case 1: entry->content_len = -1; break;
+            case 2: entry->content = NULL; break;
+            case 3: entry->name = NULL; break;
+            case 4: entry->name = "01234567890123456789012345678901"; break;
+            case 5: converted->vlmetalayers[0] = NULL; break;
+        }
+        int rc = frame_update_trailer((blosc2_frame_s*)converted->frame, converted);
+        *entry = original;
+        converted->vlmetalayers[0] = entry;
+        mu_assert("ERROR: Frame writer accepted invalid metadata", rc == BLOSC2_ERROR_INVALID_PARAM);
+        uint8_t* after = NULL;
+        bool after_needs_free = false;
+        int64_t after_len = blosc2_schunk_to_buffer(converted, &after, &after_needs_free);
+        mu_assert("ERROR: Failed trailer validation modified the frame",
+                  after_len == frame_len && !after_needs_free &&
+                  memcmp(after, snapshot, (size_t)frame_len) == 0);
+    }
+    free(snapshot);
+    mu_assert("ERROR: Valid metadata cannot flush after rejected input",
+              vlmetalayer_flush(converted) >= 0);
+    return EXIT_SUCCESS;
+}
+
 static char* s_run_tests(void) {
     RUN_TEST(test_store_vlmeta_new);
     RUN_TEST(test_store_vlmeta_basic);
@@ -379,6 +771,12 @@ static char* s_run_tests(void) {
     RUN_TEST(test_store_vlmeta_validation);
     RUN_TEST(test_store_vlmeta_compression);
     RUN_TEST(test_store_vlmeta_iterator);
+    RUN_TEST(test_store_vlmeta_schunk_empty);
+    RUN_TEST(test_store_vlmeta_schunk_roundtrip);
+    RUN_TEST(test_store_vlmeta_schunk_invalid);
+    RUN_TEST(test_store_vlmeta_schunk_limit);
+    RUN_TEST(test_store_vlmeta_schunk_reserved);
+    RUN_TEST(test_store_vlmeta_frame_validation);
     return EXIT_SUCCESS;
 }
 
