@@ -68,6 +68,7 @@ static void node_free(path_trie* trie, path_trie_node* node) {
         break;
     case NODE_ROOT:
     case NODE_STRUCTURAL:
+        blosc2_store_vlmeta_free(node->structural.vlmeta);
         for (size_t i = 0; i < node->structural.children_length; i+=1) {
             node_free(trie, node->structural.children[i]);
         }
@@ -237,6 +238,26 @@ static void node_remove_child(path_trie_node* parent, path_trie_node* child) {
     parent->structural.children_length = length - 1;
 
     child->parent = NULL;   /* it is now detached */
+}
+
+/*
+ * Detach and free `node` while it is an empty group without metadata, then
+ * climb to its parent and repeat. The root is never pruned, and a group holding
+ * a metadata container survives even when it has no children.
+ */
+static void node_prune_empty_groups(path_trie* trie, path_trie_node* node) {
+    assert(trie != NULL);
+    assert(trie->root != NULL);
+
+    while (node != NULL && node != trie->root &&
+           node->type == NODE_STRUCTURAL &&
+           node->structural.children_length == 0 &&
+           node->structural.vlmeta == NULL) {
+        path_trie_node* parent = node->parent;
+        node_remove_child(parent, node);
+        node_free(trie, node);
+        node = parent;
+    }
 }
 
 /* Count the value bearing nodes (LEAF/OBJECT) in a subtree */
@@ -601,13 +622,81 @@ int path_trie_remove(path_trie* trie, const uint8_t* key) {
     node_remove_child(parent, node);
     node_free(trie, node);
 
-    /* Prune groups left empty by the removal */
-    while (parent != NULL && parent != trie->root &&
-           parent->type == NODE_STRUCTURAL && parent->structural.children_length == 0) {
-        path_trie_node* grandparent = parent->parent;
-        node_remove_child(grandparent, parent);
-        node_free(trie, parent);
-        parent = grandparent;
+    node_prune_empty_groups(trie, parent);
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+int path_trie_ensure_group(path_trie* trie, const uint8_t* key, path_trie_node** group) {
+    if (group == NULL) {
+        BLOSC_TRACE_ERROR("Group output must not be NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+    *group = NULL;
+    if (trie == NULL || trie->root == NULL || key == NULL) {
+        BLOSC_TRACE_ERROR("Trie and key must not be NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+
+    int rc = dig_nodes_from_node(trie->root, key, NODE_STRUCTURAL, group);
+    if (rc == BLOSC2_ERROR_INVALID_PARAM) {
+        BLOSC_TRACE_ERROR("Path does not address a group");
+    }
+    return rc;
+}
+
+int path_trie_set_group_vlmeta(path_trie* trie, const uint8_t* key,
+                               blosc2_store_vlmeta* vlmeta) {
+    if (trie == NULL || trie->root == NULL || key == NULL || vlmeta == NULL) {
+        BLOSC_TRACE_ERROR("Trie, key and metadata must not be NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+
+    path_trie_node* group = NULL;
+    int rc = path_trie_ensure_group(trie, key, &group);
+    if (rc < 0) {
+        return rc;
+    }
+
+    /* Same container: the trie already owns it, replacing would free it. */
+    if (group->structural.vlmeta == vlmeta) {
+        return BLOSC2_ERROR_SUCCESS;
+    }
+
+    blosc2_store_vlmeta_free(group->structural.vlmeta);
+    group->structural.vlmeta = vlmeta;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+blosc2_store_vlmeta* path_trie_get_group_vlmeta(const path_trie* trie, const uint8_t* key) {
+    if (trie == NULL || trie->root == NULL || key == NULL) {
+        BLOSC_TRACE_ERROR("Trie and key must not be NULL");
+        return NULL;
+    }
+
+    path_trie_node* node = path_trie_find(trie, key);
+    if (node == NULL || !node_is_structural(node)) {
+        return NULL;
+    }
+    return node->structural.vlmeta;
+}
+
+int path_trie_delete_group_vlmeta(path_trie* trie, const uint8_t* key) {
+    if (trie == NULL || trie->root == NULL || key == NULL) {
+        BLOSC_TRACE_ERROR("Trie and key must not be NULL");
+        return BLOSC2_ERROR_NULL_POINTER;
+    }
+
+    path_trie_node* node = path_trie_find(trie, key);
+    if (node == NULL || !node_is_structural(node) || node->structural.vlmeta == NULL) {
+        return BLOSC2_ERROR_NOT_FOUND;
+    }
+
+    blosc2_store_vlmeta_free(node->structural.vlmeta);
+    node->structural.vlmeta = NULL;
+
+    /* The root keeps existing; regular groups may disappear when empty. */
+    if (node != trie->root) {
+        node_prune_empty_groups(trie, node);
     }
     return BLOSC2_ERROR_SUCCESS;
 }

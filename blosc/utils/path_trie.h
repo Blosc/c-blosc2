@@ -11,6 +11,8 @@
 #ifndef BLOSC_PATH_TRIE_H
 #define BLOSC_PATH_TRIE_H
 
+#include <stores.h>
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -30,6 +32,9 @@
  *     the owned copies are plain `uint8_t *`.
  *   - Every key handed out by the traversal helpers is owned by the trie (or
  *     by the walker). The caller must copy it if it needs to outlive the call.
+ *   - Group nodes can own an optional metadata container. The trie owns it and
+ *     frees it when the group is replaced, removed or destroyed. A group with a
+ *     container is never pruned, even if it has no children.
  */
 
 typedef enum {
@@ -52,6 +57,9 @@ struct path_trie_node {
             path_trie_node** children;
             size_t children_length;
             size_t children_capacity;
+            /* Optional group metadata. Owned by the trie; NULL when absent.
+             * Valid for both NODE_ROOT and NODE_STRUCTURAL nodes. */
+            blosc2_store_vlmeta* vlmeta;
         }structural;
         struct {
             void* object;
@@ -138,6 +146,32 @@ int path_trie_set(path_trie* trie, const uint8_t* key, void* value);
  */
 int path_trie_set_prefix(path_trie* trie, const uint8_t* prefix, const uint8_t* key, void* value);
 int path_trie_remove(path_trie* trie, const uint8_t* key);
+
+/*
+ * Group-level metadata.
+ *
+ * Containers are attached to group nodes (root or structural). A set call takes
+ * ownership of the container when it succeeds; on failure the caller keeps it.
+ * Replacing a container frees the previous one. Deleting it prunes the group if
+ * it has no children, propagating upwards while groups stay empty and unowned.
+ */
+
+/* Materialise key as a group, creating missing parents. "/" addresses the root.
+ * The path is rejected if it addresses a leaf or an opaque object. The returned
+ * node is borrowed. */
+int path_trie_ensure_group(path_trie* trie, const uint8_t* key, path_trie_node** group);
+
+/* Attach vlmeta to the group at key, creating the group if needed. Passing the
+ * container already attached to the group is a successful no-op. */
+int path_trie_set_group_vlmeta(path_trie* trie, const uint8_t* key,
+                               blosc2_store_vlmeta* vlmeta);
+
+/* Borrow the group's container, or NULL if the group or its container is
+ * missing. Never creates a group. */
+blosc2_store_vlmeta* path_trie_get_group_vlmeta(const path_trie* trie, const uint8_t* key);
+
+/* Release the group's container, pruning the group if it becomes empty. */
+int path_trie_delete_group_vlmeta(path_trie* trie, const uint8_t* key);
 
 /* Traversal helpers (visitor based) */
 int path_trie_visit_children(path_trie* trie, const uint8_t* path,
