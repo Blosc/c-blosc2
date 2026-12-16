@@ -422,31 +422,20 @@ static int unpack_steps(const uint8_t* src, int size, uint8_t* out, int len) {
   return len;
 }
 
-// Four interleaved rANS states, 12-bit probabilities and little-endian 16-bit refills.
-enum {
-  RANS_BITS = 12, RANS_SCALE = 1 << RANS_BITS, RANS_MIN = 1 << 15,
-  RANS_RECIP_BITS = 31 + RANS_BITS
-};
-
-typedef struct {
-  uint64_t reciprocal;
-  uint32_t threshold;
-  uint16_t start, complement;
-} rans_symbol;
-
-static inline uint32_t rans_put(uint32_t x, const rans_symbol* sym, uint8_t* out, int* end) {
-  // Only advance the output pointer if the state needs to emit this word.
-  bool emit = x >= sym->threshold;
-  out[*end - 2] = (uint8_t)x;
-  out[*end - 1] = (uint8_t)(x >> 8);
-  *end -= 2 * emit;
-  x = emit ? x >> 16 : x;
-  uint32_t q = (uint32_t)((x * sym->reciprocal) >> RANS_RECIP_BITS);
-  return x + sym->start + q * sym->complement;
+static inline int load24(const uint8_t* src) {
+  return src[0] | (src[1] << 8) | (src[2] << 16);
 }
 
-static int rans_encode(const uint8_t* src, int len, uint8_t* out, int cap) {
-  // Separate counters avoid serial increments on repeated symbols.
+static inline void store24(uint8_t* dst, int n) {
+  dst[0] = (uint8_t)n;
+  dst[1] = (uint8_t)(n >> 8);
+  dst[2] = (uint8_t)(n >> 16);
+}
+
+// Canonical Huffman codes. Five 11-bit symbols fit a word at any bit offset.
+enum { HUF_BITS = 11, HUF_SLOTS = 1 << HUF_BITS };
+
+static int huffman_lengths(const uint8_t* src, int len, uint8_t* symbols, int* counts) {
   uint32_t hist[4][256] = {0};
   int k = 0;
   for (; k <= len - 4; k += 4) {
@@ -456,143 +445,287 @@ static int rans_encode(const uint8_t* src, int len, uint8_t* out, int cap) {
     ++hist[3][src[k + 3]];
   }
   for (; k < len; ++k) ++hist[0][src[k]];
-  int count = 0;
+  // Sort the leaves by weight. Each used symbol occupies at least one table slot.
+  uint32_t weight[2 * 256 - 1];
+  int parent[2 * 256 - 1], n = 0;
   for (int b = 0; b < 256; ++b) {
-    hist[0][b] += hist[1][b] + hist[2][b] + hist[3][b];
-    count += hist[0][b] != 0;
-  }
-  int header = 1 + 3 * count + 16;
-  if (count < 2 || cap < header) return 0;
-  out[0] = (uint8_t)(count - 1);
-  rans_symbol table[256];
-  uint32_t sum = 0, base = 0, symbols = 0;
-  int pos = 1;
-  for (int b = 0; b < 256; ++b) {
-    if (!hist[0][b]) continue;
-    // Reserve one slot per symbol, then distribute the rest by cumulative count.
-    uint32_t start = base;
-    sum += hist[0][b];
-    ++symbols;
-    base = (uint32_t)((uint64_t)sum * (RANS_SCALE - count) / len) + symbols;
-    uint32_t f = base - start;
-    table[b].start = (uint16_t)start;
-    table[b].complement = (uint16_t)(RANS_SCALE - f);
-    table[b].threshold = f * ((RANS_MIN / RANS_SCALE) << 16);
-    // After renormalization x < f * 2^19 < 2^31, so the product fits in 64 bits.
-    // Rounding up the reciprocal adds < 2^-12 to x/f, less than one step of 1/f.
-    table[b].reciprocal = ((UINT64_C(1) << RANS_RECIP_BITS) + f - 1) / f;
-    out[pos++] = (uint8_t)b;
-    out[pos++] = (uint8_t)f;
-    out[pos++] = (uint8_t)(f >> 8);
-  }
-
-  uint32_t state[4] = {RANS_MIN, RANS_MIN, RANS_MIN, RANS_MIN};
-  int end = cap;
-  // Start at the end so each full group uses states 3, 2, 1, 0 in that order.
-  int i = len;
-  while (i & 3) {
-    --i;
-    state[i & 3] = rans_put(state[i & 3], &table[src[i]], out, &end);
-  }
-  // The reserved state space (16 bytes) covers a group of four speculative
-  // writes (8 bytes), so one capacity check per group suffices.
-  if (end < header) return 0;
-  while (i > 0) {
-    i -= 4;
-    for (int j = 3; j >= 0; --j) {
-      state[j] = rans_put(state[j], &table[src[i + j]], out, &end);
+    uint32_t f = hist[0][b] + hist[1][b] + hist[2][b] + hist[3][b];
+    if (!f) continue;
+    if (f < (unsigned)len / HUF_SLOTS) f = (unsigned)len / HUF_SLOTS;
+    int i = n++;
+    while (i && f < weight[i - 1]) {
+      weight[i] = weight[i - 1];
+      symbols[i] = symbols[i - 1];
+      --i;
     }
-    if (end < header) return 0;
+    weight[i] = f;
+    symbols[i] = (uint8_t)b;
   }
-  for (int j = 0; j < 4; ++j) _sw32(out + pos + 4 * j, (int32_t)state[j]);
-  memmove(out + header, out + end, cap - end);
-  return header + (cap - end);
+  if (n < 2) return 0;
+  // The merged subtrees form a second sorted queue.
+  int leaf = 0, tree = n;
+  for (int i = n; i < 2 * n - 1; ++i) {
+    weight[i] = 0;
+    for (int j = 0; j < 2; ++j) {
+      int child = leaf < n && (tree == i || weight[leaf] <= weight[tree]) ? leaf++ : tree++;
+      parent[child] = i;
+      weight[i] += weight[child];
+    }
+  }
+  // Reuse parent links for depths. Clipping long codes overfills the lookup table.
+  parent[2 * n - 2] = 0;
+  int slots = 0;
+  for (int i = 2 * n - 3; i >= 0; --i) {
+    int depth = parent[parent[i]] + 1;
+    parent[i] = depth;
+    if (i >= n) continue;
+    if (depth > HUF_BITS) depth = HUF_BITS;
+    counts[depth]++;
+    slots += HUF_SLOTS >> depth;
+  }
+  // Split a shorter leaf and drop one maximum-length leaf to free one slot.
+  while (slots > HUF_SLOTS) {
+    int d = HUF_BITS - 1;
+    while (!counts[d]) --d;
+    --counts[d];
+    counts[d + 1] += 2;
+    --counts[HUF_BITS];
+    --slots;
+  }
+  return n;
 }
 
-// On x86-64 the smaller table wins, especially when two threads share L1.
-#if defined(__x86_64__) || defined(_M_X64)
-typedef uint32_t rans_slot;
-#else
-typedef uint64_t rans_slot;
-#endif
-enum { RANS_EARLY_REFILL = sizeof(rans_slot) == 8 };
-
-// Each entry holds frequency (12 bits), range offset (12) and byte (8).
-static inline uint32_t rans_step(uint32_t x, uint64_t slot, uint8_t* out) {
-  uint32_t entry = RANS_EARLY_REFILL ? (uint32_t)(slot >> 32) : (uint32_t)slot;
-  *out = (uint8_t)entry;
-  return (x >> RANS_BITS) * (entry >> 20) + ((entry >> 8) & (RANS_SCALE - 1));
-}
-
-static int rans_decode(const uint8_t* src, int size, uint8_t* out, int len) {
-  int count = 1 + src[0];
-  int pos = 1 + 3 * count;
-  if (count < 2 || size < pos + 16) return 0;
-  rans_slot table[RANS_SCALE];
-  int sum = 0;
-  for (int j = 1; j < pos; j += 3) {
-    int f = src[j + 1] | (src[j + 2] << 8);
-    if (!f || f >= RANS_SCALE || f > RANS_SCALE - sum || (j > 1 && src[j] <= src[j - 3])) return 0;
-    // The next state q*f + i needs a refill when q < ceil((RANS_MIN - i) / f).
-    // Wide slots store this threshold in the low half to test before the multiply finishes.
-    uint32_t cutoff = RANS_MIN / f;
-    int extra = RANS_MIN % f;
-    for (int i = 0; i < f; ++i) {
-      uint32_t threshold = (cutoff + (i < extra)) << RANS_BITS;
-      uint32_t entry = ((uint32_t)f << 20) | (i << 8) | src[j];
-      table[sum + i] = RANS_EARLY_REFILL ? ((uint64_t)entry << 32) | threshold : entry;
+static int huffman_write(const uint8_t* src, int len, uint8_t* out, int cap, const uint32_t* codes) {
+  uint64_t bits = 0;
+  unsigned used = 0;
+  int i = 0, pos = 0;
+  // The low six bits of each entry hold its length. Five lengths sum to at most 55.
+  for (; i <= len - 5 && pos <= cap - 8; i += 5) {
+    unsigned total = 0;
+    uint64_t group = 0;
+    for (int j = 4; j >= 0; --j) {
+      uint32_t entry = codes[src[i + j]];
+      group |= (uint64_t)(entry >> 6) << (total & 63);
+      total += entry;
     }
-    sum += f;
+    bits = (bits << (total & 63)) | group;
+    used += total & 63;
+    uint64_t word = bits << (64 - used);
+    endian_handler(false, out + pos, &word, 8);
+    pos += used >> 3;
+    used &= 7;
   }
-  if (sum != RANS_SCALE) return 0;
-
-  uint32_t state[4];
-  for (int i = 0; i < 4; ++i, pos += 4) {
-    state[i] = (uint32_t)sw32_(src + pos);
-    if (state[i] < RANS_MIN || state[i] >= (RANS_MIN * 65536U)) return 0;
-  }
-
-  int i = 0;
-  // Each state can consume at most one 16-bit word per symbol.
-  for (; i <= len - 4 && size - pos >= 8; i += 4) {
-    uint64_t words;
-    from_little(&words, src + pos, sizeof(words));
-    unsigned early[4];
-    for (int j = 0; j < 4; ++j) {
-      uint32_t x = state[j];
-      rans_slot slot = table[x & (RANS_SCALE - 1)];
-      state[j] = rans_step(x, slot, out + i + j);
-      if (RANS_EARLY_REFILL) early[j] = x < (uint32_t)slot;
-    }
-    // Consume words in lane order, skipping states that need no refill.
-    for (int j = 0; j < 4; ++j) {
-      uint32_t x = state[j];
-      unsigned refill = RANS_EARLY_REFILL ? early[j] : x < RANS_MIN;
-      uint32_t next = (x << 16) | (uint16_t)words;
-      words >>= 16 * refill;
-      pos += 2 * refill;
-      state[j] = refill ? next : x;
-    }
-  }
-  // Finish without reading beyond the plane, including partial groups.
   for (; i < len; ++i) {
-    uint32_t x = state[i & 3];
-    x = rans_step(x, table[x & (RANS_SCALE - 1)], out + i);
-    if (x < RANS_MIN) {
-      if (size - pos < 2) return 0;
-      x = (x << 16) | src[pos] | (src[pos + 1] << 8);
-      pos += 2;
+    uint32_t entry = codes[src[i]];
+    bits = (bits << (entry & 63)) | (entry >> 6);
+    used += entry & 63;
+    while (used >= 8) {
+      if (pos == cap) return 0;
+      used -= 8;
+      out[pos++] = (uint8_t)(bits >> used);
     }
-    state[i & 3] = x;
   }
-  for (int i = 0; i < 4; ++i) {
-    if (state[i] != RANS_MIN) return 0;
+  if (used) {
+    if (pos == cap) return 0;
+    out[pos++] = (uint8_t)(bits << (8 - used));
   }
-  return pos == size ? len : 0;
+  return pos;
+}
+
+static int huffman_encode(const uint8_t* src, int len, uint8_t* out, int cap) {
+  if (cap <= 1) return 0;
+  // The initial byte in a delta plane is a literal and can distort a small alphabet.
+  *out++ = *src++;
+  --len;
+  --cap;
+  int counts[HUF_BITS + 1] = {0};
+  uint8_t symbols[256];
+  int n = huffman_lengths(src, len, symbols, counts);
+  // Code counts by length, symbols in code order, then three 24-bit stream sizes.
+  int pos = HUF_BITS + n + 9;
+  // The only unrepresentable count (256 eight-bit codes) cannot save space.
+  if (!n || counts[8] == 256 || cap <= pos) return 0;
+  uint32_t codes[256];
+  int code = 0, k = 0;
+  for (int d = 1; d <= HUF_BITS; ++d) {
+    out[d - 1] = (uint8_t)counts[d];
+    code <<= 1;
+    for (int j = 0; j < counts[d]; ++j) {
+      uint8_t b = symbols[n - 1 - k];
+      out[HUF_BITS + k++] = b;
+      codes[b] = (uint32_t)(code++ << 6) | d;
+    }
+  }
+  // Each stream covers a contiguous quarter. The last takes the remainder.
+  uint8_t* sizes = out + HUF_BITS + n;
+  int quarter = len / 4;
+  for (int j = 0; j < 4; ++j) {
+    int count = quarter + (j == 3 ? len % 4 : 0);
+    int bytes = huffman_write(src + j * quarter, count, out + pos, cap - pos, codes);
+    if (!bytes) return 0;
+    if (j < 3) store24(sizes + 3 * j, bytes);
+    pos += bytes;
+  }
+  return pos + 1;
+}
+
+// Each lookup consumes up to 11 bits. Store the bit count in the low six
+// bits, the symbol count in the next two and up to three bytes above them.
+static int huffman_table(const uint8_t* src, int size, int len, uint32_t* table,
+                         uint8_t* lengths, int* stride) {
+  const uint8_t* symbols = src + HUF_BITS;
+  int n = 0, slots = 0, longest = 0;
+  for (int d = 1; d <= HUF_BITS; ++d) {
+    int count = src[d - 1];
+    if (count) longest = d;
+    if (n + count > size - HUF_BITS - 9) return 0;
+    for (int i = 0; i < count; ++i) {
+      uint8_t b = symbols[n++];
+      if (lengths[b]) return 0;
+      lengths[b] = (uint8_t)d;
+    }
+    slots += count * (HUF_SLOTS >> d);
+  }
+  if (slots != HUF_SLOTS) return 0;
+
+  // Use the average bits per symbol to budget table setup. Below 6 bits
+  // try pairs, below 3.5 try triples. Prefer a fixed stride when every
+  // pair fits in the 11-bit window.
+  bool pairs = size * 8 < len * 6;
+  bool fixed_pairs = longest <= HUF_BITS / 2;
+  bool triples = !fixed_pairs && size * 16 < len * 7;
+  *stride = !pairs ? 1 : (fixed_pairs ? 2 : 0);
+
+  // Canonical order puts short codes first. Fill the ranges for longer
+  // sequences first, then use the shorter prefix for all remaining slots.
+  int pos = 0;
+  for (int i = 0; i < n; ++i) {
+    int d = lengths[symbols[i]];
+    uint32_t one = ((uint32_t)symbols[i] << 8) | (1 << 6) | d;
+    int end = pos + (HUF_SLOTS >> d);
+    for (int j = 0; pairs && j < n; ++j) {
+      int e = lengths[symbols[j]];
+      if (d + e > HUF_BITS) break;
+      uint32_t two = (one + (1 << 6) + e) | ((uint32_t)symbols[j] << 16);
+      int stop = pos + (HUF_SLOTS >> (d + e));
+      for (int k = 0; triples && k < n; ++k) {
+        int f = lengths[symbols[k]];
+        if (d + e + f > HUF_BITS) break;
+        uint32_t three = (two + (1 << 6) + f) | ((uint32_t)symbols[k] << 24);
+        int limit = pos + (HUF_SLOTS >> (d + e + f));
+        while (pos < limit) table[pos++] = three;
+      }
+      while (pos < stop) table[pos++] = two;
+    }
+    while (pos < end) table[pos++] = one;
+  }
+  return HUF_BITS + n;
+}
+
+// Inline so each call specializes the loop for one, two or a variable
+// number of symbols (stride zero). Five lookups use at most 55 bits per stream.
+#if defined(_MSC_VER)
+static __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+static inline __attribute__((always_inline))
+#else
+static inline
+#endif
+void huffman_read4(const uint8_t* src, uint8_t* out, const uint32_t* table, int quarter,
+                   int* bit, const int* end, int* used, int stride) {
+  int i = 0;
+  while (stride ? i <= quarter - 5 * stride :
+         (used[0] <= quarter - 16 && used[1] <= quarter - 16 &&
+          used[2] <= quarter - 16 && used[3] <= quarter - 16)) {
+    if (end[0] - bit[0] < 64 || end[1] - bit[1] < 64 ||
+        end[2] - bit[2] < 64 || end[3] - bit[3] < 64) break;
+    uint64_t word[4];
+    for (int j = 0; j < 4; ++j) {
+      endian_handler(false, &word[j], src + (bit[j] >> 3), 8);
+      word[j] <<= bit[j] & 7;
+    }
+    for (int k = 0; k < 5; ++k) {
+      for (int j = 0; j < 4; ++j) {
+        uint32_t entry = table[word[j] >> (64 - HUF_BITS)];
+        uint32_t bytes = entry >> 8;
+        uint8_t* dst = out + j * quarter;
+        if (stride == 1) {
+          dst[i + k] = (uint8_t)bytes;
+        }
+        else if (stride == 2) {
+          uint16_t pair = (uint16_t)bytes;
+          endian_handler(true, dst + i + 2 * k, &pair, 2);
+        }
+        else {
+          // The fifth store ends at most 4 * 3 + 4 bytes into this batch.
+          endian_handler(true, dst + used[j], &bytes, 4);
+          used[j] += (entry >> 6) & 3;
+        }
+        word[j] <<= entry & 63;
+        bit[j] += entry & 63;
+      }
+    }
+    i += 5 * stride;
+  }
+  if (stride) {
+    for (int j = 0; j < 4; ++j) used[j] = i;
+  }
+}
+
+static int huffman_decode(const uint8_t* src, int size, uint8_t* out, int len) {
+  if (size < HUF_BITS + 10 || size >= len || len < 256 || len >= (1 << 24)) return 0;
+  *out++ = *src++;
+  --len;
+  --size;
+  uint32_t table[HUF_SLOTS];
+  uint8_t lengths[256] = {0};
+  int stride;
+  int pos = huffman_table(src, size, len, table, lengths, &stride);
+  if (!pos) return 0;
+  const uint8_t* sizes = src + pos;
+  pos += 9;
+  int bit[4], end[4], quarter = len / 4;
+  for (int j = 0; j < 4; ++j) {
+    int bytes = j == 3 ? size - pos : load24(sizes + 3 * j);
+    if (bytes < (quarter + 7) / 8 || bytes > size - pos) return 0;
+    bit[j] = pos * 8;
+    pos += bytes;
+    end[j] = pos * 8;
+  }
+  int used[4] = {0};
+  if (stride == 1) huffman_read4(src, out, table, quarter, bit, end, used, 1);
+  else if (stride == 2) huffman_read4(src, out, table, quarter, bit, end, used, 2);
+  else huffman_read4(src, out, table, quarter, bit, end, used, 0);
+
+  // Finish each quarter independently and require exact consumption with zero padding.
+  for (int j = 0; j < 4; ++j) {
+    int stop = quarter + (j == 3 ? len % 4 : 0);
+    for (int k = used[j]; k < stop;) {
+      if (bit[j] >= end[j]) return 0;
+      const uint8_t* p = src + (bit[j] >> 3);
+      int bytes = (end[j] >> 3) - (bit[j] >> 3);
+      unsigned bits = (p[0] << 16) | (bytes > 1 ? p[1] << 8 : 0) | (bytes > 2 ? p[2] : 0);
+      uint32_t entry = table[((bits << (bit[j] & 7)) >> (24 - HUF_BITS)) & (HUF_SLOTS - 1)];
+      uint32_t bytes_out = entry >> 8;
+      if (stop - k >= 4) {
+        endian_handler(true, out + j * quarter + k, &bytes_out, 4);
+        k += (entry >> 6) & 3;
+        bit[j] += entry & 63;
+      }
+      else {
+        out[j * quarter + k++] = (uint8_t)bytes_out;
+        bit[j] += lengths[(uint8_t)bytes_out];
+      }
+    }
+    int pad = end[j] - bit[j];
+    if (pad < 0 || pad > 7 || (src[(end[j] >> 3) - 1] & ((1 << pad) - 1))) return 0;
+  }
+  return len + 1;
 }
 
 // A plane has a mode byte and a little-endian 24-bit payload size.
-enum { PLANE_RAW, PLANE_LZ, PLANE_RANS, PLANE_STEPS };
+// Plane mode 2 is reserved.
+enum { PLANE_RAW, PLANE_LZ, PLANE_STEPS = 3, PLANE_HUFFMAN = 4, PLANE_PACKED_STEPS = 5 };
 
 static int pack_planes(const uint8_t* src, int stride, int planes, uint8_t* out, int cap,
                        blosclz_state* state, uint8_t* trial) {
@@ -605,11 +738,28 @@ static int pack_planes(const uint8_t* src, int stride, int planes, uint8_t* out,
     sample_stats stats = sample_bytes(src, stride);
     // Entropy coding targets skewed bytes without long runs.
     bool entropy = stats.symbols >= 2 && stats.symbols < 135 && stats.repeats < 220;
-    int n = entropy ? rans_encode(src, stride, out + pos, space) :
-                      blosclz_compress_extended(9, src, stride, out + pos, space, state);
-    header[0] = entropy ? PLANE_RANS : PLANE_LZ;
+    int n = 0;
+    if (entropy && stats.zeros * 3 >= 2 * 256 && space > 3) {
+      // A Huffman symbol costs at least a bit. Fold sparse signed changes into gaps first.
+      int steps = pack_gaps(src, stride, trial, stride / 3, true, NULL);
+      if (steps >= 256) {
+        int limit = space < steps ? space : steps - 1;
+        n = huffman_encode(trial, steps, out + pos + 3, limit - 3);
+        if (n) {
+          store24(out + pos, steps);
+          n += 3;
+          header[0] = PLANE_PACKED_STEPS;
+        }
+      }
+    }
+    if (!n) {
+      n = entropy ? huffman_encode(src, stride, out + pos, space) :
+                    blosclz_compress_extended(9, src, stride, out + pos, space, state);
+      header[0] = entropy ? PLANE_HUFFMAN : PLANE_LZ;
+    }
     // Sparse planes can beat either encoder. Only keep a strictly smaller payload.
-    if (stats.zeros >= 224 && stats.zeros < 256 && (!n || n > stride / 128)) {
+    if (header[0] != PLANE_PACKED_STEPS && stats.zeros >= 224 && stats.zeros < 256 &&
+        (!n || n > stride / 128)) {
       int m = pack_gaps(src, stride, trial, n ? n - 1 : space, true, NULL);
       if (m) {
         memcpy(out + pos, trial, m);
@@ -623,20 +773,19 @@ static int pack_planes(const uint8_t* src, int stride, int planes, uint8_t* out,
       n = stride;
       memcpy(out + pos, src, stride);
     }
-    header[1] = (uint8_t)n;
-    header[2] = (uint8_t)(n >> 8);
-    header[3] = (uint8_t)(n >> 16);
+    store24(header + 1, n);
     pos += n;
   }
   return pos;
 }
 
-static int unpack_planes(const uint8_t* src, int size, uint8_t* out, int len, int planes) {
+static int unpack_planes(const uint8_t* src, int size, uint8_t* out, int len, int planes,
+                         uint8_t* scratch) {
   if (len % planes) return 0;
   int stride = len / planes;
   for (int p = 0; p < planes; ++p, out += stride) {
     if (size < 4) return 0;
-    int mode = src[0], n = src[1] | (src[2] << 8) | (src[3] << 16);
+    int mode = src[0], n = load24(src + 1);
     src += 4;
     size -= 4;
     if (!n || n > size || n > stride) return 0;
@@ -651,8 +800,15 @@ static int unpack_planes(const uint8_t* src, int size, uint8_t* out, int len, in
       case PLANE_STEPS:
         if (unpack_steps(src, n, out, stride) != stride) return 0;
         break;
-      case PLANE_RANS:
-        if (rans_decode(src, n, out, stride) != stride) return 0;
+      case PLANE_PACKED_STEPS: {
+        if (!scratch || n <= 3) return 0;
+        int steps = load24(src);
+        if (steps < 256 || steps > stride || huffman_decode(src + 3, n - 3, scratch, steps) != steps ||
+            unpack_steps(scratch, steps, out, stride) != stride) return 0;
+        break;
+      }
+      case PLANE_HUFFMAN:
+        if (huffman_decode(src, n, out, stride) != stride) return 0;
         break;
       default:
         return 0;
@@ -853,7 +1009,7 @@ int blosc2lz_decode_payload(uint8_t tag, const uint8_t* src, int size, uint8_t* 
       return unpack_separated(src, size, dest, len, scratch);
     case BLOSC2LZ_PLANES:
       if ((tag & SHUFFLE_MASK) == BLOSC_BITSHUFFLE) return 0;
-      return unpack_planes(src, size, dest, len, typesize);
+      return unpack_planes(src, size, dest, len, typesize, scratch);
     default:
       return 0;
   }

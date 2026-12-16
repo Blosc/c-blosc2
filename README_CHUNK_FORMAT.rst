@@ -302,6 +302,30 @@ by the enclosing chunk have no tag.
 
 A tag of ``0x00`` denotes extended LZ without filters.
 
+**Blosc2LZ independent byte planes**
+
+Block encoding 3 contains one plane per byte of the element. Each plane
+starts with a mode byte and a little-endian 24-bit payload size. Modes 0,
+1 and 3 store raw bytes, extended LZ and signed steps respectively. Mode 4
+uses Huffman coding directly. Mode 5 starts with a little-endian 24-bit
+step stream length followed by Huffman-coded signed steps. Mode 2 and
+values above 5 are reserved. Each Huffman payload must shrink its input.
+Its decoded length is at least 256 bytes and at most the plane length,
+with an upper limit of 16,777,215 bytes.
+
+The Huffman payload stores one literal byte, then eleven one-byte counts
+of codes of lengths 1 through 11, followed by the distinct byte values in
+canonical code order. Codes start at zero. At each length, assign consecutive
+codes in the listed order and shift the next code left by one for the next
+length. The codes must exactly fill the prefix tree.
+
+Three little-endian 24-bit byte counts give the sizes of the first three
+bitstreams. The fourth occupies the rest of the payload. For a decoded
+length of ``N`` bytes including the literal, the first three streams each
+decode to ``floor((N - 1) / 4)`` consecutive bytes and the last decodes the
+remainder. Codes are packed most significant bit first. Each stream ends
+with zero to seven zero padding bits.
+
 Trailer
 -------
 
