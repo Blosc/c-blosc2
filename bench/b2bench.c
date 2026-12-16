@@ -306,6 +306,9 @@ void print_compress_info(void) {
   ret = blosc2_get_complib_info("zstd", &name, &version);
   if (ret >= 0) printf("  %s: %s\n", name, version);
   free(name); free(version);
+  ret = blosc2_get_complib_info("blosc2lz", &name, &version);
+  if (ret >= 0) printf("  %s: %s\n", name, version);
+  free(name); free(version);
 }
 
 
@@ -331,7 +334,7 @@ int main(int argc, char* argv[]) {
 
   print_compress_info();
 
-  strncpy(usage, "Usage: bench [blosclz | lz4 | lz4hc | zlib | zstd] "
+  strncpy(usage, "Usage: bench [blosclz | lz4 | lz4hc | zlib | zstd | blosc2lz] "
       "[noshuffle | shuffle | bitshuffle] "
       "[single | suite | hardsuite | extremesuite | debugsuite] "
       "[nthreads] [bufsize(bytes)] [typesize] [sbits]", 255);
@@ -348,17 +351,21 @@ int main(int argc, char* argv[]) {
     strcpy(compressor, "blosclz");
   }
 
-  if (strcmp(compressor, "blosclz") != 0 &&
-      strcmp(compressor, "lz4") != 0 &&
-      strcmp(compressor, "lz4hc") != 0 &&
-      strcmp(compressor, "zlib") != 0 &&
-      strcmp(compressor, "zstd") != 0) {
+  int codec = blosc2_compname_to_compcode(compressor);
+  if (codec < 0 || codec >= BLOSC_LAST_CODEC) {
     printf("No such compressor: '%s'\n", compressor);
     printf("%s\n", usage);
     exit(2);
   }
 
-  if (argc >= 3) {
+  if (codec == BLOSC_BLOSC2LZ) {
+    if (argc >= 3 && strcmp(argv[2], "noshuffle") != 0) {
+      fprintf(stderr, "Blosc2LZ selects filters internally. Use noshuffle.\n");
+      exit(2);
+    }
+    strcpy(shuffle, "noshuffle");
+  }
+  else if (argc >= 3) {
     strcpy(shuffle, argv[2]);
     if (strcmp(shuffle, "shuffle") != 0 &&
         strcmp(shuffle, "bitshuffle") != 0 &&

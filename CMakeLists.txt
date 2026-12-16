@@ -770,6 +770,12 @@ else()
     endif()
 endif()
 
+# librt holds clock_gettime() and the like on older glibc only; some systems (OpenBSD) have no librt at all
+if(UNIX AND NOT APPLE)
+    include(CheckLibraryExists)
+    check_library_exists(rt clock_gettime "" BLOSC_HAVE_LIBRT)
+endif()
+
 add_subdirectory(blosc)
 
 if(BUILD_TESTS)

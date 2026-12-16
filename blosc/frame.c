@@ -178,7 +178,7 @@ static void reader_cache_return(void) {
    file's dirty pages to the server -- a synchronous round trip on every header
    read while the frame is being written through its cached writer. */
 static int file_identity(int fd, const char* path, uint64_t* dev, uint64_t* ino) {
-#if defined(__linux__) && defined(STATX_INO)
+#if defined(__linux__) && defined(STATX_INO) && (!defined(__ANDROID__) || __ANDROID_API__ >= 30)
   struct statx stx;
   int rc = path == NULL ? statx(fd, "", AT_EMPTY_PATH, STATX_INO, &stx)
                         : statx(AT_FDCWD, path, 0, STATX_INO, &stx);
@@ -1124,9 +1124,9 @@ void *new_header_frame(blosc2_schunk *schunk, blosc2_frame_s *frame) {
     return NULL;
   }
 
-  // Codec flags
+  // Frame code 6 reads the full ID from FRAME_UDCODEC, including Blosc2LZ itself.
   *h2p = schunk->compcode;
-  if (schunk->compcode >= BLOSC_LAST_CODEC) {
+  if (schunk->compcode >= BLOSC_UDCODEC_FORMAT) {
     *h2p = BLOSC_UDCODEC_FORMAT;
   }
   *h2p += (schunk->clevel) << 4u;  // clevel
@@ -1236,7 +1236,7 @@ void *new_header_frame(blosc2_schunk *schunk, blosc2_frame_s *frame) {
   h2p += 1;
   h2p += 16;
 
-  // User-defined codec and codec metadata
+  // Full codec ID and metadata
   uint8_t* udcodec = h2 + FRAME_UDCODEC;
   *udcodec = schunk->compcode;
   uint8_t* codec_meta = h2 + FRAME_CODEC_META;

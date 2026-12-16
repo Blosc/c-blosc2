@@ -35,7 +35,7 @@ add_executable(frame_lock_bench ${SOURCES_FRAME_LOCK})
 add_executable(dict_store_bench ${SOURCES_DICT_STORE})
 add_executable(embed_store_bench ${SOURCES_EMBED_STORE})
 
-if(UNIX AND NOT APPLE)
+if(BLOSC_HAVE_LIBRT)
     # cmake is complaining about LINK_PRIVATE in original PR
     # and removing it does not seem to hurt, so be it.
     # target_link_libraries(b2bench LINK_PRIVATE rt)
@@ -69,9 +69,12 @@ target_link_libraries(frame_lock_bench blosc_testing)
 target_link_libraries(dict_store_bench blosc_testing)
 target_link_libraries(embed_store_bench blosc_testing)
 
+add_executable(bench_blosc2lz bench_blosc2lz.c)
+target_link_libraries(bench_blosc2lz blosc_testing)
+
 add_executable(bench_compact_tail bench_compact_tail.c)
 target_link_libraries(bench_compact_tail blosc_testing)
-if(UNIX AND NOT APPLE)
+if(BLOSC_HAVE_LIBRT)
     target_link_libraries(bench_compact_tail rt)
 endif()
 
