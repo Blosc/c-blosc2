@@ -101,3 +101,22 @@ passes, takes the median for each direction and checks decoded bytes. The
 summary takes the median across the six inputs, giving each equal weight.
 The compilers were Apple Clang 21.0.0, GCC 16.2.1 on Zen 4 and GCC 15.2.0
 on Intel.
+
+## Fixed and variable output loops
+
+The [paired follow-up](huffman-loops.csv) compares `selected` (09d464f3) with
+`optimized`, which uses a shared offset for fixed output, separate pointers
+for variable output, cached symbol lengths and runtime BMI2 dispatch on x86-64.
+The table shows median throughput changes across the same six real inputs,
+using four pairs at one thread and six at full concurrency. Stored sizes
+matched in every pair. The CSV also includes the synthetic `switch2` control
+at full concurrency. Rates are in GB/s and `dec_wins` counts faster decodes.
+
+| CPU | Threads | L8 encode | L8 decode | L9 encode | L9 decode |
+|---|---:|---:|---:|---:|---:|
+| M4 Pro | 1 | −0.4% | +0.2% | +0.2% | +7.3% |
+| M4 Pro | 12 | +0.1% | +2.5% | +0.3% | +1.8% |
+| Zen 4 | 1 | +1.2% | +0.3% | +1.5% | +5.0% |
+| Zen 4 | 16 | +1.7% | +0.3% | +2.2% | +2.5% |
+| i9-13900K | 1 | +3.2% | +5.6% | +3.8% | +6.2% |
+| i9-13900K | 32 | +0.7% | −0.2% | +1.5% | +0.5% |
