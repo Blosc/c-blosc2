@@ -13,17 +13,13 @@
 
 #include <embed-store/embed-store-private.h>
 #include <utils/hash_map.h>
+#include <utils/stores.h>
 
-#define BLOSC2_DICT_STORE_INITIAL_CAPACITY 16
-#define BLOSC2_DICT_STORE_LOAD_FACTOR 0.75f
-#define BLOSC2_DICT_STORE_RESIZE_FACTOR 2
-
-typedef enum {
-    BLOSC2_STORE_SPARSE,
-    BLOSC2_STORE_CONTIGUOUS,
-    BLOSC2_STORE_B2Z,
-    BLOSC2_STORE_B2D,
-}b2_ds_storage_type;
+/* Internal physical-name encoding, shared with the DictStore format tests.
+ * The escaped copy belongs to the caller and must be freed with free(). */
+int priv_dict_store_key_escape(const uint8_t* key, uint8_t** escaped);
+/* Decode in place; the buffer is unspecified on error. */
+int priv_dict_store_key_unescape_inplace(uint8_t* name);
 
 // The discriminator is the blosc2_store_open_mode and the b2_ds_storage_type
 typedef union {
@@ -34,7 +30,6 @@ typedef union {
 
     struct {
         uint8_t* localpath; // (note): Localpath is used to store de filesystem path of the file associated in the key
-        size_t localpath_length; // (note): Storing this, the amount of strlen made is less
     }f_dir;
 
     struct {
@@ -42,29 +37,22 @@ typedef union {
     }f_mem;
 }b2_ds_value;
 
+typedef enum {
+    B2_DS_VLMETA_ABSENT = 0,
+    B2_DS_VLMETA_UNLOADED,
+    B2_DS_VLMETA_LOADED,
+} b2_ds_vlmeta_state;
+
 struct blosc2_dict_store {
     hash_map map;
-
-    uint8_t* urlpath; // When storage_type is B2_DS_MEMORY_CONTIGUOUS this field stores the pointer to the buffer
-    size_t urlpath_length; // When storage_type is B2_DS_MEMORY_CONTIGUOUS this field stores the buffer's length
-    uint8_t* tmpdir;
-    size_t tmpdir_length;
-
-    blosc2_embed_store* estore;
-    int64_t threshold;
-
-    blosc2_store_open_mode mode;
-    b2_ds_storage_type storage_type;
+    b2_store_persistence store_storage;
+    size_t buffer_size; // Used only when store_storage.urlpath is a borrowed contiguous buffer.
+    // Non-NULL exactly when vlmeta_state is LOADED. ABSENT may still have a
+    // persisted entry pending deletion; UNLOADED preserves the existing entry.
+    blosc2_store_vlmeta* vlmeta;
+    b2_ds_vlmeta_state vlmeta_state;
+    bool closed;
 };
-
-typedef struct {
-    const uint8_t* urlpath;
-    size_t urlpath_length;
-    const uint8_t* tmpdir;
-    size_t tmpdir_length;
-    blosc2_store_open_mode open_mode;
-    b2_ds_storage_type storage_type;
-}b2_ds_default;
 
 typedef enum {
     B2_DS_ITER_EMBED,
