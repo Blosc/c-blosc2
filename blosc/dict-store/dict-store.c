@@ -1077,9 +1077,10 @@ int blosc2_dict_store_to_b2d(blosc2_dict_store *dstore, const uint8_t* destinati
         BLOSC_TRACE_ERROR("%s already exists in the filesystem, aborting...", (const char*)destination_urlpath);
         return BLOSC2_ERROR_FILE_WRITE;
     }
-    if (dstore->store_storage.storage_type == BLOSC2_STORE_SPARSE ||
-        dstore->store_storage.storage_type == BLOSC2_STORE_CONTIGUOUS) {
-        /* A metadata-only store has no value files to create the directory. */
+    if (dstore->store_storage.storage_type == BLOSC2_STORE_SPARSE) {
+        /* Sparse stores write directly into the destination, including when
+           metadata-only. Contiguous stores publish a staging directory by
+           rename, so their destination must remain absent (required by Windows). */
         rc = fs_create_dir_recursive((const char*)destination_urlpath);
         if (rc == 0) rc = fs_mkdir((const char*)destination_urlpath);
         if (rc < 0) return rc;
