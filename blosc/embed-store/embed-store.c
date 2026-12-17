@@ -730,7 +730,7 @@ int blosc2_embed_store_get(const blosc2_embed_store* estore, const uint8_t* key,
     // Load schunk
     int rc = s_embed_load_value(es, pval, item);
     if (rc != 0) {
-        BLOSC_TRACE_ERROR("Could not load schunk with key '%s', offset '%" PRId64 " ' and length '%" PRId64 " '", (const char*)key, pval->f_local.offset, pval->f_local.length);
+        BLOSC_TRACE_ERROR("Could not load schunk with key '%s', offset '%" PRId64 " ' and length '%zu'", (const char*)key, pval->f_local.offset, pval->f_local.length);
     }
     return rc;
 }
