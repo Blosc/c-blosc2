@@ -163,7 +163,7 @@ static bool aliases(const b2nd_matmul_view *src, const b2nd_matmul_view *dst) {
 static bool native_storage(const b2nd_array_t *a, bool bf16) {
   if (!a) return true;
   blosc2_dparams dp;
-  bool supported = a->sc->compcode <= BLOSC_ZSTD;
+  bool supported = a->sc->compcode < BLOSC_LAST_CODEC;
 #ifdef HAVE_PLUGINS
   supported |= bf16 && a->sc->compcode == BLOSC_CODEC_NF12;
 #else
@@ -1037,7 +1037,7 @@ static int matmul_views(const b2nd_matmul_view *left, const b2nd_matmul_view *ri
   if (out.array) {
     if (!stored_grid(&out,chunks,output_axes)) return BLOSC2_ERROR_INVALID_PARAM;
     if (blosc2_ctx_get_cparams(out.array->sc->cctx,&cp) < 0 || cp.prefilter || cp.use_dict ||
-        cp.compcode2 || (cp.compcode > BLOSC_ZSTD && !(bf16 && width == 2 && cp.compcode == BLOSC_CODEC_NF12)) ||
+        cp.compcode2 || (cp.compcode >= BLOSC_LAST_CODEC && !(bf16 && width == 2 && cp.compcode == BLOSC_CODEC_NF12)) ||
         cp.tuner_id != BLOSC_STUNE || cp.instr_codec ||
         cp.typesize != width) return 1;
     for (int i = 0; i < BLOSC2_MAX_FILTERS; ++i) if (cp.filters[i] > BLOSC_DELTA) return 1;

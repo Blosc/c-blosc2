@@ -12,7 +12,7 @@
     }                                                                                                        \
   } while (0)
 
-static int gemv(int k) {
+static int gemv(int k, uint8_t codec) {
   enum { M = 2051, K = 65 };
   static uint16_t a[M * K], rounded[M + 2];
   static float raw[M], actual[M];
@@ -27,7 +27,11 @@ static int gemv(int k) {
   const char *dt = *(const uint8_t *)&one ? "<bfloat16" : ">bfloat16";
   blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
   cp.typesize = 2;
-  cp.compcode = BLOSC_CODEC_NF12;
+  cp.compcode = codec;
+  if (codec == BLOSC_BLOSC2LZ) {
+    cp.clevel = 6;
+    memset(cp.filters, 0, sizeof(cp.filters));
+  }
   blosc2_storage st = BLOSC2_STORAGE_DEFAULTS;
   st.cparams = &cp;
   b2nd_context_t *ctx = b2nd_create_ctx(&st, 2, shape, chunks, blocks, dt, DTYPE_NUMPY_FORMAT, NULL, 0);
@@ -61,7 +65,8 @@ static int gemv(int k) {
     CHECK(!memcmp(raw, actual, sizeof(raw)));
     CHECK(r.matmul.execution.tasks == 8 && r.matmul.execution.workers == 8);
     CHECK(r.matmul.execution.kernel_calls == M);
-    if (fused && k % 8 == 0 && *(const uint8_t *)&one) CHECK(r.fused_blocks > 0);
+    if (codec == BLOSC_BLOSC2LZ) CHECK(r.buffered_blocks > 0 && r.fused_blocks == 0);
+    else if (fused && k % 8 == 0 && *(const uint8_t *)&one) CHECK(r.fused_blocks > 0);
 
     // Four workers must cover the odd tail within this budget and respect the destination offset.
     memset(rounded, 0xa5, sizeof(rounded));
@@ -116,10 +121,12 @@ static int gemv(int k) {
         rhs[j*n+c] = b2nd_float_to_bf16((float)(c+1) * b2nd_bf16_to_float(x[j]));
     CHECK(b2nd_matmul_bf16_views(&batch, &wt, &yt, &proj_opts, B2ND_BF16_AUTO, &r) == 0);
     CHECK(dest->sc->nchunks == 1);
-    if (r.matmul.execution.backend != B2_MATMUL_BACKEND_CBLAS || r.matmul.isolated_blas)
-      CHECK(r.matmul.execution.tasks > 1 && r.matmul.execution.workers > 1);
+    if (codec == BLOSC_CODEC_NF12) {
+      if (r.matmul.execution.backend != B2_MATMUL_BACKEND_CBLAS || r.matmul.isolated_blas)
+        CHECK(r.matmul.execution.tasks > 1 && r.matmul.execution.workers > 1);
+      if (k % 8 == 0 && *(const uint8_t *)&one) CHECK(r.fused_blocks > 0);
+    }
     CHECK(r.matmul.execution.scratch_bytes <= proj_opts.max_scratch_bytes);
-    if (k % 8 == 0 && *(const uint8_t *)&one) CHECK(r.fused_blocks > 0);
     uint16_t got[M * 9];
     CHECK(b2nd_to_cbuffer(dest, got, sizeof(got)) == 0);
     for (int c = 0; c < n; ++c)
@@ -232,10 +239,11 @@ int main(void) {
   }
   CHECK(b2nd_float_to_bf16(1.00390625f) == 0x3f80);
   CHECK(b2nd_float_to_bf16(-1.01171875f) == 0xbf82);
+  CHECK(gemv(64, BLOSC_BLOSC2LZ) == 0);
   const char *name = NULL;
   if (blosc2_compcode_to_compname(BLOSC_CODEC_NF12, &name) >= 0 && name && !strcmp(name, "nf12")) {
-    CHECK(gemv(64) == 0);
-    CHECK(gemv(65) == 0);
+    CHECK(gemv(64, BLOSC_CODEC_NF12) == 0);
+    CHECK(gemv(65, BLOSC_CODEC_NF12) == 0);
   }
   blosc2_destroy();
   return 0;
