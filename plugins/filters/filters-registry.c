@@ -7,7 +7,7 @@
 #include "blosc2/filters-registry.h"
 #include "ndmean/ndmean.h"
 #include "ndcell/ndcell.h"
-#include "bytedelta/bytedelta.h"
+#include "bytedelta.h"
 #include "int_trunc/int_trunc.h"
 #include "blosc-private.h"
 #include "blosc2.h"

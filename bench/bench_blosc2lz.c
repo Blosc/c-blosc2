@@ -37,6 +37,10 @@ static void inspect(const uint8_t* p, int stored, int size, int block, int level
     if (c <= 0 || c == b) continue;
     ++*encoded;
     int mode = p[off] >> 3;
+    if (mode == BLOSC2LZ_NF12) {
+      CHECK(level <= 5 && p[off] == BLOSC2LZ_NF12_TAG);
+      continue;
+    }
     int limit = level <= 4 ? BLOSC2LZ_EXTENDED_LZ : BLOSC2LZ_SEPARATED;
     CHECK(mode >= BLOSC2LZ_EXTENDED_LZ && mode <= limit);
     CHECK(mode != BLOSC2LZ_PALETTE || level >= 7);
