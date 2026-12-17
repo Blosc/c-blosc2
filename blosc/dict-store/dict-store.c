@@ -11,7 +11,6 @@
 #include "dict-store-private.h"
 #include <embed-store/embed-store-private.h>
 #include <utils/filesystem.h>
-#include <utils/key.h>
 #include <utils/string_manipulation.h>
 #include <utils/ziputils.h>
 #include <inttypes.h>
@@ -31,6 +30,81 @@ typedef blosc2_dict_store dict_store;
 
 static const char b2dict_meta[] = "b2dict";
 static const char b2dict_vlmeta[] = "b2dict_vlmeta";
+
+/* Flat names use %HH escapes, preserving the on-disk format on Windows and
+ * in ZIP members. Uppercase bytes are escaped to avoid case-folding collisions. */
+static bool s_key_is_device_name(const char* key) {
+    size_t stem = strcspn(key, ".");
+    if (stem == 3)
+        return !memcmp(key, "con", 3) || !memcmp(key, "prn", 3) ||
+               !memcmp(key, "aux", 3) || !memcmp(key, "nul", 3);
+    return stem == 4 && key[3] >= '1' && key[3] <= '9' &&
+           (!memcmp(key, "com", 3) || !memcmp(key, "lpt", 3));
+}
+
+int priv_dict_store_key_escape(const uint8_t* to_encode, uint8_t** encoded) {
+    assert(to_encode != NULL);
+    assert(encoded != NULL);
+    static const char hex[] = "0123456789abcdef";
+    size_t n = strlen((const char*)to_encode);
+    if (n > (SIZE_MAX - 1) / 3) return BLOSC2_ERROR_MAX_BUFSIZE_EXCEEDED;
+    uint8_t* buffer = malloc(n * 3 + 1);
+    if (buffer == NULL) return BLOSC2_ERROR_MEMORY_ALLOC;
+
+    uint8_t* t = buffer;
+    const uint8_t* ptr = to_encode;
+    bool escape_first = *ptr == '.' || s_key_is_device_name((const char*)ptr);
+    while (*ptr != '\0') {
+        uint8_t current = *ptr;
+        if (current == '/') {
+            *t++ = '-';
+        } else if ((ptr == to_encode && escape_first) ||
+                   !((current >= 'a' && current <= 'z') || (current >= '0' && current <= '9') ||
+                     current == '_' || current == '.')) {
+            *t++ = '%';
+            *t++ = hex[current >> 4];
+            *t++ = hex[current & 0x0f];
+        } else {
+            *t++ = current;
+        }
+        ptr++;
+    }
+    *t = '\0';
+    *encoded = buffer;
+    return BLOSC2_ERROR_SUCCESS;
+}
+
+static int s_key_hexval(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+int priv_dict_store_key_unescape_inplace(uint8_t* f) {
+    assert(f != NULL);
+    uint8_t* t = f;
+    while (*f) {
+        if (*f == '-') {
+            *t++ = '/'; f++;
+        } else if (*f == '%') {
+            if (f[1] == '\0' || f[2] == '\0') return BLOSC2_ERROR_FAILURE;
+            int a = s_key_hexval(f[1]);
+            int b = s_key_hexval(f[2]);
+            if (a < 0 || b < 0) return BLOSC2_ERROR_FAILURE;
+            uint8_t c = (uint8_t)((a << 4) | b);
+            if (c == '\0') return BLOSC2_ERROR_FAILURE;
+            *t++ = c; f += 3;
+        } else if (*f == '\\') {
+            /* Legacy \xHH escapes are not valid in the %HH format. */
+            return BLOSC2_ERROR_FAILURE;
+        } else {
+            *t++ = *f++;
+        }
+    }
+    *t = '\0';
+    return BLOSC2_ERROR_SUCCESS;
+}
 
 // Enum used to specify if a value was inserted in the EmbedStore successfully
 enum {
@@ -88,7 +162,7 @@ static int s_add_extension_to_key(const uint8_t* key, blosc2_schunk* container, 
    container's extension. The result is malloc-ed and owned by the caller. */
 static int s_escape_key_and_add_extension(const uint8_t* key, blosc2_schunk* container, uint8_t** pkey_with_extension, size_t* length) {
     uint8_t* escaped = NULL;
-    int rc = key_escape(key, &escaped);
+    int rc = priv_dict_store_key_escape(key, &escaped);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not escape key '%s'", (const char*)key);
         return rc;
@@ -120,7 +194,7 @@ static int s_get_key_from_disk_inplace(uint8_t* filename) {
         return rc;
     }
 
-    rc = key_unescape_inplace(filename);
+    rc = priv_dict_store_key_unescape_inplace(filename);
     if (rc < 0) {
         BLOSC_TRACE_ERROR("Could not unescape filename");
     }

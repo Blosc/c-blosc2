@@ -218,7 +218,6 @@ list(APPEND SOURCES
     blosc/utils/hash.c
     blosc/utils/string_manipulation.c
     blosc/utils/filesystem.c
-    blosc/utils/key.c
     blosc/utils/hash_map
     blosc/utils/stores.c
 )

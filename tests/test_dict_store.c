@@ -14,7 +14,6 @@
 #include <sys/stat.h>
 
 #include "utils/filesystem.h"
-#include "utils/key.h"
 #if defined(_WIN32)
 #include <windows.h>
 #else
@@ -1947,12 +1946,12 @@ static char* test_dict_store_open_udio_with_embed(void) {
 }
 
 /* Escape `key`, check the encoded form is a single flat component, and verify
-   that both key_unescape() and key_unescape_inplace() recover the original. */
+   that decoding recovers the original. */
 static char* s_check_key_roundtrip(const char* key) {
     size_t key_length = strlen(key);
 
     uint8_t* escaped = NULL;
-    mu_assert("ERROR: Could not escape key", key_escape((const uint8_t*)key, &escaped) == 0);
+    mu_assert("ERROR: Could not escape key", priv_dict_store_key_escape((const uint8_t*)key, &escaped) == 0);
     mu_assert("ERROR: escaped should be different from NULL", escaped != NULL);
 
     /* The encoded key must be a single filesystem component: this is exactly what
@@ -1964,13 +1963,7 @@ static char* s_check_key_roundtrip(const char* key) {
     mu_assert("ERROR: The escaped key is longer than the worst case",
         strlen((const char*)escaped) <= key_length * 3);
 
-    uint8_t* roundtrip = NULL;
-    mu_assert("ERROR: Could not unescape key", key_unescape(escaped, &roundtrip) == 0);
-    mu_assert("ERROR: roundtrip should be different from NULL", roundtrip != NULL);
-    mu_assert("ERROR: The roundtrip (copy) failed", strcmp(key, (char*)roundtrip) == 0);
-    free(roundtrip);
-
-    mu_assert("ERROR: Could not unescape key inplace", key_unescape_inplace(escaped) == 0);
+    mu_assert("ERROR: Could not unescape key inplace", priv_dict_store_key_unescape_inplace(escaped) == 0);
     mu_assert("ERROR: The roundtrip (inplace) failed", strcmp(key, (char*)escaped) == 0);
     free(escaped);
 
@@ -2019,7 +2012,7 @@ static char* test_key_encode(void) {
                                     "a%3ab", "%41", "%63on.txt", "%6cpt1", "%43%4f%4d2"};
     for (size_t i = 0; i < ARRAY_SIZE(plain); i++) {
         uint8_t* result = NULL;
-        mu_assert("ERROR: Could not encode expected name", key_escape((const uint8_t*)plain[i], &result) == 0);
+        mu_assert("ERROR: Could not encode expected name", priv_dict_store_key_escape((const uint8_t*)plain[i], &result) == 0);
         bool matches = strcmp((const char*)result, encoded[i]) == 0;
         free(result);
         mu_assert("ERROR: Unexpected percent encoding", matches);
@@ -2029,10 +2022,10 @@ static char* test_key_encode(void) {
        escaped, or the on-disk lookup would return the wrong entry. */
     for (size_t i = 0; i < ARRAY_SIZE(keys); i++) {
         uint8_t* a = NULL;
-        mu_assert("ERROR: Could not escape key", key_escape((const uint8_t*)keys[i], &a) == 0);
+        mu_assert("ERROR: Could not escape key", priv_dict_store_key_escape((const uint8_t*)keys[i], &a) == 0);
         for (size_t j = i + 1; j < ARRAY_SIZE(keys); j++) {
             uint8_t* b = NULL;
-            mu_assert("ERROR: Could not escape key", key_escape((const uint8_t*)keys[j], &b) == 0);
+            mu_assert("ERROR: Could not escape key", priv_dict_store_key_escape((const uint8_t*)keys[j], &b) == 0);
             bool collision = strcmp((const char*)a, (const char*)b) == 0;
             free(b);
             mu_assert("ERROR: Two different keys escaped to the same string", !collision);
@@ -2055,15 +2048,10 @@ static char* test_key_encode(void) {
         "/ok/\\x0",
     };
     for (size_t i = 0; i < ARRAY_SIZE(malformed); i++) {
-        uint8_t* decoded = NULL;
-        mu_assert("ERROR: key_unescape must reject a malformed escape",
-            key_unescape((const uint8_t*)malformed[i], &decoded) != 0);
-        mu_assert("ERROR: decoded must remain NULL on error", decoded == NULL);
-
         uint8_t buffer[64];
         snprintf((char*)buffer, sizeof(buffer), "%s", malformed[i]);
         mu_assert("ERROR: key_unescape_inplace must reject a malformed escape",
-            key_unescape_inplace(buffer) != 0);
+            priv_dict_store_key_unescape_inplace(buffer) != 0);
     }
 
     return EXIT_SUCCESS;

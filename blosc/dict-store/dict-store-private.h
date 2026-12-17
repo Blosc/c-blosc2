@@ -15,6 +15,12 @@
 #include <utils/hash_map.h>
 #include <utils/stores.h>
 
+/* Internal physical-name encoding, shared with the DictStore format tests.
+ * The escaped copy belongs to the caller and must be freed with free(). */
+int priv_dict_store_key_escape(const uint8_t* key, uint8_t** escaped);
+/* Decode in place; the buffer is unspecified on error. */
+int priv_dict_store_key_unescape_inplace(uint8_t* name);
+
 // The discriminator is the blosc2_store_open_mode and the b2_ds_storage_type
 typedef union {
     struct {
