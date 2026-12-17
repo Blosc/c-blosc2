@@ -3,6 +3,7 @@
 #include "config.h"
 #endif
 #include "blosc2lz.h"
+#include "blosc2lz-nf12.h"
 #include "../plugins/filters/bytedelta/bytedelta.h"
 #include "blosclz.h"
 #include "blosc-private.h"
@@ -1009,7 +1010,7 @@ static int try_sparse_planes(struct thread_context* worker, const uint8_t* shuff
 // Only skip the bitshuffle pass for noisy low bytes and a more predictable
 // final byte. Checking both bit variation and distinct steps protects counters
 // whose outer bits look random but whose interior bit planes compress well.
-// The caller has already checked that at least 256 whole elements are present.
+// The caller has already checked that at least 64 whole elements are present.
 static bool prefer_direct_planes(const uint8_t* src, int typesize) {
   enum { SAMPLE = 64, HALF = SAMPLE / 2 };
   for (int p = 0; p < typesize; ++p) {
@@ -1030,11 +1031,31 @@ static bool prefer_direct_planes(const uint8_t* src, int typesize) {
   return false;
 }
 
+// Leave predictable signs and near-constant exponents to bitshuffle.
+// The packer checks the whole block so a single outlier need not veto it.
+static bool prefer_nf12(const uint8_t* src) {
+  int changes = 0, low = src[1] & 127, high = low;
+  for (int i = 1; i < 64; ++i) {
+    int magnitude = src[2 * i + 1] & 127;
+    if (magnitude < low) low = magnitude;
+    if (magnitude > high) high = magnitude;
+    changes += (src[2 * i + 1] ^ src[2 * i - 1]) >> 7;
+  }
+  return changes >= 8 && high - low >= 2 && prefer_direct_planes(src, 2);
+}
+
 int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len,
                       uint8_t* dest, int cap, uint8_t* tmp, uint8_t* scratch) {
   if (cap <= 1) return 0;
   int level = worker->parent_context->clevel;
   int typesize = worker->parent_context->typesize;
+  if (typesize == 2 && level <= 5 && len >= 128 && len % 2 == 0 && prefer_nf12(src)) {
+    int n = nf12_encode(src, len, dest + 1, cap - 1);
+    if (n > 0 && n + 1 < len) {
+      dest[0] = BLOSC2LZ_NF12_TAG;
+      return n + 1;
+    }
+  }
   // L3 keeps the cheap rejection preview but uses the specialized 16-bit
   // hash table for blocks that pass. L4 and L5 bypass this preview.
   int inner = level <= 2 ? 2 * level - 1 : 9;
@@ -1173,6 +1194,10 @@ int blosc2lz_decompress(const uint8_t* src, int size, uint8_t* dest, int len, in
                         uint8_t* tmp, uint8_t* scratch) {
   if (size <= 1) return BLOSC2_ERROR_DATA;
   uint8_t tag = *src++;
+  if (tag == BLOSC2LZ_NF12_TAG) {
+    if (typesize != 2) return BLOSC2_ERROR_DATA;
+    return nf12_decode(src, size - 1, dest, len);
+  }
   int layout = tag & SHUFFLE_MASK;
   bool delta = (tag & DELTA_FLAG) != 0;
   int byte_layout = typesize == 1 ? BLOSC_NOSHUFFLE : BLOSC_SHUFFLE;

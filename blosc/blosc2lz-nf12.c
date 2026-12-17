@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 Blosc Development Team. BSD 3-Clause. */
-#include "nf12.h"
+#include "blosc2lz-nf12.h"
 
 static inline bool nf12_pack8(const uint8_t *p, int base, uint8_t *slot) {
 #if defined(__aarch64__) && !defined(__AARCH64EB__)
@@ -32,11 +32,8 @@ static inline bool nf12_pack8(const uint8_t *p, int base, uint8_t *slot) {
 #endif
 }
 
-int nf12_encode(const uint8_t *src, int32_t size, uint8_t *dst, int32_t cap, uint8_t meta, blosc2_cparams *cp,
-                const void *chunk) {
-  (void)meta;
-  (void)chunk;
-  if (cp->typesize != 2 || size < 0 || size % 2) return BLOSC2_ERROR_CODEC_PARAM;
+int nf12_encode(const uint8_t *src, int32_t size, uint8_t *dst, int32_t cap) {
+  if (size < 0 || size % 2) return BLOSC2_ERROR_CODEC_PARAM;
   int groups = size / 16, tail = size % 16;
   /* Each eligible group votes for one contiguous interval of exponent bases. */
   int votes[241] = {0};
@@ -94,11 +91,7 @@ int nf12_encode(const uint8_t *src, int32_t size, uint8_t *dst, int32_t cap, uin
   return (int)total;
 }
 
-int nf12_decode(const uint8_t *src, int32_t size, uint8_t *dst, int32_t raw, uint8_t meta, blosc2_dparams *dp,
-                const void *chunk) {
-  (void)meta;
-  (void)dp;
-  (void)chunk;
+int nf12_decode(const uint8_t *src, int32_t size, uint8_t *dst, int32_t raw) {
   nf12_block b;
   int rc = nf12_open(&b, src, size, raw);
   if (rc < 0) return rc;

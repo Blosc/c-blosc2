@@ -9,10 +9,9 @@
 #include "blosc-parallel.h"
 #include "context.h"
 #include "frame.h"
-#include "../plugins/codecs/nf12/nf12.h"
-#include "blosc2/codecs-registry.h"
+#include "blosc2lz-nf12.h"
 #if defined(USING_CMAKE)
-#include "config.h"
+#include <config.h>
 #endif
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -160,16 +159,10 @@ static bool aliases(const b2nd_matmul_view *src, const b2nd_matmul_view *dst) {
   return false;
 }
 
-static bool native_storage(const b2nd_array_t *a, bool bf16) {
+static bool native_storage(const b2nd_array_t *a) {
   if (!a) return true;
   blosc2_dparams dp;
-  bool supported = a->sc->compcode < BLOSC_LAST_CODEC;
-#ifdef HAVE_PLUGINS
-  supported |= bf16 && a->sc->compcode == BLOSC_CODEC_NF12;
-#else
-  (void)bf16;
-#endif
-  if (!supported ||
+  if (a->sc->compcode >= BLOSC_LAST_CODEC ||
       blosc2_ctx_get_dparams(a->sc->dctx, &dp) < 0 || dp.postfilter) return false;
   for (int i = 0; i < BLOSC2_MAX_FILTERS; ++i) if (a->sc->filters[i] > BLOSC_DELTA) return false;
   const blosc2_frame_s *f = (const blosc2_frame_s *)a->sc->frame;
@@ -1030,14 +1023,14 @@ static int matmul_views(const b2nd_matmul_view *left, const b2nd_matmul_view *ri
   if (out.array && items != (uint64_t)out.array->nitems) return BLOSC2_ERROR_INVALID_PARAM;
   result.execution.gemv = out.shape[out.ndim-2] == 1 || out.shape[out.ndim-1] == 1;
   if (!items) { if (report) *report = result; return 0; }
-  if (!native_storage(src[0].array,bf16) || !native_storage(src[1].array,bf16)) return 1;
+  if (!native_storage(src[0].array) || !native_storage(src[1].array)) return 1;
   blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
   int64_t chunks[ND], grid[ND];
   int output_axes[B2ND_MAX_DIM] = {0};
   if (out.array) {
     if (!stored_grid(&out,chunks,output_axes)) return BLOSC2_ERROR_INVALID_PARAM;
     if (blosc2_ctx_get_cparams(out.array->sc->cctx,&cp) < 0 || cp.prefilter || cp.use_dict ||
-        cp.compcode2 || (cp.compcode >= BLOSC_LAST_CODEC && !(bf16 && width == 2 && cp.compcode == BLOSC_CODEC_NF12)) ||
+        cp.compcode2 || cp.compcode >= BLOSC_LAST_CODEC ||
         cp.tuner_id != BLOSC_STUNE || cp.instr_codec ||
         cp.typesize != width) return 1;
     for (int i = 0; i < BLOSC2_MAX_FILTERS; ++i) if (cp.filters[i] > BLOSC_DELTA) return 1;
@@ -1066,7 +1059,7 @@ static int matmul_views(const b2nd_matmul_view *left, const b2nd_matmul_view *ri
   bool projection = false;
   if (bf16 && mode != B2ND_BF16_BUFFERED && !gemv_only && !reduction && out.ndim == 2 && out.shape[1] > 1 &&
       (!left_band || !src[0].array || out.shape[1] >= out.shape[0]) && src[0].shape[1] > 0 && src[1].array && src[1].array->ndim == 2 &&
-      (src[1].array->sc->clevel == 0 || src[1].array->sc->compcode == BLOSC_CODEC_NF12)) {
+      (src[1].array->sc->clevel == 0 || src[1].array->sc->compcode == BLOSC_BLOSC2LZ)) {
     b2nd_matmul_view weights = transpose2(src[1]);
     matrix_reader band = {0};
     if (row_band_layout(&weights, 0, &band) && weights.array->blockshape[1] == band.leading) {
@@ -1130,7 +1123,7 @@ static int matmul_views(const b2nd_matmul_view *left, const b2nd_matmul_view *ri
   size_t budget = options && options->max_scratch_bytes ? options->max_scratch_bytes : 64*1024*1024;
   const b2nd_array_t *matrix = src[0].array;
   bool encoded_reader = (bf16_vector || stream_weights) && matrix && matrix->ndim == 2 && matrix->nitems &&
-      (matrix->sc->compcode == BLOSC_CODEC_NF12 ? fused : matrix->sc->clevel == 0) &&
+      (matrix->sc->compcode == BLOSC_BLOSC2LZ ? fused : matrix->sc->clevel == 0) &&
       bands[0].leading % 8 == 0 && matrix->blockshape[1] == bands[0].leading &&
       (*(const uint8_t *)&(const uint16_t){1} == 1);
   // Resident chunks are borrowed. In-memory frames can synthesize a special header.
@@ -1163,7 +1156,8 @@ static int matmul_views(const b2nd_matmul_view *left, const b2nd_matmul_view *ri
     // Group borrowed chunks by block and fetched or decoded chunks by whole chunk.
     if (matrix) {
       rows_per_unit = matrix->chunkshape[0];
-      if (encoded_reader && (!frame || (!frame->sframe && frame->cframe)) &&
+      // Higher levels normally need a whole chunk decoded. Keep it on one worker.
+      if (encoded_reader && matrix->sc->clevel <= 5 && (!frame || (!frame->sframe && frame->cframe)) &&
           rows_per_unit % matrix->blockshape[0] == 0)
         rows_per_unit = matrix->blockshape[0];
     }

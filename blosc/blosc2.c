@@ -7335,6 +7335,11 @@ int blosc2_get_complib_info(const char* compname, char** complib, char** version
 
   clibcode = compname_to_clibcode(compname);
   clibname = clibcode_to_clibname(clibcode);
+  if (clibname == NULL) {
+    *complib = NULL;
+    *version = NULL;
+    return -1;
+  }
 
   /* complib version */
   if (clibcode == BLOSC_BLOSCLZ_LIB) {
@@ -7426,8 +7431,8 @@ int b2nd_nf12_stream(const uint8_t *chunk, int size, int raw, int blocksize, int
     *length = blocksize;
     return 0;
   }
-  if ((h.flags >> 5) != BLOSC_UDCODEC_FORMAT || h.udcompcode != BLOSC_CODEC_NF12 || !(h.flags & 0x10) ||
-      h.versionlz != 1)
+  if ((h.flags >> 5) != BLOSC_BLOSC2LZ_FORMAT || !(h.flags & 0x10) ||
+      h.versionlz != BLOSC_BLOSC2LZ_VERSION_FORMAT)
     return 1;
   for (int i = 0; i < BLOSC2_MAX_FILTERS; ++i)
     if (h.filters[i]) return 1;
@@ -7439,7 +7444,14 @@ int b2nd_nf12_stream(const uint8_t *chunk, int size, int raw, int blocksize, int
   int bytes = sw32_(chunk + start);
   if (bytes <= 0) return 1; /* Blosc byte-run stream. */
   if (bytes > size - start - 4 || bytes > blocksize) return BLOSC2_ERROR_DATA;
-  *stream = chunk + start + 4;
+  const uint8_t *payload = chunk + start + 4;
+  if (bytes != blocksize) {
+    // A single chunk can mix packed BF16, ordinary Blosc2LZ and raw blocks.
+    if (*payload != BLOSC2LZ_NF12_TAG) return 1;
+    payload++;
+    bytes--;
+  }
+  *stream = payload;
   *length = bytes;
   return 0;
 }

@@ -40,6 +40,8 @@ static void check_public_codec(void) {
   CHECK(!strcmp(library, "BloscLZ") && !strcmp(version, BLOSCLZ_VERSION_STRING));
   free(library);
   free(version);
+  CHECK(blosc2_get_complib_info("nf12", &library, &version) == -1);
+  CHECK(library == NULL && version == NULL);
 
   enum { SIZE = 65536 };
   for (int i = 0; i < SIZE; ++i) input[i] = (uint8_t)(i / 32);
@@ -271,6 +273,48 @@ static void check_direct_planes(void) {
       blosc2_free_ctx(cc);
     }
   }
+}
+
+static void check_nf12_blocks(void) {
+  enum { B = 32768, SIZE = 2 * B };
+  // The first sample includes an outlier. The second block is a counter.
+  uint32_t seed = 42;
+  for (int i = 0; i < B; i += 2) {
+    seed = 1664525u * seed + 1013904223u;
+    input[i] = (uint8_t)(seed >> 16);
+    input[i + 1] = 0x3c | ((seed >> 24) & 0x83);
+    input[B + i] = (uint8_t)(i / 2);
+    input[B + i + 1] = (uint8_t)(i >> 9);
+  }
+  input[1] = 0;
+  blosc2_context* dc = blosc2_create_dctx(BLOSC2_DPARAMS_DEFAULTS);
+  CHECK(dc);
+  for (int level = 1; level <= 9; ++level) {
+    blosc2_cparams cp = params(level, 2);
+    cp.blocksize = B;
+    cp.nthreads = 2;
+    blosc2_context* cc = blosc2_create_cctx(cp);
+    CHECK(cc);
+    int n = blosc2_compress_ctx(cc, input, SIZE, buf, sizeof(buf));
+    CHECK(n > 0 && n < SIZE);
+    int first = load32(buf + BLOSC_EXTENDED_HEADER_LENGTH);
+    int second = load32(buf + BLOSC_EXTENDED_HEADER_LENGTH + 4);
+    CHECK(first > 0 && first < n - 5 && second > 0 && second < n - 5);
+    CHECK((buf[first + 4] == BLOSC2LZ_NF12_TAG) == (level <= 5));
+    CHECK(buf[second + 4] != BLOSC2LZ_NF12_TAG);
+    CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
+    CHECK(blosc2_getitem_ctx(dc, buf, n, B / 2 - 1, 2, output, 4) == 4);
+    CHECK(!memcmp(input + B - 2, output, 4));
+    if (level <= 5) {
+      buf[first + 4] |= BLOSC_SHUFFLE;
+      CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) < 0);
+      buf[first + 4] = BLOSC2LZ_NF12_TAG;
+      buf[first + 5] = 0;
+      CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) < 0);
+    }
+    blosc2_free_ctx(cc);
+  }
+  blosc2_free_ctx(dc);
 }
 
 static void check_auto_blocksize(int level, int threads, int expected_kib) {
@@ -656,6 +700,7 @@ int main(void) {
   check_auto_blocksize(9, 16, 64);
   check_tokens();
   check_direct_planes();
+  check_nf12_blocks();
   for (int level = 1; level <= 6; ++level) check_tag(level, BLOSC2LZ_EXTENDED_LZ);
   check_tag(7, BLOSC2LZ_PALETTE);
   check_tag(7, BLOSC2LZ_SPARSE);

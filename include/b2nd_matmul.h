@@ -136,7 +136,7 @@ BLOSC_EXPORT int b2nd_gemv_bf16(const b2nd_matmul_view *matrix, const b2nd_matmu
 /** Batched and strided BF16 matmul. Accumulate in FP32 and round once for BF16 output.
  * AUTO consumes eligible transposed weight rows directly for batch-first projections;
  * it also selects direct left-hand weight rows on BFDOT-capable Apple CPUs. BUFFERED selects
- * ordinary NF12 decode. FUSED permits direct consumption on any CPU, with bounded panel
+ * ordinary block decoding. FUSED permits direct consumption on any CPU, with bounded panel
  * fallback for other layouts. All modes follow the scratch and status contracts above. */
 #define B2ND_BF16_MATMUL_API 1
 typedef enum { B2ND_BF16_AUTO = -1, B2ND_BF16_BUFFERED = 0, B2ND_BF16_FUSED = 1 } b2nd_bf16_mode;

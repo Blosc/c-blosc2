@@ -4165,15 +4165,14 @@ b2nd_create_ctx(const blosc2_storage *b2_storage, int8_t ndim, const int64_t *sh
     memcpy(cparams, params_b2_storage->cparams, sizeof(blosc2_cparams));
   }
 
-  bool bf16 = b2nd_bf16_descriptor(dtype, dtype_format);
-  if ((bf16 && cparams->typesize != 2) || (cparams->compcode == BLOSC_CODEC_NF12 && !bf16)) {
+  if (b2nd_bf16_descriptor(dtype, dtype_format) && cparams->typesize != 2) {
     free(cparams);
     free(params_b2_storage);
     free(ctx);
     return NULL;
   }
-  if (cparams->compcode == BLOSC_CODEC_NF12) {
-    // Replace the standard shuffle and split defaults when selecting a word codec.
+  if (cparams->compcode == BLOSC_BLOSC2LZ) {
+    // Blosc2LZ selects its own filters for each unsplit block.
     if (!memcmp(cparams->filters, BLOSC2_CPARAMS_DEFAULTS.filters, sizeof(cparams->filters)) &&
         !memcmp(cparams->filters_meta, BLOSC2_CPARAMS_DEFAULTS.filters_meta, sizeof(cparams->filters_meta))) {
       memset(cparams->filters, BLOSC_NOFILTER, sizeof(cparams->filters));

@@ -187,6 +187,7 @@ endif()
 list(APPEND SOURCES
     blosc/blosc2.c
     blosc/blosc2lz.c
+    blosc/blosc2lz-nf12.c
     # Blosc2LZ uses ByteDelta even without plugin registration.
     plugins/filters/bytedelta/bytedelta.c
     blosc/blosclz.c

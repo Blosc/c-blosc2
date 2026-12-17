@@ -86,6 +86,6 @@ static inline int nf12_unpack8(const nf12_block *b, const uint8_t *g, uint16_t w
   return 0;
 }
 
-int nf12_encode(const uint8_t *, int32_t, uint8_t *, int32_t, uint8_t, blosc2_cparams *, const void *);
-int nf12_decode(const uint8_t *, int32_t, uint8_t *, int32_t, uint8_t, blosc2_dparams *, const void *);
+int nf12_encode(const uint8_t *src, int32_t size, uint8_t *dst, int32_t cap);
+int nf12_decode(const uint8_t *src, int32_t size, uint8_t *dst, int32_t raw);
 #endif

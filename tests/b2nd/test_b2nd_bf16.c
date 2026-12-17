@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 Blosc Development Team. BSD 3-Clause. */
 #include "b2nd_matmul.h"
-#include "blosc2/codecs-registry.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -12,13 +11,18 @@
     }                                                                                                        \
   } while (0)
 
-static int gemv(int k, uint8_t codec) {
+static int gemv(int k, int level) {
   enum { M = 2051, K = 65 };
   static uint16_t a[M * K], rounded[M + 2];
   static float raw[M], actual[M];
   uint16_t x[K];
-  for (int i = 0; i < M * k; ++i)
-    a[i] = b2nd_float_to_bf16((float)((i % 13) - 6) + 0.125f);
+  // Mix noisy BF16 weights and repetitive blocks in the same chunk.
+  uint32_t seed = 42;
+  for (int i = 0; i < M * k; ++i) {
+    seed = seed * 1664525u + 1013904223u;
+    a[i] = (i / (8 * k)) % 2 ? b2nd_float_to_bf16((float)((i % 13) - 6) + 0.125f)
+                             : (uint16_t)(0x3c00 | ((seed >> 16) & 0x83ff));
+  }
   for (int i = 0; i < k; ++i)
     x[i] = b2nd_float_to_bf16((float)(i % 3) - 1);
   int64_t shape[] = {M, k};
@@ -27,11 +31,9 @@ static int gemv(int k, uint8_t codec) {
   const char *dt = *(const uint8_t *)&one ? "<bfloat16" : ">bfloat16";
   blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
   cp.typesize = 2;
-  cp.compcode = codec;
-  if (codec == BLOSC_BLOSC2LZ) {
-    cp.clevel = 6;
-    memset(cp.filters, 0, sizeof(cp.filters));
-  }
+  cp.compcode = BLOSC_BLOSC2LZ;
+  cp.clevel = (uint8_t)level;
+  bool packed = level <= 5 && k % 8 == 0 && *(const uint8_t *)&one;
   blosc2_storage st = BLOSC2_STORAGE_DEFAULTS;
   st.cparams = &cp;
   b2nd_context_t *ctx = b2nd_create_ctx(&st, 2, shape, chunks, blocks, dt, DTYPE_NUMPY_FORMAT, NULL, 0);
@@ -65,8 +67,8 @@ static int gemv(int k, uint8_t codec) {
     CHECK(!memcmp(raw, actual, sizeof(raw)));
     CHECK(r.matmul.execution.tasks == 8 && r.matmul.execution.workers == 8);
     CHECK(r.matmul.execution.kernel_calls == M);
-    if (codec == BLOSC_BLOSC2LZ) CHECK(r.buffered_blocks > 0 && r.fused_blocks == 0);
-    else if (fused && k % 8 == 0 && *(const uint8_t *)&one) CHECK(r.fused_blocks > 0);
+    CHECK(r.buffered_blocks > 0);
+    CHECK((r.fused_blocks > 0) == (fused && packed));
 
     // Four workers must cover the odd tail within this budget and respect the destination offset.
     memset(rounded, 0xa5, sizeof(rounded));
@@ -121,11 +123,9 @@ static int gemv(int k, uint8_t codec) {
         rhs[j*n+c] = b2nd_float_to_bf16((float)(c+1) * b2nd_bf16_to_float(x[j]));
     CHECK(b2nd_matmul_bf16_views(&batch, &wt, &yt, &proj_opts, B2ND_BF16_AUTO, &r) == 0);
     CHECK(dest->sc->nchunks == 1);
-    if (codec == BLOSC_CODEC_NF12) {
-      if (r.matmul.execution.backend != B2_MATMUL_BACKEND_CBLAS || r.matmul.isolated_blas)
-        CHECK(r.matmul.execution.tasks > 1 && r.matmul.execution.workers > 1);
-      if (k % 8 == 0 && *(const uint8_t *)&one) CHECK(r.fused_blocks > 0);
-    }
+    if (r.matmul.execution.backend != B2_MATMUL_BACKEND_CBLAS || r.matmul.isolated_blas)
+      CHECK(r.matmul.execution.tasks > 1 && r.matmul.execution.workers > 1);
+    CHECK((r.fused_blocks > 0) == packed);
     CHECK(r.matmul.execution.scratch_bytes <= proj_opts.max_scratch_bytes);
     uint16_t got[M * 9];
     CHECK(b2nd_to_cbuffer(dest, got, sizeof(got)) == 0);
@@ -239,12 +239,9 @@ int main(void) {
   }
   CHECK(b2nd_float_to_bf16(1.00390625f) == 0x3f80);
   CHECK(b2nd_float_to_bf16(-1.01171875f) == 0xbf82);
-  CHECK(gemv(64, BLOSC_BLOSC2LZ) == 0);
-  const char *name = NULL;
-  if (blosc2_compcode_to_compname(BLOSC_CODEC_NF12, &name) >= 0 && name && !strcmp(name, "nf12")) {
-    CHECK(gemv(64, BLOSC_CODEC_NF12) == 0);
-    CHECK(gemv(65, BLOSC_CODEC_NF12) == 0);
-  }
+  CHECK(gemv(64, 1) == 0);
+  CHECK(gemv(65, 5) == 0);
+  CHECK(gemv(64, 6) == 0);
   blosc2_destroy();
   return 0;
 }
