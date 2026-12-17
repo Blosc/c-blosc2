@@ -184,6 +184,7 @@ endif()
 list(APPEND SOURCES
     blosc/blosc2.c
     blosc/blosc2lz.c
+    blosc/blosc2lz-nf12.c
     blosc/bytedelta.c
     blosc/bytedelta.h
     blosc/blosclz.c
