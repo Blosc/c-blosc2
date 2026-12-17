@@ -3,7 +3,7 @@
 #include "config.h"
 #endif
 #include "blosc2lz.h"
-#include "../plugins/filters/bytedelta/bytedelta.h"
+#include "bytedelta.h"
 #include "blosclz.h"
 #include "blosc-private.h"
 #include "shuffle.h"

@@ -12,8 +12,7 @@
 #include "blosc2.h"
 #include "blosc-private.h"
 #include "blosc-checked.h"
-#include "../plugins/codecs/zfp/blosc2-zfp.h"
-#include "../plugins/filters/bytedelta/bytedelta.h"
+#include "bytedelta.h"
 #include "frame.h"
 #include "prefetch.h"
 #include "sframe.h"
@@ -23,6 +22,9 @@
 #if defined(USING_CMAKE)
   #include "config.h"
 #endif /*  USING_CMAKE */
+#if defined(HAVE_ZFP)
+  #include "../plugins/codecs/zfp/blosc2-zfp.h"
+#endif
 #include "context.h"
 
 #include "shuffle.h"

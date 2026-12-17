@@ -10,7 +10,7 @@
 
 #include "blosc2.h" /* needs to be included first to define macros */
 #include "shuffle.h"
-#include "../plugins/filters/bytedelta/bytedelta.h"
+#include "bytedelta.h"
 
 /*  Include hardware-accelerated shuffle/unshuffle routines based on
     the target architecture. Note that a target architecture may support
