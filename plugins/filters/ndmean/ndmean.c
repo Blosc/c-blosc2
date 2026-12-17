@@ -92,10 +92,10 @@ int ndmean_forward(const uint8_t *input, uint8_t *output, int32_t length, uint8_
   int64_t blocksize = (int64_t) typesize;
   for (int i = 0; i < ndim; i++) {
     if (blockshape[i] <= 0) {
+      BLOSC_TRACE_ERROR("Invalid blockshape[%d] = %d", i, blockshape[i]);
       free(shape);
       free(chunkshape);
       free(blockshape);
-      BLOSC_TRACE_ERROR("Invalid blockshape[%d] = %d", i, blockshape[i]);
       return BLOSC2_ERROR_FAILURE;
     }
     blocksize *= blockshape[i];
@@ -328,10 +328,10 @@ int ndmean_backward(const uint8_t *input, uint8_t *output, int32_t length, uint8
   int64_t blocksize = (int64_t) typesize;
   for (int i = 0; i < ndim; i++) {
     if (blockshape[i] <= 0) {
+      BLOSC_TRACE_ERROR("Invalid blockshape[%d] = %d", i, blockshape[i]);
       free(shape);
       free(chunkshape);
       free(blockshape);
-      BLOSC_TRACE_ERROR("Invalid blockshape[%d] = %d", i, blockshape[i]);
       return BLOSC2_ERROR_FAILURE;
     }
     blocksize *= blockshape[i];

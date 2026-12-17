@@ -71,7 +71,7 @@ static int count_and_unload(const char *name) {
 /* Registry entries without functions, as for grok: the libraries are loaded
    on first use.  blosc2_init() empties the registry again. */
 static int register_plugins(void) {
-  blosc2_codec codec = {PLUGIN_ID, "plugin_threads_codec", PLUGIN_ID, 1, NULL, NULL};
+  blosc2_codec codec = {PLUGIN_ID, "plugin_threads_codec", PLUGIN_ID, 1, NULL, NULL, 0, NULL, NULL};
   blosc2_filter filter = {PLUGIN_ID, "plugin_threads_filter", 1, NULL, NULL};
   return (blosc2_register_codec(&codec) < 0 || blosc2_register_filter(&filter) < 0) ? -1 : 0;
 }

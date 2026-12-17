@@ -6,7 +6,7 @@
 
 /* This translation unit alone is compiled for SSSE3. The baseline shuffle
  * dispatcher must check CPUID before calling either entry point. */
-#include "../plugins/filters/bytedelta/bytedelta.h"
+#include "bytedelta.h"
 
 #include <tmmintrin.h>
 #include <string.h>

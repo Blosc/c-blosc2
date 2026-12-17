@@ -188,8 +188,8 @@ list(APPEND SOURCES
     blosc/blosc2.c
     blosc/blosc2lz.c
     blosc/blosc2lz-nf12.c
-    # Blosc2LZ uses ByteDelta even without plugin registration.
-    plugins/filters/bytedelta/bytedelta.c
+    blosc/bytedelta.c
+    blosc/bytedelta.h
     blosc/blosclz.c
     blosc/fastcopy.c
     blosc/fastcopy.h
@@ -293,7 +293,8 @@ if(COMPILER_SUPPORT_SSE2)
                 PROPERTIES COMPILE_OPTIONS -msse2)
     endif()
     if(SSSE3_FLAG)
-        set_source_files_properties( ${PROJECT_SOURCE_DIR}/plugins/filters/bytedelta/bytedelta.c PROPERTIES COMPILE_OPTIONS "${SSSE3_FLAG}" COMPILE_DEFINITIONS "HAVE_SSSE3=1" )
+        set_source_files_properties(bytedelta.c
+            PROPERTIES COMPILE_OPTIONS "${SSSE3_FLAG}" COMPILE_DEFINITIONS "HAVE_SSSE3=1")
     endif()
     if(SSSE3_FLAG)
         # Keep SSSE3 confined to its translation unit; shuffle.c remains baseline

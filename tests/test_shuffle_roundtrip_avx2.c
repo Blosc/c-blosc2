@@ -17,12 +17,6 @@
 
 #if defined(SHUFFLE_USE_AVX2)
   #include "../blosc/shuffle-avx2.h"
-#else
-  #if defined(_MSC_VER)
-    #pragma message("AVX2 shuffle tests not enabled.")
-  #else
-    #warning AVX2 shuffle tests not enabled.
-  #endif
 #endif  /* defined(SHUFFLE_USE_AVX2) */
 
 

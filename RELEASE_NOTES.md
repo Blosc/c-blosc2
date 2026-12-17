@@ -10,6 +10,12 @@ Changes from 3.9.2 to 3.9.3
   Blosc2LZ support to decompress data written with this codec.
 * **BloscLZ 2.7.2** fixes reuse of the match table when a worker switches
   compression levels after level 9. The BloscLZ format is unchanged.
+* **Self-contained `blosc/` sources without `plugins/`**. Move
+  `bytedelta.c` and `bytedelta.h` from `plugins/filters/bytedelta/` to
+  `blosc/`, and guard the ZFP plugin header include in `blosc/blosc2.c` with
+  `HAVE_ZFP`. Custom or vendored build files that list
+  `plugins/filters/bytedelta/bytedelta.c` directly should update the path to
+  `blosc/bytedelta.c`.
 
 Changes from 3.9.1 to 3.9.2
 ===========================

@@ -659,20 +659,30 @@ static int my_mkdtemp(char* template) {
     return BLOSC2_ERROR_FILE_OPEN;
 }
 
-BLOSC_ATTRIBUTE_UNUSED
-static int my_mkstemp(char* template) {
-
-    for (int i = 0; i < MAX_ATTEMPTS; i+=1) {
+static int s_open_tmp_file(char* template, int mode) {
+    for (int i = 0; i < MAX_ATTEMPTS; i++) {
         s_fill_template(template);
-        int fd = OPEN(template);
+#if defined(_WIN32) || defined(__MINGW32__)
+        (void)mode;
+        int fd = _open(template, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY,
+                       _S_IREAD | _S_IWRITE);
+#else
+        int flags = O_RDWR | O_CREAT | O_EXCL;
+#ifdef O_CLOEXEC
+        flags |= O_CLOEXEC;
+#endif
+        int fd = open(template, flags, (mode_t)mode);
+#endif
         if (fd >= 0) {
             return fd;
         }
         int err = errno;
-        if (err != EEXIST) break;
+        if (err != EEXIST) {
+            return -1;
+        }
     }
-
-    return BLOSC2_ERROR_FILE_OPEN;
+    errno = EEXIST;
+    return -1;
 }
 
 static int mkdtemp_wrap(char* template) {
@@ -694,14 +704,6 @@ static int mkdtemp_wrap(char* template) {
         }
     }
     return BLOSC2_ERROR_SUCCESS;
-#endif
-}
-
-static int mkstemp_wrap(char* template) {
-#if defined(__clang__) || defined(_WIN32)
-    return my_mkstemp(template);
-#elif defined(__GNUC__)
-    return mkstemp(template);
 #endif
 }
 
@@ -802,7 +804,15 @@ int fs_create_tmp_file(const char* localpath, char** tmp_path) {
         return BLOSC2_ERROR_MEMORY_ALLOC;
     }
     snprintf(tmpl, tmp_path_size, "%s.XXXXXX", localpath);
-    int fd = mkstemp_wrap(tmpl);
+#ifndef _WIN32
+    struct stat target_stat;
+    bool preserve_mode = stat(localpath, &target_stat) == 0;
+    mode_t target_mode = preserve_mode ? target_stat.st_mode & 07777 : 0;
+    int create_mode = preserve_mode ? (int)((target_stat.st_mode & 0666) | S_IWUSR) : 0666;
+#else
+    int create_mode = 0;
+#endif
+    int fd = s_open_tmp_file(tmpl, create_mode);
     if (fd < 0) {
         int err = errno;
         free(tmpl);
@@ -821,6 +831,14 @@ int fs_create_tmp_file(const char* localpath, char** tmp_path) {
             return BLOSC2_ERROR_FILE_OPEN;
         }
     }
+
+#ifndef _WIN32
+    if (preserve_mode) {
+        /* Keep the temporary writable until publication; fs_atomic_file_rename
+           restores the target's exact permission bits before replacing it. */
+        (void)fchmod(fd, target_mode | S_IWUSR);
+    }
+#endif
 
 #if !(defined(HAVE_MKOSTEMP) && defined(O_CLOEXEC))
     if (s_set_cloexec(fd) == -1) {
@@ -1044,6 +1062,15 @@ cleanup:
 int fs_atomic_file_rename(const char* from, const char* to) {
     assert(from != NULL);
     assert(to != NULL);
+
+#ifndef _WIN32
+    struct stat from_stat;
+    struct stat to_stat;
+    if (stat(from, &from_stat) == 0 && S_ISREG(from_stat.st_mode) &&
+        stat(to, &to_stat) == 0 && S_ISREG(to_stat.st_mode)) {
+        (void)chmod(from, to_stat.st_mode & 07777);
+    }
+#endif
 
 #ifdef _WIN32
     if (!MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING)) {

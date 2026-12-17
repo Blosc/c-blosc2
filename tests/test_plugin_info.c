@@ -82,7 +82,7 @@ int main(void) {
     }
     uint8_t id = (uint8_t)(FIRST_ID + p);
     blosc2_filter filter = {id, plugins[p], 1, NULL, NULL};
-    blosc2_codec codec = {id, plugins[p], id, 1, NULL, NULL};
+    blosc2_codec codec = {id, plugins[p], id, 1, NULL, NULL, 0, NULL, NULL};
     blosc2_tuner tuner = {NULL, NULL, NULL, NULL, NULL, id, plugins[p]};
     if (blosc2_register_filter(&filter) < 0 || blosc2_register_codec(&codec) < 0 ||
         blosc2_register_tuner(&tuner) < 0) {

@@ -148,6 +148,8 @@ static void evict(const char *urlpath) {
     posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
     close(fd);
   }
+#else
+    (void)urlpath;
 #endif
 }
 

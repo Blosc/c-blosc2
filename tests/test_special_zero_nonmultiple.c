@@ -63,6 +63,7 @@ CUTEST_TEST_DATA(special_zero_nonmultiple) {
 };
 
 CUTEST_TEST_SETUP(special_zero_nonmultiple) {
+  (void)data;
   blosc2_init();
 
   CUTEST_PARAMETRIZE(p, test_params, CUTEST_DATA(
@@ -86,6 +87,7 @@ CUTEST_TEST_TEARDOWN(special_zero_nonmultiple) {
 }
 
 CUTEST_TEST_TEST(special_zero_nonmultiple) {
+  (void)data;
   CUTEST_GET_PARAMETER(p, test_params);
 
   int32_t nbytes = p.nbytes;

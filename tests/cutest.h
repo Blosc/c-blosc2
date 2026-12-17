@@ -142,6 +142,21 @@ void _cutest_teardown() {
 char _cutest_error_msg[1024];
 
 
+static void _cutest_append(char *dst, size_t size, const char *src) {
+  size_t used = strlen(dst);
+  if (used + 1 >= size) {
+    return;
+  }
+  size_t remaining = size - used - 1;
+  size_t length = strlen(src);
+  if (length > remaining) {
+    length = remaining;
+  }
+  memcpy(dst + used, src, length);
+  dst[used + length] = '\0';
+}
+
+
 int _cutest_run(int (*test)(void *), void *test_data, char *name) {
   int cutest_ok = 0;
   int cutest_failed = 0;
@@ -167,18 +182,23 @@ int _cutest_run(int (*test)(void *), void *test_data, char *name) {
   uint8_t count = 0;
   int num = niters;
   do { count++; num /= 10;} while(num != 0);
-  char aux[MAXLEN_TESTNAME + 1];
   for (int niter = 0; niter < niters; ++niter) {
-    sprintf(test_name, "[%0*d/%d] %s(", count, niter + 1, niters, name);
-    for (int i = 0; i < nparams; ++i) {
-      cutest_params_ind[i] = (int8_t) (niter / params_strides[i] % cutest_params[i].params_len);
-      strcpy(aux, test_name);
-      snprintf(test_name, MAXLEN_TESTNAME, "%s%s[%" PRId8 "], ", aux, cutest_params[i].name,
-               cutest_params_ind[i]);
+    snprintf(test_name, sizeof(test_name), "[%0*d/%d] ", count, niter + 1, niters);
+    _cutest_append(test_name, sizeof(test_name), name);
+    if (nparams > 0) {
+      _cutest_append(test_name, sizeof(test_name), "(");
+      for (int i = 0; i < nparams; ++i) {
+        char param[16];
+        cutest_params_ind[i] = (int8_t) (niter / params_strides[i] % cutest_params[i].params_len);
+        snprintf(param, sizeof(param), "[%" PRId8 "]", cutest_params_ind[i]);
+        if (i > 0) {
+          _cutest_append(test_name, sizeof(test_name), ", ");
+        }
+        _cutest_append(test_name, sizeof(test_name), cutest_params[i].name);
+        _cutest_append(test_name, sizeof(test_name), param);
+      }
+      _cutest_append(test_name, sizeof(test_name), ")");
     }
-    if (nparams > 0)
-      test_name[strlen(test_name) - 2] = ')';
-    test_name[strlen(test_name) - 1] = '\0';
     printf("%s ", test_name);
 
     cutest_total++;

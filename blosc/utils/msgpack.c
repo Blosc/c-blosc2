@@ -893,7 +893,10 @@ int msgpack_validate_and_return_version(const uint8_t* packed, size_t packed_siz
 
 // The serialized version
 int msgpack_container_serialize_version( size_t version, uint8_t** pout_buffer, size_t* psize ) {
-    assert(version <= 127);
+    if (version > 127) {
+        BLOSC_TRACE_ERROR("Version cannot be greater than 127");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
     assert(pout_buffer != NULL);
     assert(psize != NULL);
 

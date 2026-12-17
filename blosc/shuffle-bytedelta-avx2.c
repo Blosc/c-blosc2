@@ -6,7 +6,7 @@
 
 /* This translation unit alone is compiled for AVX2. The baseline shuffle
  * dispatcher must check CPUID/OSXSAVE before calling either entry point. */
-#include "../plugins/filters/bytedelta/bytedelta.h"
+#include "bytedelta.h"
 
 #if defined(__AVX2__)
 
