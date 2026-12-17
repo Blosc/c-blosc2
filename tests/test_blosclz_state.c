@@ -37,11 +37,27 @@ cleanup:
 }
 
 static int test_state_reuse(void) {
-  blosclz_state *state = calloc(1, sizeof(*state));
+  struct thread_context worker = {0};
+  blosclz_state *state = blosclz_get_state(&worker);
   const int sizes[] = {16, 31, 63, 64, 65, 127, 1024, 16000, 65536, 131073};
   const int levels[] = {1, 4, 2, 9, 3, 7, 5, 6, 8};
   int result = EXIT_FAILURE;
   if (!state) {
+    goto cleanup;
+  }
+  if (blosclz_get_state(&worker) != state) {
+    printf("Worker did not reuse its BloscLZ state\n");
+    goto cleanup;
+  }
+  // Level 1 clears a smaller table than level 9 used. Level 5 must not
+  // interpret the remaining pairs of 16-bit offsets as tagged positions.
+  uint8_t src[16000];
+  for (size_t i = 0; i < sizeof(src); ++i) {
+    src[i] = (uint8_t)(i / 8 + 18);
+  }
+  if (compare_state(state, 9, src, sizeof(src), sizeof(src)) ||
+      compare_state(state, 1, src, sizeof(src), sizeof(src)) ||
+      compare_state(state, 5, src, sizeof(src), sizeof(src))) {
     goto cleanup;
   }
   for (int pattern = 0; pattern < 5; pattern++) {
@@ -78,7 +94,6 @@ static int test_state_reuse(void) {
   }
   /* Force wrap first during a compression pass, then during a probe.  Old
    * positions outside the active smaller table must be cleared as well. */
-  uint8_t src[16000];
   memset(src, 37, sizeof(src));
   state->base = UINT32_MAX - 8000;
   state->tagged = 1;
@@ -96,8 +111,12 @@ static int test_state_reuse(void) {
   }
   state->base = UINT32_MAX - 1;
   state->tagged = 1;
-  if (compare_state(state, 9, src, sizeof(src), sizeof(src)) || state->base != sizeof(src)) {
-    printf("Hash offset did not wrap safely at clevel=9\n");
+  state->htab[16383] = 123;
+  if (compare_state(state, 9, src, sizeof(src), sizeof(src)) ||
+      compare_state(state, 1, src, sizeof(src), sizeof(src)) ||
+      compare_state(state, 8, src, sizeof(src), sizeof(src)) ||
+      state->base != 2048 + sizeof(src) || state->htab[16383] != 0) {
+    printf("Hash offset did not wrap safely after clevel=9\n");
     goto cleanup;
   }
   /* A large plain-reset pass followed by a tagged pass must not expose its

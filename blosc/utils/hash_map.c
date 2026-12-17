@@ -182,15 +182,23 @@ int hash_map_init(hash_map* hm, size_t value_size, cb_free_value free_value) {
     assert(hm != NULL);
     assert(value_size > 0);
 
+    return hash_map_init_with_capacity(hm, value_size, HASH_MAP_INITIAL_CAPACITY, free_value);
+}
+
+int hash_map_init_with_capacity(hash_map* hm, size_t value_size, size_t initial_bucket_capacity, cb_free_value free_value) {
+    assert(hm != NULL);
+    assert(value_size > 0);
+    assert(initial_bucket_capacity > 0);
+
     // TODO: Check for value_size(s) that end up in unaligned buffer members
     memset(hm, 0, sizeof(hash_map));
 
-    hash_map_key* keys = calloc(HASH_MAP_INITIAL_CAPACITY, sizeof(hash_map_key));
+    hash_map_key* keys = calloc(initial_bucket_capacity, sizeof(hash_map_key));
     if (keys == NULL) {
         BLOSC_TRACE_ERROR("Could not allocate memory for keys");
         return BLOSC2_ERROR_MEMORY_ALLOC;
     }
-    void* values = malloc(HASH_MAP_INITIAL_CAPACITY * value_size);
+    void* values = malloc(initial_bucket_capacity * value_size);
     if (values == NULL) {
         BLOSC_TRACE_ERROR("Could not allocate memory for values");
         free(keys);
@@ -200,7 +208,7 @@ int hash_map_init(hash_map* hm, size_t value_size, cb_free_value free_value) {
     hm->keys = keys;
     hm->values = values;
     hm->value_size = value_size;
-    hm->capacity = HASH_MAP_INITIAL_CAPACITY;
+    hm->capacity = initial_bucket_capacity;
     hm->free_value = free_value;
     return BLOSC2_ERROR_SUCCESS;
 }

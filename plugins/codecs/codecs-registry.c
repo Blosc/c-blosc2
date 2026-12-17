@@ -17,8 +17,6 @@
 #include "blosc2.h"
 
 void register_codecs(void) {
-  // May add .free func in future
-
   blosc2_codec nf12 = BLOSC2_CODEC_DEFAULTS;
   nf12.compcode = nf12.complib = BLOSC_CODEC_NF12;
   nf12.version = 1;

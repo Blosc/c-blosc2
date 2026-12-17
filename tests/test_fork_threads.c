@@ -139,7 +139,13 @@ static int child_new_contexts(void) {
   // A grandchild of a process that started its own pools
   blosc2_context *d = new_dctx(NTHREADS);
   if (d == NULL || check_decompress(d, cdata, cbytes) < 0) return 3;
+#if !defined(__OpenBSD__)
+  /* OpenBSD's fork() leaves its atfork lock locked in the child (librthread
+     clears __isthreaded before the unlock, which then does nothing), so a
+     child that starts threads hangs in its next fork() once fork handlers
+     are registered */
   if (run_in_child(child_roundtrip, "grandchild") < 0) return 4;
+#endif
   if (check_decompress(d, cdata, cbytes) < 0) return 5;
   blosc2_free_ctx(d);
   return 0;

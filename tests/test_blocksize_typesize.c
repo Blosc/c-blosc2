@@ -29,11 +29,11 @@ static void fill(int32_t nbytes) {
 
 
 /* Compress src, with a Blosc1 format chunk or not; returns the compressed size or an error */
-static int compress(int codec, int filter, int32_t typesize, int32_t nbytes, int32_t blocksize,
+static int compress(int codec, int filter, int clevel, int32_t typesize, int32_t nbytes, int32_t blocksize,
                     int16_t nthreads, bool blosc1_format) {
   blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
   cparams.compcode = (uint8_t)codec;
-  cparams.clevel = 5;
+  cparams.clevel = clevel;
   cparams.typesize = typesize;
   cparams.blocksize = blocksize;
   cparams.nthreads = nthreads;
@@ -82,7 +82,7 @@ static char* test_blocksize_not_a_multiple_of_typesize(void) {
                 for (int16_t nthreads = 1; nthreads <= 2; nthreads++) {
                   int32_t nbytes = nbyteses[n];
                   fill(nbytes);
-                  int cbytes = compress(codecs[c], filters[f], typesize, nbytes, blocksize,
+                  int cbytes = compress(codecs[c], filters[f], 5, typesize, nbytes, blocksize,
                                         nthreads, blosc1_format);
                   mu_assert("ERROR: compression failed", cbytes > 0);
                   int32_t hnbytes, hcbytes, hblocksize;
@@ -120,11 +120,11 @@ static char* test_large_typesize_is_a_byte_stream(void) {
           int32_t nbytes = nbyteses[n];
           fill(nbytes);
 
-          int ref_cbytes = compress(BLOSC_LZ4, filters[f], 1, nbytes, 0, 1, blosc1_format);
+          int ref_cbytes = compress(BLOSC_LZ4, filters[f], 5, 1, nbytes, 0, 1, blosc1_format);
           mu_assert("ERROR: compression failed", ref_cbytes > 0);
           memcpy(reference, chunk, (size_t)ref_cbytes);
 
-          int cbytes = compress(BLOSC_LZ4, filters[f], typesizes[t], nbytes, 0, 1, blosc1_format);
+          int cbytes = compress(BLOSC_LZ4, filters[f], 5, typesizes[t], nbytes, 0, 1, blosc1_format);
           mu_assert("ERROR: compression failed", cbytes > 0);
           mu_assert("ERROR: the typesize is not stored as 1", chunk[3] == 1);
           mu_assert("ERROR: a large typesize is not blocked like a typesize of 1",
@@ -142,23 +142,24 @@ static char* test_large_typesize_is_a_byte_stream(void) {
 static char* test_thread_aware_blocksize(void) {
   const int32_t kib = 1024;
   static const struct {
-    uint8_t codec, filter;
+    uint8_t codec, filter, clevel;
     int16_t threads;
     int32_t requested_kib, expected_kib;
   } cases[] = {
-    {BLOSC_BLOSCLZ, BLOSC_SHUFFLE, 1, 0, 512},
-    {BLOSC_BLOSCLZ, BLOSC_SHUFFLE, 4, 0, 256},
-    {BLOSC_LZ4, BLOSC_SHUFFLE, 16, 0, 128},
-    {BLOSC_LZ4, BLOSC_BITSHUFFLE, 16, 0, 64},
-    {BLOSC_LZ4, BLOSC_SHUFFLE, 16, 384, 384},
-    {BLOSC_LZ4HC, BLOSC_SHUFFLE, 16, 0, 256},
+    {BLOSC_BLOSCLZ, BLOSC_SHUFFLE, 5, 1, 0, 128},
+    {BLOSC_BLOSCLZ, BLOSC_BITSHUFFLE, 1, 4, 0, 128},
+    {BLOSC_LZ4, BLOSC_NOFILTER, 9, 12, 0, 128},
+    {BLOSC_LZ4, BLOSC_SHUFFLE, 5, 16, 0, 64},
+    {BLOSC_LZ4, BLOSC_BITSHUFFLE, 1, 16, 0, 64},
+    {BLOSC_LZ4, BLOSC_SHUFFLE, 5, 16, 384, 384},
+    {BLOSC_LZ4HC, BLOSC_SHUFFLE, 5, 16, 0, 256},
 #ifdef HAVE_ZSTD
-    {BLOSC_ZSTD, BLOSC_SHUFFLE, 16, 0, 512},
+    {BLOSC_ZSTD, BLOSC_SHUFFLE, 5, 16, 0, 512},
 #endif
   };
   fill(MAX_NBYTES);
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-    int cbytes = compress(cases[i].codec, cases[i].filter, 8, MAX_NBYTES,
+    int cbytes = compress(cases[i].codec, cases[i].filter, cases[i].clevel, 8, MAX_NBYTES,
                           cases[i].requested_kib * kib, cases[i].threads, false);
     mu_assert("ERROR: compression failed", cbytes > 0);
     int32_t blocksize;
@@ -174,14 +175,17 @@ static char* test_thread_aware_blocksize(void) {
   cp.nthreads = 6;  // Target four blocks, rounded down to whole elements.
   blosc2_context* ctx = blosc2_create_cctx(cp);
   mu_assert("ERROR: no compression context", ctx != NULL);
-  const int32_t sizes[] = {900009, 60000, 900009};
-  for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
-    int cbytes = blosc2_compress_ctx(ctx, src, sizes[i], chunk, sizeof(chunk));
+  // Exercise the per-worker target, floor, short chunk and ceiling on one context.
+  const struct { int32_t size, expected; } chunks[] = {
+    {400005, 99999}, {60000, 32766}, {12000, 12000}, {900009, 131070}
+  };
+  for (size_t i = 0; i < sizeof(chunks) / sizeof(chunks[0]); i++) {
+    int cbytes = blosc2_compress_ctx(ctx, src, chunks[i].size, chunk, sizeof(chunk));
     mu_assert("ERROR: compression failed", cbytes > 0);
     int32_t blocksize;
     blosc2_cbuffer_sizes(chunk, NULL, NULL, &blocksize);
-    mu_assert("ERROR: stale or unaligned block size", blocksize == (i == 1 ? 60000 : 225000));
-    mu_assert("ERROR: round trip failed", decompresses(cbytes, sizes[i], 1));
+    mu_assert("ERROR: stale or unaligned block size", blocksize == chunks[i].expected);
+    mu_assert("ERROR: round trip failed", decompresses(cbytes, chunks[i].size, 1));
   }
   blosc2_free_ctx(ctx);
   return NULL;

@@ -31,6 +31,7 @@
 
 #include <inttypes.h>
 #include <limits.h>
+#include <assert.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -3079,6 +3080,7 @@ int blosc2_vlmeta_exists(blosc2_schunk *schunk, const char *name) {
 }
 
 int vlmetalayer_flush(blosc2_schunk* schunk) {
+  assert(schunk != NULL);
   int rc = BLOSC2_ERROR_SUCCESS;
   blosc2_frame_s* frame = (blosc2_frame_s*)schunk->frame;
   if (frame == NULL) {
@@ -3135,9 +3137,21 @@ int blosc2_vlmeta_add(blosc2_schunk *schunk, const char *name, uint8_t *content,
     BLOSC_TRACE_ERROR("Metalayer name \"%s\" is reserved for wrapped-codec metadata.", name);
     return BLOSC2_ERROR_INVALID_PARAM;
   }
+  if (schunk->nvlmetalayers < 0 || schunk->nvlmetalayers > BLOSC2_MAX_VLMETALAYERS) {
+    BLOSC_TRACE_ERROR("Invalid number of variable-length metalayers.");
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
   int nvlmetalayer = blosc2_vlmeta_exists(schunk, name);
   if (nvlmetalayer >= 0) {
     BLOSC_TRACE_ERROR("Variable-length metalayer \"%s\" already exists.", name);
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (nvlmetalayer != BLOSC2_ERROR_NOT_FOUND) {
+    BLOSC_TRACE_ERROR("Could not look up variable-length metalayer \"%s\".", name);
+    return nvlmetalayer;
+  }
+  if (schunk->nvlmetalayers < 0 || schunk->nvlmetalayers >= BLOSC2_MAX_VLMETALAYERS) {
+    BLOSC_TRACE_ERROR("The maximum number of variable-length metalayers was reached.");
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   if (content_len < 0) {
@@ -3235,6 +3249,15 @@ int blosc2_vlmeta_get(blosc2_schunk *schunk, const char *name, uint8_t **content
     return nvlmetalayer;
   }
   blosc2_metalayer *meta = schunk->vlmetalayers[nvlmetalayer];
+  // A vlmetalayer content is a Blosc2 chunk, and blosc2_cbuffer_sizes() reads a whole
+  // BLOSC_MIN_HEADER_LENGTH header out of it without being told how long it is.  For a
+  // frame-backed schunk the length comes from the trailer, which can declare any value
+  // (get_vlmeta_from_trailer() allocates exactly that many bytes), so a content buffer
+  // too short to hold a header has to be rejected before it is parsed.
+  if (meta->content == NULL || meta->content_len < BLOSC_MIN_HEADER_LENGTH) {
+    BLOSC_TRACE_ERROR("User metalayer \"%s\" is too short to hold a chunk header.", meta->name);
+    return BLOSC2_ERROR_DATA;
+  }
   int32_t nbytes, cbytes;
   blosc2_cbuffer_sizes(meta->content, &nbytes, &cbytes, NULL);
   if (cbytes != meta->content_len) {

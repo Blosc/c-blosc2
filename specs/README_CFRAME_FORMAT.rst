@@ -160,22 +160,23 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
     In wrapped frames this is the *inner* codec.
 
     :``0`` to ``3``:
-        Enumerated for codecs (up to 16).
+        The frame stores codec IDs here. Chunks use a separate format enumeration.
 
         :``0``:
             ``blosclz``
         :``1``:
-            ``lz4`` or ``lz4hc``
+            ``lz4``
         :``2``:
-            reserved (slot previously occupied by ``snappy`` and free now)
+            ``lz4hc``
         :``3``:
-            ``zlib``
+            Reserved (formerly ``snappy``)
         :``4``:
-            ``zstd``
+            ``zlib``
         :``5``:
-            reserved
+            ``zstd``
         :``6``:
-            The compressor is defined in the user-defined codec slot (see below).
+            Read the full ID from ``udcodec``. This includes ``blosc2lz`` (ID 6)
+            and registered codecs.
         :``7 to 15``:
             Reserved
     :``4`` to ``7``: Compression level (up to 16)
@@ -232,7 +233,7 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
     (``int16``) Number of threads for decompression.  If 0, same than `dctx`.
 
 :udcodec:
-    (``uint8``) User-defined codec identifier.
+    (``uint8``) Full codec ID when the low nibble of ``codec_flags`` is 6.
 
 :compcode_meta:
     (``uint8``) Compression codec metadata associated with the compression codec. Only used in user-defined codecs.

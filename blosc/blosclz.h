@@ -19,7 +19,11 @@
 
 #include "context.h"
 
-#define BLOSCLZ_VERSION_STRING "2.7.1"
+#define BLOSCLZ_VERSION_STRING "2.7.2"
+
+/* Windows used by the BloscLZ entropy probe on large streams. */
+enum { BLOSCLZ_PROBE_HEAD = 2048, BLOSCLZ_PROBE_TAIL = 1024 };
+bool blosclz_probe_passes(uint8_t* sample, int length, int clevel);
 
 /* Per-thread hash table reused across (independent) blocks, avoiding the
  * table memsets and the 64 KB stack frame.  Must be zero-initialized. */
@@ -29,8 +33,20 @@ typedef struct {
   uint32_t htab[1U << 14];
 } blosclz_state;
 
+static inline blosclz_state* blosclz_get_state(struct thread_context* worker) {
+  if (worker->blosclz_state == NULL) {
+    worker->blosclz_state = calloc(1, sizeof(blosclz_state));
+  }
+  return (blosclz_state*)worker->blosclz_state;
+}
+
 int blosclz_compress_state(int clevel, const void* input, int length,
                            void* output, int maxout, blosclz_state* state);
+
+/* Blosc2LZ uses the same match search with extended tokens at every level. */
+int blosclz_compress_extended(int clevel, const void* input, int length,
+                              void* output, int maxout, blosclz_state* state);
+int blosclz_decompress_extended(const void* input, int length, void* output, int maxout);
 
 /**
   Compress a block of data in the input buffer and returns the size of

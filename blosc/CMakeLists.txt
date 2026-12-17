@@ -174,8 +174,10 @@ if(BUILD_PLUGINS AND TARGET zfp)
     list(APPEND LIBS zfp)
 endif()
 
-if(UNIX AND NOT APPLE)
+if(BLOSC_HAVE_LIBRT)
     set(LIBS ${LIBS} "rt")
+endif()
+if(UNIX AND NOT APPLE)
     set(LIBS ${LIBS} "m")
     # set(LIBS ${LIBS} "profiler")
 endif()
@@ -184,6 +186,9 @@ endif()
 # Blosc2 library source files
 list(APPEND SOURCES
     blosc/blosc2.c
+    blosc/blosc2lz.c
+    # Blosc2LZ uses ByteDelta even without plugin registration.
+    plugins/filters/bytedelta/bytedelta.c
     blosc/blosclz.c
     blosc/fastcopy.c
     blosc/fastcopy.h
@@ -217,13 +222,15 @@ list(APPEND SOURCES
     blosc/utils/string_manipulation.c
     blosc/utils/msgpack.c
     blosc/dict-store/dict-store.c
+    blosc/tree-store/tree-store.c
+    blosc/utils/path_trie.c
     blosc/utils/ziputils.c
     blosc/utils/miniz.c
     blosc/utils/hash.c
     blosc/utils/string_manipulation.c
     blosc/utils/filesystem.c
-    blosc/utils/key.c
     blosc/utils/hash_map
+    blosc/utils/stores.c
 )
 if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL arm64)
     if(COMPILER_SUPPORT_SSE2)
@@ -255,9 +262,7 @@ if(COMPILER_SUPPORT_ALTIVEC)
     list(APPEND SOURCES blosc/shuffle-altivec.c blosc/bitshuffle-altivec.c)
 endif()
 list(APPEND SOURCES blosc/shuffle.c)
-if(BUILD_PLUGINS)
-    set_property(SOURCE shuffle.c APPEND PROPERTY COMPILE_DEFINITIONS SHUFFLE_BYTEDELTA_NEON_ENABLED)
-endif()
+set_property(SOURCE shuffle.c APPEND PROPERTY COMPILE_DEFINITIONS SHUFFLE_BYTEDELTA_NEON_ENABLED)
 
 # Based on the target architecture and hardware features supported
 # by the C compiler, set hardware architecture optimization flags

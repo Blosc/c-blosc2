@@ -6,9 +6,6 @@
 #
 # See LICENSE.txt for details about copyright and rights to use.
 
-# sources
-set(SOURCES ${SOURCES} ${PROJECT_SOURCE_DIR}/plugins/filters/bytedelta/bytedelta.c PARENT_SCOPE)
-
 if(BUILD_TESTS)
     add_executable(test_shuffle_bytedelta test_shuffle_bytedelta.c)
     target_link_libraries(test_shuffle_bytedelta blosc_testing)

@@ -1409,7 +1409,7 @@ static char *test_lazy_vldecompress_block_ctx(void) {
   return EXIT_SUCCESS;
 }
 
-static char *test_lazy_vldecompress_block_ctx_rejects_tiny_block_csize(void) {
+static char *test_lazy_vldecompress_block_ctx_rejects_bad_sizes(void) {
   const char* urlpath = "test_lazy_vldecomp_corrupt_csize.b2frame";
   blosc2_schunk* schunk = make_lazy_vl_schunk(urlpath, true);
   mu_assert("ERROR: cannot create lazy VL schunk", schunk != NULL);
@@ -1430,12 +1430,19 @@ static char *test_lazy_vldecompress_block_ctx_rejects_tiny_block_csize(void) {
   int32_t block_csize0_offset = trailer_offset + (int32_t)sizeof(int32_t) + (int32_t)sizeof(int64_t);
   mu_assert("ERROR: malformed test chunk offsets", block_csize0_offset + (int32_t)sizeof(int32_t) <= cbytes);
 
+  uint8_t* blk = NULL;
+  int32_t blksize = -1;
+  // The last span contributes to scratch sizing even when reading the first block.
+  uint8_t* stored_size = lazy_chunk + BLOSC2_CHUNK_CBYTES;
+  int32_t original_size = sw32_(stored_size);
+  put_le32(stored_size, original_size + 4096);
+  rc = blosc2_vldecompress_block_ctx(dctx, lazy_chunk, cbytes, 0, &blk, &blksize);
+  mu_assert("ERROR: oversized lazy VL span must be rejected", rc == BLOSC2_ERROR_INVALID_HEADER);
+  put_le32(stored_size, original_size);
+
   /* Corrupt first lazy block csize to 1 byte, which cannot hold VL block metadata. */
   int32_t corrupt_block_csize = 1;
   memcpy(lazy_chunk + block_csize0_offset, &corrupt_block_csize, sizeof(corrupt_block_csize));
-
-  uint8_t* blk = NULL;
-  int32_t blksize = -1;
   rc = blosc2_vldecompress_block_ctx(dctx, lazy_chunk, cbytes, 0, &blk, &blksize);
   mu_assert("ERROR: malformed lazy VL trailer must be rejected",
             rc == BLOSC2_ERROR_INVALID_HEADER);
@@ -1649,7 +1656,7 @@ static char *all_tests(void) {
   mu_run_test(test_lazy_vlchunk_rejects_truncated_trailer);
   mu_run_test(test_vlchunk_rejects_memcpyed_flag);
   mu_run_test(test_lazy_vldecompress_block_ctx);
-  mu_run_test(test_lazy_vldecompress_block_ctx_rejects_tiny_block_csize);
+  mu_run_test(test_lazy_vldecompress_block_ctx_rejects_bad_sizes);
   mu_run_test(test_lazy_vldecompress_block_ctx_sframe);
   mu_run_test(test_lazy_vldecompress_block_ctx_dict_lz4);
 #ifdef HAVE_ZSTD

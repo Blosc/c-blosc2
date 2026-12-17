@@ -2,7 +2,7 @@
 set(EXAMPLES contexts instrument_codec delta_schunk_ex multithread simple frame_metalayers
     noinit find_roots schunk_simple frame_simple schunk_postfilter urcodecs urfilters frame_vlmetalayers
     sframe_simple frame_backed_schunk compress_file decompress_file frame_offset frame_roundtrip get_set_slice get_blocksize
-    vlblocks vlblocks_crypto vlchunks sparse_coords file-locking schunk_buffer deferred_updates)
+    vlblocks vlblocks_crypto vlchunks sparse_coords file-locking schunk_buffer deferred_updates lz4_dict)
 
 add_subdirectory(b2nd)
 
@@ -25,7 +25,7 @@ foreach(example ${EXAMPLES})
             APPEND PROPERTY COMPILE_DEFINITIONS BLOSC_TESTING)
 endforeach()
 
-if(UNIX AND NOT APPLE)
+if(BLOSC_HAVE_LIBRT)
     # cmake is complaining about LINK_PRIVATE in original PR
     # and removing it does not seem to hurt, so be it.
     # target_link_libraries(bench LINK_PRIVATE rt)

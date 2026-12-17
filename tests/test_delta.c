@@ -90,15 +90,20 @@ static char *test_delta(void) {
   }
   memcpy(srccpy, src, size);
 
-  /* Get a compressed buffer without delta */
+  /* DELTA predicts from the first block. Keep the original 32K elements
+   * per block for the size comparison so its reference data stays fixed. */
+  blosc1_set_blocksize(32 * 1024 * typesize);
   blosc2_set_delta(0);
   cbytes = blosc1_compress(clevel, doshuffle, (size_t)typesize, (size_t)size, src,
                            dest, (size_t)size + BLOSC2_MAX_OVERHEAD);
+  mu_assert("ERROR: compression failed", cbytes > 0);
 
   /* Activate the delta filter and compress again */
   blosc2_set_delta(1);
   cbytes2 = blosc1_compress(clevel, doshuffle, (size_t)typesize, (size_t)size, src,
                             dest, (size_t)size + BLOSC2_MAX_OVERHEAD);
+  blosc1_set_blocksize(0);
+  mu_assert("ERROR: DELTA compression failed", cbytes2 > 0);
   if ((typesize == 12) || (typesize == 15) || (typesize == 24)) {
     // For typesizes 12, 15 and 24 we make an exception and allow less compression
     if ((2 * cbytes2) > (4 * cbytes)) {
@@ -125,6 +130,14 @@ static char *test_delta(void) {
     fprintf(stderr, "Failed test for DELTA and typesize: %d\n", typesize);
   }
   mu_assert("ERROR: roundtrip not successful", buf_equal == 0);
+
+  /* Also check the round trip with automatic block sizing. */
+  cbytes2 = blosc1_compress(clevel, doshuffle, (size_t)typesize, (size_t)size, src,
+                            dest, (size_t)size + BLOSC2_MAX_OVERHEAD);
+  mu_assert("ERROR: automatic DELTA compression failed", cbytes2 > 0);
+  nbytes = blosc1_decompress(dest, src, (size_t)size);
+  mu_assert("ERROR: automatic DELTA roundtrip failed",
+            nbytes == size && memcmp(src, srccpy, (size_t)size) == 0);
 
   return 0;
 }

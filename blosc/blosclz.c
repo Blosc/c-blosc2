@@ -60,6 +60,7 @@
 #endif
 
 #define MAX_COPY 32U
+#define EXTENDED_COPY 64U
 #define MAX_DISTANCE 8191
 #define MAX_FARDISTANCE (65535 + MAX_DISTANCE - 1)
 
@@ -146,6 +147,9 @@ int blosclz_compress_avx2(const int clevel, const void* input, int length,
 int blosclz_compress_state_avx2(const int clevel, const void* input, int length,
                                 void* output, int maxout, blosclz_state* state);
 int blosclz_decompress_avx2(const void* input, int length, void* output, int maxout);
+int blosclz_compress_extended_avx2(int clevel, const void* input, int length,
+                                   void* output, int maxout, blosclz_state* state);
+int blosclz_decompress_extended_avx2(const void* input, int length, void* output, int maxout);
 #endif
 
 #if defined(__AVX2__)
@@ -768,8 +772,30 @@ BLOSCLZ_ALWAYS_INLINE uint8_t* get_match_fast(uint8_t* ip, const uint8_t* ip_bou
 }
 
 BLOSCLZ_ALWAYS_INLINE uint8_t* emit_literals(uint8_t* op, const uint8_t* op_limit,
-                                             const uint8_t* lit_start, size_t lit_len) {
-  while (lit_len >= MAX_COPY) {
+                                             const uint8_t* lit_start, size_t lit_len, bool extended) {
+  while (lit_len >= (extended ? EXTENDED_COPY : MAX_COPY)) {
+    if (extended) {
+      // Control 63 escapes to a one-byte excess, then a 16-bit excess at 255.
+      size_t max_run = EXTENDED_COPY + 255 + UINT16_MAX;
+      size_t n = lit_len < max_run ? lit_len : max_run;
+      size_t extra = n - EXTENDED_COPY;
+      if ((size_t)(op_limit - op) < n + (extra < 255 ? 2 : 4)) return NULL;
+      *op++ = EXTENDED_COPY - 1;
+      if (extra < 255) {
+        *op++ = (uint8_t)extra;
+      }
+      else {
+        *op++ = 255;
+        extra -= 255;
+        *op++ = (uint8_t)extra;
+        *op++ = (uint8_t)(extra >> 8);
+      }
+      memcpy(op, lit_start, n);
+      op += n;
+      lit_start += n;
+      lit_len -= n;
+      continue;
+    }
     if (BLOSCLZ_UNLIKELY((size_t)(op_limit - op) < MAX_COPY + 1)) {
       return NULL;
     }
@@ -797,42 +823,48 @@ BLOSCLZ_ALWAYS_INLINE uint8_t* emit_literals(uint8_t* op, const uint8_t* op_limi
   *(op)++ = (uint8_t)(((distance) & 255U));               \
 }
 
-#define MATCH_LONG(op, op_limit, len, distance) {       \
-  if (BLOSCLZ_UNLIKELY((op_limit) - (op) < 1))          \
-    goto out;                                           \
-  *(op)++ = (uint8_t)((7U << 5U) + ((distance) >> 8U)); \
-  for ((len) -= 7; (len) >= 255; (len) -= 255) {        \
-    if (BLOSCLZ_UNLIKELY((op_limit) - (op) < 1))        \
-      goto out;                                         \
-    *(op)++ = 255;                                      \
-  }                                                     \
-  if (BLOSCLZ_UNLIKELY((op_limit) - (op) < 2))          \
-    goto out;                                           \
-  *(op)++ = (uint8_t)(len);                             \
-  *(op)++ = (uint8_t)(((distance) & 255U));             \
+BLOSCLZ_ALWAYS_INLINE uint8_t* emit_long_match(uint8_t* op, const uint8_t* limit,
+                                               unsigned len, unsigned distance, bool extended) {
+  bool is_far = distance >= MAX_DISTANCE;
+  if (op == limit) return NULL;
+  len -= 7;
+  // The six-byte minimum match leaves code 3 free for 16-bit lengths in Blosc2LZ.
+  bool wide = extended && len >= 256;
+  *op++ = (uint8_t)(((wide ? 3U : 7U) << 5U) + (is_far ? 31 : distance >> 8));
+  if (wide) {
+    len -= 256;
+    unsigned step;
+    do {
+      if (limit - op < 2) return NULL;
+      step = len < UINT16_MAX ? len : UINT16_MAX;
+      *op++ = (uint8_t)step;
+      *op++ = (uint8_t)(step >> 8);
+      len -= step;
+    } while (step == UINT16_MAX);
+  }
+  else {
+    while (!extended && len >= 255) {
+      if (op == limit) return NULL;
+      *op++ = 255;
+      len -= 255;
+    }
+    if (op == limit) return NULL;
+    *op++ = (uint8_t)len;
+  }
+  if (limit - op < (is_far ? 3 : 1)) return NULL;
+  if (is_far) {
+    distance -= MAX_DISTANCE;
+    *op++ = 255;
+    *op++ = (uint8_t)(distance >> 8);
+  }
+  *op++ = (uint8_t)distance;
+  return op;
 }
 
 #define MATCH_SHORT_FAR(op, op_limit, len, distance) {      \
   if (BLOSCLZ_UNLIKELY((op_limit) - (op) < 4))              \
     goto out;                                               \
   *(op)++ = (uint8_t)(((len) << 5U) + 31);                  \
-  *(op)++ = 255;                                            \
-  *(op)++ = (uint8_t)((distance) >> 8U);                    \
-  *(op)++ = (uint8_t)((distance) & 255U);                   \
-}
-
-#define MATCH_LONG_FAR(op, op_limit, len, distance) {       \
-  if (BLOSCLZ_UNLIKELY((op_limit) - (op) < 1))              \
-    goto out;                                               \
-  *(op)++ = (7U << 5U) + 31;                                \
-  for ((len) -= 7; (len) >= 255; (len) -= 255) {            \
-    if (BLOSCLZ_UNLIKELY((op_limit) - (op) < 1))            \
-      goto out;                                             \
-    *(op)++ = 255;                                          \
-  }                                                         \
-  if (BLOSCLZ_UNLIKELY((op_limit) - (op) < 4))              \
-    goto out;                                               \
-  *(op)++ = (uint8_t)(len);                                 \
   *(op)++ = 255;                                            \
   *(op)++ = (uint8_t)((distance) >> 8U);                    \
   *(op)++ = (uint8_t)((distance) & 255U);                   \
@@ -980,9 +1012,26 @@ BLOSCLZ_ALWAYS_INLINE uint32_t htab_reset(uint32_t htab[], uint8_t hashlog, blos
   return base;
 }
 
+static const double probe_min_ratio[10] = {0, 1.3, 1.25, 1.2, 1.2, 1.2, 1.2, 1.15, 1.1, 1.0};
+enum { PROBE_HASHLOG = 11, MATCH_SHIFT = 3 };
+// Match codes store length minus two. Blosc2LZ uses 1 for literals and 3 for wide lengths.
+#define MIN_MATCH_LEN 4
+#if MIN_MATCH_LEN < 4
+#error "Blosc2LZ requires matches of at least six bytes"
+#endif
+
+#ifndef BLOSCLZ_BUILD_AVX2
+/* Blosc2LZ can produce one probe window without transposing the entire block. */
+bool blosclz_probe_passes(uint8_t* sample, int length, int clevel) {
+  uint32_t table[1U << PROBE_HASHLOG] = {0};
+  return get_cratio(sample, length, MIN_MATCH_LEN, MATCH_SHIFT, table, PROBE_HASHLOG, 0, 0)
+         >= probe_min_ratio[clevel];
+}
+#endif
+
 BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int length, void* output,
                                         int maxout, uint32_t htab[], blosclz_state* state,
-                                        const int tagged, const int use_htab16) {
+                                        const int tagged, const int use_htab16, bool extended) {
   /* input and output buffer cannot be less than 16 and 66 bytes or we can get into trouble */
   if (length < 16 || maxout < 66) {
     return 0;
@@ -993,11 +1042,11 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
   /* Keep match coverage and boundary positioning consistent across levels.
    * A shift of 4 truncates matches further and can disrupt periodic byte deltas,
    * reducing both compression ratio and speed on floating-point ramps. */
-  const unsigned ipshift = 3;
+  const unsigned ipshift = MATCH_SHIFT;
   /* Use a uniform 6-byte minimum match (len >= 4) paired with 6-byte hashing.
    * Matching hash width to minlen eliminates short-match rejection thrashing
    * on low-cardinality shuffled streams and keeps clevel cratio monotonic. */
-  const unsigned minlen = 4;
+  const unsigned minlen = MIN_MATCH_LEN;
 
   /* Keep at least an 8 KB (2048-entry) hash table at low levels so periodic
    * shuffled byte streams (periods > 256 B) do not collapse, growing to 32 KB
@@ -1021,23 +1070,21 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
   /* Discard probes with small compression ratios (too expensive).
    * At clevel == 9 (maximum effort, ratio-first), skip the probe so sparse-match
    * or middle-compressible streams are never falsely rejected. */
-  static const double cratio_[10] = {0, 1.3, 1.25, 1.2, 1.2, 1.2, 1.2, 1.15, 1.1, 1.0};
-
   uint32_t base;
   if (clevel < 9) {
-    const double min_cratio = cratio_[clevel];
+    const double min_cratio = probe_min_ratio[clevel];
     /* Bounded head + tail entropy probing (up to 2 KB at head, plus 1 KB at tail
      * only if the head falls short).  Capping the probe avoids compressing half
      * of every stream twice at high levels, while checking the tail preserves
      * BITSHUFFLE blocks whose compressible MSB planes sit at the end.
      * Cap the probe table at 2048 entries (8 KB) so it fits in L1 cache and
      * keeps untagged resets cheap. */
-    int head_len = length < 2048 ? length : 2048;
-    uint8_t probe_hashlog = hashlog > 11 ? 11 : hashlog;
+    int head_len = length < BLOSCLZ_PROBE_HEAD ? length : BLOSCLZ_PROBE_HEAD;
+    uint8_t probe_hashlog = hashlog > PROBE_HASHLOG ? PROBE_HASHLOG : hashlog;
     base = htab_reset(htab, probe_hashlog, state, head_len, tagged);
     double cratio = get_cratio(ibase, head_len, (int)minlen, (int)ipshift, htab, probe_hashlog, base, tagged);
     if (cratio < min_cratio && length > 4096) {
-      int tail_len = 1024;
+      int tail_len = BLOSCLZ_PROBE_TAIL;
       base = htab_reset(htab, probe_hashlog, state, tail_len, tagged);
       double tail_cratio = get_cratio(ibase + (length - tail_len), tail_len, (int)minlen, (int)ipshift,
                                       htab, probe_hashlog, base, tagged);
@@ -1068,13 +1115,9 @@ BLOSCLZ_ALWAYS_INLINE int compress_impl(const int clevel, const void* input, int
   /* Initialize the hash table for the full pass */
   if (use_htab16) {
     if (state != NULL) {
-      /* Preserve state->base wrap semantics while invalidating tagged reuse. */
+      // Force a full reset before tagged lookups can read pairs of 16-bit offsets.
       state->tagged = 0;
-      if (state->base > UINT32_MAX - (uint32_t)length) {
-        memset(state->htab, 0, sizeof(state->htab));
-        state->base = 0;
-      }
-      state->base += (uint32_t)length;
+      state->base = UINT32_MAX;
     }
     memset(htab16, 0, (1U << HASH_LOG) * sizeof(uint16_t));
     base = 0;
@@ -1270,7 +1313,7 @@ emit_match:
           memcpy(op, lit_start, 32);
           op += lit_len;
         } else {
-          op = emit_literals(op, op_limit, lit_start, lit_len);
+          op = emit_literals(op, op_limit, lit_start, lit_len, extended);
         }
         if (BLOSCLZ_UNLIKELY(op == NULL)) {
           goto out;
@@ -1280,20 +1323,16 @@ emit_match:
 
 encode_match:
     /* encode the match */
-    if (distance < MAX_DISTANCE) {
-      if (len < 7) {
-        MATCH_SHORT(op, op_limit, len, distance)
-      } else {
-        MATCH_LONG(op, op_limit, len, distance)
-      }
-    } else {
-      /* far away, but not yet in the another galaxy... */
+    if (len >= 7) {
+      op = emit_long_match(op, op_limit, len, distance, extended);
+      if (BLOSCLZ_UNLIKELY(op == NULL)) goto out;
+    }
+    else if (distance < MAX_DISTANCE) {
+      MATCH_SHORT(op, op_limit, len, distance)
+    }
+    else {
       distance -= MAX_DISTANCE;
-      if (len < 7) {
-        MATCH_SHORT_FAR(op, op_limit, len, distance)
-      } else {
-        MATCH_LONG_FAR(op, op_limit, len, distance)
-      }
+      MATCH_SHORT_FAR(op, op_limit, len, distance)
     }
 
     /* Advance past the biased match length.  Update the boundary hashes on
@@ -1308,15 +1347,15 @@ tail:
   {
     size_t lit_len = (size_t)(ip_bound - lit_start + 1);
     if (lit_len > 0) {
-      op = emit_literals(op, op_limit, lit_start, lit_len);
+      op = emit_literals(op, op_limit, lit_start, lit_len, extended);
       if (BLOSCLZ_UNLIKELY(op == NULL)) {
         goto out;
       }
     }
   }
 
-  /* marker for blosclz */
-  *(uint8_t*)output |= (1U << 5U);
+  /* The first literal carries a marker above the length bits. */
+  *(uint8_t*)output |= extended ? EXTENDED_COPY : MAX_COPY;
 
   return (int)(op - (uint8_t*)output);
 
@@ -1329,7 +1368,7 @@ out:
  * footprint in half while keeping all 2^14 buckets. */
 BLOSCLZ_NOINLINE int compress_c9(const void* input, int length, void* output,
                                  int maxout, uint32_t htab[], blosclz_state* state, const int tagged) {
-  return compress_impl(9, input, length, output, maxout, htab, state, tagged, 1);
+  return compress_impl(9, input, length, output, maxout, htab, state, tagged, 1, false);
 }
 
 BLOSCLZ_ALWAYS_INLINE int compress_dispatch(const int clevel, const void* input, int length,
@@ -1338,7 +1377,7 @@ BLOSCLZ_ALWAYS_INLINE int compress_dispatch(const int clevel, const void* input,
   if (clevel == 9) {
     return compress_c9(input, length, output, maxout, htab, state, tagged);
   }
-  return compress_impl(clevel, input, length, output, maxout, htab, state, tagged, 0);
+  return compress_impl(clevel, input, length, output, maxout, htab, state, tagged, 0, false);
 }
 
 #if defined(BLOSCLZ_BUILD_AVX2)
@@ -2133,9 +2172,30 @@ BLOSCLZ_ALWAYS_INLINE uint8_t *blosclz_copy_match_dispatch(
 }
 
 BLOSCLZ_NOINLINE const uint8_t *blosclz_decode_ext_len(
-    const uint8_t *ip, const uint8_t *ip_limit, int32_t *len_inout, int maxout) {
+    const uint8_t *ip, const uint8_t *ip_limit, int32_t *len_inout, int maxout, bool extended) {
   int32_t len = *len_inout;
   uint8_t code;
+
+  if (extended) {
+    if (len == 6) {
+      if (ip_limit - ip < 2) return NULL;
+      len += *ip++;
+      if (len > maxout) return NULL;
+    }
+    else {
+      len = 6 + 256;
+      int step;
+      do {
+        if (ip_limit - ip < 3) return NULL;
+        step = ip[0] | (ip[1] << 8);
+        if (len > maxout - step) return NULL;
+        len += step;
+        ip += 2;
+      } while (step == UINT16_MAX);
+    }
+    *len_inout = len;
+    return ip;
+  }
 
   while (ip_limit - ip >= 9) {
     uint64_t extensions;
@@ -2150,7 +2210,7 @@ BLOSCLZ_NOINLINE const uint8_t *blosclz_decode_ext_len(
     ip += 8;
   }
   do {
-    if (DECODE_UNLIKELY(ip + 1 >= ip_limit)) {
+    if (DECODE_UNLIKELY(ip_limit - ip < 2)) {
       return NULL;
     }
     code = *ip++;
@@ -2165,25 +2225,41 @@ BLOSCLZ_NOINLINE const uint8_t *blosclz_decode_ext_len(
   return ip;
 }
 
+BLOSCLZ_ALWAYS_INLINE const uint8_t* blosclz_extended_literal(const uint8_t* ip, const uint8_t* limit,
+                                                              uint8_t** op, uint8_t* op_limit) {
+  if (ip == limit) return NULL;
+  unsigned extra = *ip++;
+  if (extra == 255) {
+    if (limit - ip < 2) return NULL;
+    extra += ip[0] | (ip[1] << 8);
+    ip += 2;
+  }
+  size_t len = EXTENDED_COPY + extra;
+  if (len > (size_t)(limit - ip) || len > (size_t)(op_limit - *op)) return NULL;
+  memcpy(*op, ip, len);
+  *op += len;
+  return ip + len;
+}
+
 BLOSCLZ_NOINLINE int blosclz_decompress_tail(
     const uint8_t *ip, const uint8_t *ip_limit, uint8_t *op,
-    uint8_t *out_base, uint8_t *op_limit, int maxout, uint32_t ctrl) {
+    uint8_t *out_base, uint8_t *op_limit, int maxout, uint32_t ctrl, bool extended) {
   while (1) {
-    if (ctrl >= 32) {
+    if (ctrl >= (extended ? EXTENDED_COPY : MAX_COPY)) {
       // match
       int32_t len = (int32_t)(ctrl >> 5U) - 1;
       int32_t ofs = (int32_t)(ctrl & 31U) << 8U;
       uint8_t code;
       const uint8_t *ref;
 
-      if (len == 7 - 1) {
-        ip = blosclz_decode_ext_len(ip, ip_limit, &len, maxout);
+      if (len == 6 || (extended && len == 2)) {
+        ip = blosclz_decode_ext_len(ip, ip_limit, &len, maxout - 3, extended);
         if (BLOSCLZ_UNLIKELY(ip == NULL)) {
           return 0;
         }
       }
       else {
-        if (BLOSCLZ_UNLIKELY(ip + 1 >= ip_limit)) {
+        if (BLOSCLZ_UNLIKELY(ip_limit - ip < 2)) {
           return 0;
         }
       }
@@ -2193,28 +2269,34 @@ BLOSCLZ_NOINLINE int blosclz_decompress_tail(
 
       /* match from 16-bit distance: ofs == (31 << 8) && code == 255 iff ofs + code == MAX_DISTANCE */
       if (BLOSCLZ_UNLIKELY(ofs == MAX_DISTANCE)) {
-        if (ip + 1 >= ip_limit) {
+        if (ip_limit - ip < 2) {
           return 0;
         }
         ofs = (*ip++) << 8U;
         ofs += *ip++;
         ofs += MAX_DISTANCE;
       }
-      ref = op - ofs;
-
       if (BLOSCLZ_UNLIKELY(len > op_limit - op)) {
         return 0;
       }
 
-      if (BLOSCLZ_UNLIKELY(ref <= out_base)) {
+      if (BLOSCLZ_UNLIKELY(op - out_base <= ofs)) {
         return 0;
       }
 
-      if (BLOSCLZ_UNLIKELY(ip >= ip_limit)) break;
+      if (BLOSCLZ_UNLIKELY(ip >= ip_limit)) {
+        if (extended) return 0;
+        break;
+      }
       ctrl = *ip++;
-
-      ref--;
+      ref = op - ofs - 1;
       op = blosclz_copy_match_dispatch(op, ref, len, op_limit);
+    }
+    else if (extended && ctrl == EXTENDED_COPY - 1) {
+      ip = blosclz_extended_literal(ip, ip_limit, &op, op_limit);
+      if (!ip) return 0;
+      if (ip == ip_limit) break;
+      ctrl = *ip++;
     }
     else {
       // literal
@@ -2233,7 +2315,7 @@ BLOSCLZ_NOINLINE int blosclz_decompress_tail(
   return (int)(op - out_base);
 }
 
-static inline int blosclz_decompress_impl(const void* input, int length, void* output, int maxout) {
+BLOSCLZ_ALWAYS_INLINE int blosclz_decompress_impl(const void* input, int length, void* output, int maxout, bool extended) {
   const uint8_t* ip = (const uint8_t*)input;
   const uint8_t* ip_limit = ip + length;
   uint8_t* op = (uint8_t*)output;
@@ -2243,25 +2325,35 @@ static inline int blosclz_decompress_impl(const void* input, int length, void* o
   if (BLOSCLZ_UNLIKELY(length == 0)) {
     return 0;
   }
-  ctrl = (*ip++) & 31U;
+  const uint32_t copy = extended ? EXTENDED_COPY : MAX_COPY;
+  if (extended && (*ip & 0xc0) != EXTENDED_COPY) return 0;
+  ctrl = (*ip++) & (copy - 1);
 
-  /* Fused literal -> match fast loop with slack guarantees (39 B input, 65 B output). */
-  if (DECODE_LIKELY(length >= 40 && maxout >= 64)) {
-    const uint8_t* const ip_fast_limit = ip_limit - 38;
-    const uint8_t* const op_fast_limit = op_limit - 64;
+  /* Leave room for one full literal copy and the following match. */
+  if (DECODE_LIKELY(length >= (int)copy + 8 && maxout >= (int)copy + 32)) {
+    const uint8_t* const ip_fast_limit = ip_limit - (copy + 6);
+    const uint8_t* const op_fast_limit = op_limit - (copy + 32);
     while (ip < ip_fast_limit && op < op_fast_limit) {
-      if (ctrl < 32) {
+      if (ctrl < copy) {
+        if (extended && ctrl == EXTENDED_COPY - 1) {
+          ip = blosclz_extended_literal(ip, ip_limit, &op, op_limit);
+          if (!ip) return 0;
+          if (ip == ip_limit) return (int)(op - out_base);
+          ctrl = *ip++;
+          continue;
+        }
         uint32_t lit_len = ctrl + 1U;
-        memcpy(op, ip, 32);
+        memcpy(op, ip, copy);
         op += lit_len;
         ip += lit_len;
         ctrl = *ip++;
-        if (DECODE_UNLIKELY(ctrl < 32)) {
+        if (DECODE_UNLIKELY(ctrl < copy)) {
           continue;
         }
       }
-      /* At this point: ctrl >= 32, ip_limit - ip >= 6, op_limit - op >= 33. */
-      if (DECODE_LIKELY(ctrl < 224)) {
+      /* At this point: ctrl >= copy, ip_limit - ip >= 6, op_limit - op >= 33. */
+      // Blosc2LZ uses length codes 3 and 7 for long matches.
+      if (DECODE_LIKELY(extended ? (ctrl & 0x60) != 0x60 : ctrl < 224)) {
         int32_t len = (int32_t)(ctrl >> 5U) + 2;
         int32_t ofs = ((int32_t)(ctrl & 31U) << 8U) + *ip++;
         if (DECODE_UNLIKELY(ofs == MAX_DISTANCE)) {
@@ -2282,16 +2374,18 @@ static inline int blosclz_decompress_impl(const void* input, int length, void* o
         continue;
       }
 
-      /* Long match (ctrl >= 224): len >= 9 */
+      /* Long match: len >= 9 */
       {
         int32_t len = (int32_t)(ctrl >> 5U) - 1;
         int32_t ofs = (int32_t)(ctrl & 31U) << 8U;
         uint8_t code = *ip++;
         const uint8_t* ref;
 
-        len += code;
-        if (DECODE_UNLIKELY(code == 255)) {
-          ip = blosclz_decode_ext_len(ip, ip_limit, &len, maxout);
+        if (DECODE_LIKELY(extended ? len == 6 : code != 255)) {
+          len += code;
+        }
+        else {
+          ip = blosclz_decode_ext_len(ip - 1, ip_limit, &len, maxout - 3, extended);
           if (DECODE_UNLIKELY(ip == NULL)) {
             return 0;
           }
@@ -2305,7 +2399,7 @@ static inline int blosclz_decompress_impl(const void* input, int length, void* o
         ofs += code;
 
         if (DECODE_UNLIKELY(ofs == MAX_DISTANCE)) {
-          if (DECODE_UNLIKELY(ip + 1 >= ip_limit)) {
+          if (DECODE_UNLIKELY(ip_limit - ip < 2)) {
             return 0;
           }
           ofs = (((int32_t)ip[0] << 8U) | ip[1]) + MAX_DISTANCE;
@@ -2319,7 +2413,7 @@ static inline int blosclz_decompress_impl(const void* input, int length, void* o
         }
         ref = op - ofs - 1;
         if (DECODE_UNLIKELY(ip >= ip_limit)) {
-          return (int)(op - out_base);
+          return extended ? 0 : (int)(op - out_base);
         }
         ctrl = *ip++;
         op = blosclz_copy_match_dispatch(op, ref, len, op_limit);
@@ -2327,14 +2421,34 @@ static inline int blosclz_decompress_impl(const void* input, int length, void* o
     }
   }
 
-  return blosclz_decompress_tail(ip, ip_limit, op, out_base, op_limit, maxout, ctrl);
+  return blosclz_decompress_tail(ip, ip_limit, op, out_base, op_limit, maxout, ctrl, extended);
+}
+
+BLOSCLZ_ALWAYS_INLINE int compress_extended_dispatch(int clevel, const void* input, int length,
+                                                     void* output, int maxout, blosclz_state* state) {
+  if (clevel == 9) {
+    return compress_impl(9, input, length, output, maxout, state->htab, state, 0, 1, true);
+  }
+  if (state->tagged) {
+    return compress_impl(clevel, input, length, output, maxout, state->htab, state, 1, 0, true);
+  }
+  return compress_impl(clevel, input, length, output, maxout, state->htab, state, 0, 0, true);
 }
 
 #if defined(BLOSCLZ_BUILD_AVX2)
 
+int blosclz_compress_extended_avx2(int clevel, const void* input, int length,
+                                   void* output, int maxout, blosclz_state* state) {
+  return compress_extended_dispatch(clevel, input, length, output, maxout, state);
+}
+
+int blosclz_decompress_extended_avx2(const void* input, int length, void* output, int maxout) {
+  return blosclz_decompress_impl(input, length, output, maxout, true);
+}
+
 /* Exported AVX2 decompressor compiled in blosclz-avx2.c for runtime dispatch. */
 int blosclz_decompress_avx2(const void* input, int length, void* output, int maxout) {
-  return blosclz_decompress_impl(input, length, output, maxout);
+  return blosclz_decompress_impl(input, length, output, maxout, false);
 }
 
 #else /* !defined(BLOSCLZ_BUILD_AVX2) */
@@ -2370,7 +2484,23 @@ int blosclz_decompress(const void* input, int length, void* output, int maxout) 
     return blosclz_decompress_avx2(input, length, output, maxout);
   }
 #endif
-  return blosclz_decompress_impl(input, length, output, maxout);
+  return blosclz_decompress_impl(input, length, output, maxout, false);
+}
+
+int blosclz_compress_extended(int clevel, const void* input, int length,
+                              void* output, int maxout, blosclz_state* state) {
+#if defined(BLOSCLZ_AVX2_ENABLED) && !defined(__AVX2__)
+  if (blosc_cpu_has_avx2()) return blosclz_compress_extended_avx2(clevel, input, length, output, maxout, state);
+#endif
+  return compress_extended_dispatch(clevel, input, length, output, maxout, state);
+}
+
+int blosclz_decompress_extended(const void* input, int length, void* output, int maxout) {
+  if (length <= 0 || maxout <= 0) return 0;
+#if defined(BLOSCLZ_AVX2_ENABLED) && !defined(__AVX2__)
+  if (blosc_cpu_has_avx2()) return blosclz_decompress_extended_avx2(input, length, output, maxout);
+#endif
+  return blosclz_decompress_impl(input, length, output, maxout, true);
 }
 
 #endif /* !defined(BLOSCLZ_BUILD_AVX2) */
