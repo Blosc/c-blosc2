@@ -377,8 +377,10 @@ int msgpack_embed_store_serialize(const blosc2_embed_store* es, uint8_t** pout_b
     serial.buffer[serial.index] = (uint8_t)ARR_FIX_TAG | (uint8_t)2;
     serial.index += 1;
 
+    const embed_store_private* pes = priv_embed_store_private_const(es);
+
     // Serialize current offset
-    rc = s_msgpack_serializer_serialize_uint64(pserial, es->current_offset);
+    rc = s_msgpack_serializer_serialize_uint64(pserial, pes->current_offset);
     if (rc != 0) {
         BLOSC_TRACE_ERROR("Could not serialize current offset");
         s_msgpack_serializer_free_stack(pserial);
@@ -386,7 +388,7 @@ int msgpack_embed_store_serialize(const blosc2_embed_store* es, uint8_t** pout_b
     }
 
     // Serialize hash map
-    rc = s_msgpack_serializer_serialize_embed_store_map(pserial, &es->hm);
+    rc = s_msgpack_serializer_serialize_embed_store_map(pserial, &pes->hm);
     if (rc != 0) {
         BLOSC_TRACE_ERROR("Could not serialize EmbedStore's inner hash map");
         s_msgpack_serializer_free_stack(pserial);
@@ -633,7 +635,8 @@ int msgpack_embed_store_deserialize(const uint8_t* packed_buffer, size_t packed_
     assert(packed_buffer_size > 0);
     assert(es != NULL);
 
-    hash_map* map = &es->hm;
+    embed_store_private* pes = priv_embed_store_private(es);
+    hash_map* map = &pes->hm;
     size_t index = 0;
     size_t map_length = 0;
     if ((packed_buffer[index] & (uint8_t)ARR_FIX_TAG_MASK) != ARR_FIX_TAG || (packed_buffer[index] & (uint8_t)ARR_FIX_LEN_MASK) != (uint8_t)2 ) {
@@ -641,7 +644,7 @@ int msgpack_embed_store_deserialize(const uint8_t* packed_buffer, size_t packed_
         return BLOSC2_ERROR_INVALID_HEADER;
     }
     index += 1;
-    int rc = s_try_deserialize_uint(packed_buffer, &index, (size_t*)&es->current_offset);
+    int rc = s_try_deserialize_uint(packed_buffer, &index, (size_t*)&pes->current_offset);
     if (rc != 0) {
         BLOSC_TRACE_ERROR("Could not deserialize the current_offset");
         return rc;
@@ -769,7 +772,7 @@ static int s_v1_try_deserialize_embed_map(const uint8_t* packed, size_t* pindex,
         return rc;
     }
 
-    hash_map* map = &es->hm;
+    hash_map* map = &priv_embed_store_private(es)->hm;
     for (size_t i = 0; i < map_length; i+=1) {
         uint8_t* str = NULL; // Malloced string
         rc = s_try_deserialize_string(packed, &index, &str);
@@ -848,7 +851,7 @@ int msgpack_embed_store_deserialize_v1(const uint8_t* packed_buffer, blosc2_embe
     if (rc != 0) {
         // TODO: In case of failre, the map should be fred
     } else {
-        es->current_offset = current_offset;
+        priv_embed_store_private(es)->current_offset = current_offset;
     }
     return rc;
 }
@@ -879,6 +882,7 @@ int msgpack_validate_and_return_version(const uint8_t* packed, size_t packed_siz
 
     if ((packed[index] & (uint8_t)UINT_FIX_TAG_MASK) != UINT_FIX_TAG) {
         BLOSC_TRACE_ERROR("fixuint tag was expected");
+        return BLOSC2_ERROR_INVALID_PARAM;
     }
     int value = (int)(packed[index] & (uint8_t)UINT_FIX_VALUE_MASK);
     if (value <= 0) {

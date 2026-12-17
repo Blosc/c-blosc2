@@ -61,6 +61,7 @@
 
 #include <inttypes.h>
 #include <limits.h>
+#include <assert.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -1935,13 +1936,55 @@ int update_frame_len(blosc2_frame_s* frame, int64_t len) {
 
 
 int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
-  if (frame != NULL && frame->len == 0) {
+  assert(frame != NULL);
+  assert(schunk != NULL);
+  if (frame->len <= 0) {
     BLOSC_TRACE_ERROR("The trailer cannot be updated on empty frames.");
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  int16_t nvlmetalayers = schunk->nvlmetalayers;
+  if (nvlmetalayers < 0 || nvlmetalayers > BLOSC2_MAX_VLMETALAYERS) {
+    BLOSC_TRACE_ERROR("Invalid number of variable-length metalayers.");
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+
+  /* The index encodes its size as uint16; value offsets are int32. Check
+   * these format limits before allocating or modifying the backing frame.
+   * This also lets us allocate the complete trailer once, rather than grow
+   * it for every name and value. */
+  size_t index_size = 6;  // uint16 size field and map16 header
+  size_t total_size = FRAME_TRAILER_MINLEN + 10;
+  for (int i = 0; i < nvlmetalayers; i++) {
+    const blosc2_metalayer* meta = schunk->vlmetalayers[i];
+    if (meta == NULL || meta->name == NULL || meta->content_len < 0 ||
+        (meta->content_len > 0 && meta->content == NULL)) {
+      BLOSC_TRACE_ERROR("Invalid variable-length metalayer in trailer.");
+      return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    size_t name_len = strlen(meta->name);
+    if (name_len > BLOSC2_METALAYER_NAME_MAXLEN) {
+      BLOSC_TRACE_ERROR("Variable-length metalayer name is too long.");
+      return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    index_size += name_len + 6;  // fixstr key and int32 offset
+    size_t extra = name_len + 11 + (size_t)meta->content_len;  // plus bin32 value
+    if (index_size > UINT16_MAX || extra > INT32_MAX - total_size) {
+      BLOSC_TRACE_ERROR("Variable-length metalayers exceed the trailer format limits.");
+      return BLOSC2_ERROR_INVALID_PARAM;
+    }
+    total_size += extra;
   }
 
   // Create the trailer in msgpack (see the frame format document)
-  uint32_t trailer_len = FRAME_TRAILER_MINLEN;
-  uint8_t* trailer = (uint8_t*)calloc((size_t)trailer_len, 1);
+  uint32_t trailer_len = (uint32_t)total_size;
+  uint8_t* trailer = malloc(total_size);
+  int32_t* offtodata = nvlmetalayers > 0 ? malloc((size_t)nvlmetalayers * sizeof(int32_t)) : NULL;
+  if (trailer == NULL || (nvlmetalayers > 0 && offtodata == NULL)) {
+    BLOSC_TRACE_ERROR("Could not allocate frame trailer.");
+    free(trailer);
+    free(offtodata);
+    return BLOSC2_ERROR_MEMORY_ALLOC;
+  }
   uint8_t* ptrailer = trailer;
   *ptrailer = 0x90 + 4;  // fixarray with 4 elements
   ptrailer += 1;
@@ -1950,16 +1993,6 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   ptrailer += 1;
 
   int32_t current_trailer_len = (int32_t)(ptrailer - trailer);
-
-  // Now, deal with variable-length metalayers
-  int16_t nvlmetalayers = schunk->nvlmetalayers;
-  if (nvlmetalayers < 0 || nvlmetalayers > BLOSC2_MAX_METALAYERS) {
-    return -1;
-  }
-
-  // Make space for the header of metalayers (array marker, size, map of offsets)
-  trailer = realloc(trailer, (size_t) current_trailer_len + 1 + 1 + 2 + 1 + 2);
-  ptrailer = trailer + current_trailer_len;
 
   // The msgpack header for the metalayers (array_marker, size, map of offsets, list of metalayers)
   *ptrailer = 0x90 + 3;  // array with 3 elements
@@ -1977,20 +2010,10 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   to_big(ptrailer, &nvlmetalayers, sizeof(nvlmetalayers));
   ptrailer += sizeof(nvlmetalayers);
   current_trailer_len = (int32_t)(ptrailer - trailer);
-  int32_t *offtodata = malloc(nvlmetalayers * sizeof(int32_t));
   for (int nvlmetalayer = 0; nvlmetalayer < nvlmetalayers; nvlmetalayer++) {
-    if (frame == NULL) {
-      return -1;
-    }
     blosc2_metalayer *vlmetalayer = schunk->vlmetalayers[nvlmetalayer];
     uint8_t name_len = (uint8_t) strlen(vlmetalayer->name);
-    trailer = realloc(trailer, (size_t)current_trailer_len + 1 + name_len + 1 + 4);
-    ptrailer = trailer + current_trailer_len;
     // Store the vlmetalayer
-    if (name_len >= (1U << 5U)) {  // metalayer strings cannot be longer than 32 bytes
-      free(offtodata);
-      return -1;
-    }
     *ptrailer = (uint8_t)0xa0 + name_len;  // str
     ptrailer += 1;
     memcpy(ptrailer, vlmetalayer->name, name_len);
@@ -2003,21 +2026,15 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
     current_trailer_len += 1 + name_len + 1 + 4;
   }
   int32_t tsize2 = (int32_t)(ptrailer - trailer);
-  if (tsize2 != current_trailer_len) {  // sanity check
-    return -1;
-  }
+  assert(tsize2 == current_trailer_len);
 
   // Map size + int16 size
-  if ((uint32_t) (tsize2 - tsize) >= (1U << 16U)) {
-    return -1;
-  }
+  assert((size_t)(tsize2 - tsize) == index_size);
   uint16_t map_size = (uint16_t) (tsize2 - tsize);
   to_big(trailer + 4, &map_size, sizeof(map_size));
 
-  // Make space for an (empty) array
+  // Store the array of values.
   tsize = (int32_t)(ptrailer - trailer);
-  trailer = realloc(trailer, (size_t) tsize + 2 + 1 + 2);
-  ptrailer = trailer + tsize;
 
   // Now, store the values in an array
   *ptrailer = 0xdc;  // array 16 with N elements
@@ -2026,18 +2043,15 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   ptrailer += sizeof(nvlmetalayers);
   current_trailer_len = (int32_t)(ptrailer - trailer);
   for (int nvlmetalayer = 0; nvlmetalayer < nvlmetalayers; nvlmetalayer++) {
-    if (frame == NULL) {
-      return -1;
-    }
     blosc2_metalayer *vlmetalayer = schunk->vlmetalayers[nvlmetalayer];
-    trailer = realloc(trailer, (size_t)current_trailer_len + 1 + 4 + vlmetalayer->content_len);
-    ptrailer = trailer + current_trailer_len;
     // Store the serialized contents for this vlmetalayer
     *ptrailer = 0xc6;  // bin32
     ptrailer += 1;
     to_big(ptrailer, &(vlmetalayer->content_len), sizeof(vlmetalayer->content_len));
     ptrailer += 4;
-    memcpy(ptrailer, vlmetalayer->content, vlmetalayer->content_len);  // buffer, no need to swap
+    if (vlmetalayer->content_len > 0) {
+      memcpy(ptrailer, vlmetalayer->content, vlmetalayer->content_len);  // buffer, no need to swap
+    }
     ptrailer += vlmetalayer->content_len;
     // Update the offset now that we know it
     to_big(trailer + offtodata[nvlmetalayer], &current_trailer_len, sizeof(current_trailer_len));
@@ -2045,13 +2059,9 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   }
   free(offtodata);
   tsize = (int32_t)(ptrailer - trailer);
-  if (tsize != current_trailer_len) {  // sanity check
-    return -1;
-  }
+  assert(tsize == current_trailer_len);
 
-  trailer = realloc(trailer, (size_t)current_trailer_len + 23);
-  ptrailer = trailer + current_trailer_len;
-  trailer_len = (ptrailer - trailer) + 23;
+  assert((size_t)current_trailer_len + 23 == total_size);
 
   // Trailer length
   *ptrailer = 0xce;  // uint32
@@ -2074,6 +2084,8 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   // Sanity check
   ptrdiff_t actual_trailer_len = ptrailer - trailer;
   if (actual_trailer_len < 0 || (uint64_t)actual_trailer_len != (uint64_t)trailer_len) {
+    BLOSC_TRACE_ERROR("Inconsistent serialized trailer length.");
+    free(trailer);
     return BLOSC2_ERROR_DATA;
   }
 
@@ -2090,6 +2102,7 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
                             frame->schunk->storage->io);
   if (ret < 0) {
     BLOSC_TRACE_ERROR("Unable to get meta info from frame.");
+    free(trailer);
     return ret;
   }
 
@@ -2097,24 +2110,27 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
 
   if (trailer_offset < BLOSC_EXTENDED_HEADER_LENGTH) {
     BLOSC_TRACE_ERROR("Unable to get trailer offset in frame.");
+    free(trailer);
     return BLOSC2_ERROR_READ_BUFFER;
   }
 
   blosc2_io_cb *io_cb = blosc2_get_io_cb(frame->schunk->storage->io->id);
   if (io_cb == NULL) {
     BLOSC_TRACE_ERROR("Error getting the input/output API");
+    free(trailer);
     return BLOSC2_ERROR_PLUGIN_IO;
   }
   // Update the trailer.  As there are no internal offsets to the trailer section,
   // and it is always at the end of the frame, we can just write (or overwrite) it
   // at the end of the frame.
   if (frame->cframe != NULL) {
-    frame->cframe = realloc(frame->cframe, (size_t)(trailer_offset + trailer_len));
-    if (frame->cframe == NULL) {
+    uint8_t* resized = realloc(frame->cframe, (size_t)(trailer_offset + trailer_len));
+    if (resized == NULL) {
       BLOSC_TRACE_ERROR("Cannot realloc space for the frame.");
       free(trailer);
       return BLOSC2_ERROR_MEMORY_ALLOC;
     }
+    frame->cframe = resized;
     memcpy(frame->cframe + trailer_offset, trailer, trailer_len);
   }
   else {
