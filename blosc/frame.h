@@ -54,6 +54,14 @@
 
 #define FRAME_FILTER_PIPELINE_MAX (8)  // the maximum number of filters that can be stored in header
 
+// Reserved metalayer holding the wrapper identity (and, at the crypto milestone, the key id
+// and salt).  It is authored by the library and the public meta API refuses this name.
+#define BLOSC2_CRYPTO_METALAYER "b2crypto"
+// Content: byte 0 = content version, byte 1 = outer codec id.  Until this branch merges, the
+// layout can still change freely (nothing persisted), so no content-version bump is needed.
+#define BLOSC2_CRYPTO_METALAYER_VERSION 1
+#define BLOSC2_CRYPTO_METALAYER_MINLEN 2
+
 #define FRAME_TRAILER_VERSION_BETA2 (0U)  // for beta.2 and former
 #define FRAME_TRAILER_VERSION (1U)        // can be up to 127
 
