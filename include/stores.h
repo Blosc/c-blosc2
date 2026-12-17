@@ -449,6 +449,10 @@ BLOSC_EXPORT int blosc2_embed_store_open_offset_udio(blosc2_embed_store** estore
  *
  * It is serialized to msgpack and written to the `estore_metadata` vlmeta. Call it after
  * set/remove so changes survive reopening; it can be called more than once.
+ * A writable V1 store is upgraded to V2: the index is written first, then the
+ * fixed-size `b2embed` version marker is updated. If writing the index fails,
+ * the marker is not updated. The two writes are not transactional: a failure
+ * updating the marker may leave an inconsistent store. Read-only flush is a no-op.
  *
  * @param estore Store to flush.
  * @return BLOSC2_ERROR_SUCCESS on success, a negative error code on failure.

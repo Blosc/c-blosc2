@@ -619,12 +619,45 @@ int blosc2_embed_store_flush(blosc2_embed_store* estore) {
         BLOSC_TRACE_ERROR("es cannot be equal to NULL");
         return BLOSC2_ERROR_NULL_POINTER;
     }
+    if (priv_embed_store_private(estore)->mode == BLOSC2_STORE_OPEN_MODE_RDONLY) {
+        return BLOSC2_ERROR_SUCCESS;
+    }
+
+    int version = blosc2_embed_store_get_version(estore);
+    if (version < 0) return version;
+    if (version != B2_ES_V1 && version != B2_ES_V2) {
+        BLOSC_TRACE_ERROR("Cannot flush an unsupported EmbedStore version");
+        return BLOSC2_ERROR_INVALID_PARAM;
+    }
+
+    /* Prepare and validate the fixed-size marker before changing the index.
+       meta_update() does not report an error when the new content is too large. */
+    uint8_t* version_buffer = NULL;
+    size_t version_buffer_size = 0;
+    int rc;
+    if (version != B2_ES_V2) {
+        rc = msgpack_container_serialize_version(B2_ES_V2, &version_buffer, &version_buffer_size);
+        if (rc < 0) return rc;
+        int meta_index = blosc2_meta_exists(estore->schunk, s_meta_key_version);
+        if (meta_index < 0 ||
+            (size_t)estore->schunk->metalayers[meta_index]->content_len != version_buffer_size) {
+            BLOSC_TRACE_ERROR("The EmbedStore version marker cannot be updated in place");
+            free(version_buffer);
+            return meta_index < 0 ? meta_index : BLOSC2_ERROR_INVALID_PARAM;
+        }
+    }
+
     uint8_t* packed_buffer = NULL;
     size_t packed_buffer_size = 0;
-    int rc = msgpack_embed_store_serialize(estore, &packed_buffer, &packed_buffer_size );
+    rc = msgpack_embed_store_serialize(estore, &packed_buffer, &packed_buffer_size );
     if (rc != 0) {
         BLOSC_TRACE_ERROR("Could not serialize embed store in blosc2_embed_store_close");
-        return rc;
+        goto cleanup;
+    }
+    if (packed_buffer_size > INT32_MAX) {
+        BLOSC_TRACE_ERROR("The serialized EmbedStore index is too large");
+        rc = BLOSC2_ERROR_INVALID_PARAM;
+        goto cleanup;
     }
 
     rc = blosc2_vlmeta_exists(estore->schunk, s_vlmeta_key_msgpack_dict);
@@ -634,7 +667,7 @@ int blosc2_embed_store_flush(blosc2_embed_store* estore) {
         if (rc < 0) {
             BLOSC_TRACE_ERROR("Could not update the vlmeta layer with key '%s'", s_vlmeta_key_msgpack_dict);
         }
-    } else {
+    } else if (rc == BLOSC2_ERROR_NOT_FOUND) {
         // It does not exist
         rc = blosc2_vlmeta_add(estore->schunk, s_vlmeta_key_msgpack_dict, packed_buffer, (int32_t)packed_buffer_size, NULL);
         if (rc < 0) {
@@ -642,11 +675,20 @@ int blosc2_embed_store_flush(blosc2_embed_store* estore) {
         }
     }
 
-    free(packed_buffer);
-    if (rc >= 0) {
-        return BLOSC2_ERROR_SUCCESS;
+    /* Publish the V2 marker only after the V2 index was successfully written.
+       I/O failure here is reported; the two writes are not transactional. */
+    if (rc >= 0 && version_buffer != NULL) {
+        rc = blosc2_meta_update(estore->schunk, s_meta_key_version,
+                               version_buffer, (int32_t)version_buffer_size);
+        if (rc < 0) {
+            BLOSC_TRACE_ERROR("Could not update the EmbedStore version marker");
+        }
     }
-    return rc;
+
+cleanup:
+    free(packed_buffer);
+    free(version_buffer);
+    return rc < 0 ? rc : BLOSC2_ERROR_SUCCESS;
 }
 
 int64_t blosc2_embed_store_to_file(blosc2_embed_store* estore, const uint8_t* urlpath) {
