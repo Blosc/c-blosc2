@@ -1,3 +1,15 @@
+/*********************************************************************
+  Blosc - Blocked Shuffling and Compression Library
+
+  Copyright (c) 2026  Blosc Development Team <blosc@blosc.org>
+  https://blosc.org
+  License: BSD 3-Clause (see LICENSE.txt)
+
+  See LICENSE.txt for details about copyright and rights to use.
+
+  Benchmark for TreeStore functionality
+**********************************************************************/
+
 #include <blosc2.h>
 #include <stores.h>
 
