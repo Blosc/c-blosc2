@@ -419,8 +419,9 @@ static char* test_serialize_embed_store() {
             .length = 10
         }
     };
+    embed_store_private* es_private = priv_embed_store_private(es);
     for (size_t i = 0; i < KEYS_LENGTH; i+=1) {
-        hash_map_set(&es->hm, keys[i], &val);
+        hash_map_set(&es_private->hm, keys[i], &val);
     }
 
     uint8_t* packed_buffer = NULL;
@@ -442,11 +443,12 @@ static char* test_serialize_matches_fixture() {
     blosc2_embed_store* fixture = NULL;
     int rc = blosc2_embed_store_new(&fixture, NULL, s_default_chunksize, s_default_blocksize);
     mu_assert("ERROR: Could not create the fixture store", rc == 0);
+    embed_store_private* fixture_private = priv_embed_store_private(fixture);
 
     rc = msgpack_embed_store_deserialize(packed, packed_size, fixture);
     //s_print_embed_store(fixture);
     mu_assert("ERROR: Could not deserialize the fixture", rc == 0);
-    mu_assert("ERROR: The fixture's current_offset should be 100", fixture->current_offset == 100);
+    mu_assert("ERROR: The fixture's current_offset should be 100", fixture_private->current_offset == 100);
 
     uint8_t* out_buffer = NULL;
     size_t out_size = 0;
@@ -459,21 +461,22 @@ static char* test_serialize_matches_fixture() {
     blosc2_embed_store* roundtrip = NULL;
     rc = blosc2_embed_store_new(&roundtrip, NULL, s_default_chunksize, s_default_blocksize);
     mu_assert("ERROR: Could not create the roundtrip store", rc == 0);
+    embed_store_private* roundtrip_private = priv_embed_store_private(roundtrip);
     rc = msgpack_embed_store_deserialize(out_buffer, out_size, roundtrip);
     free(out_buffer);
     mu_assert("ERROR: Could not deserialize the re-serialized buffer", rc == 0);
 
     mu_assert("ERROR: current_offset does not match the fixture",
-              roundtrip->current_offset == fixture->current_offset);
+              roundtrip_private->current_offset == fixture_private->current_offset);
     mu_assert("ERROR: The number of keys does not match the fixture",
-              roundtrip->hm.length == fixture->hm.length);
+              roundtrip_private->hm.length == fixture_private->hm.length);
 
     blosc2_embed_store_iter* iter = blosc2_embed_store_iter_new(fixture);
     mu_assert("ERROR: Could not allocate an iterator over the fixture", iter != NULL);
     while (blosc2_embed_store_iter_next(iter)) {
         const uint8_t* key = blosc2_embed_store_iter_get_key(iter);
-        b2_es_value* expected = (b2_es_value*)hash_map_get(&fixture->hm, key);
-        b2_es_value* obtained = (b2_es_value*)hash_map_get(&roundtrip->hm, key);
+        b2_es_value* expected = (b2_es_value*)hash_map_get(&fixture_private->hm, key);
+        b2_es_value* obtained = (b2_es_value*)hash_map_get(&roundtrip_private->hm, key);
         mu_assert("ERROR: A key from the fixture is missing in the re-serialized buffer", obtained != NULL);
         mu_assert("ERROR: Diverging tags found, they should be equal", expected->tag == obtained->tag);
         if (expected->tag == BLOSC2_STORE_VALUE_SCHUNK) {
@@ -514,6 +517,16 @@ static char* test_serialize_version() {
     //s_write_msgpack("wrote.msgpack", packed_buffer, packed_size);
     rc = msgpack_validate_and_return_version(packed_buffer, packed_size);
     mu_assert("ERROR: Could not validate version serializer", rc > 0);
+    uint8_t* v2 = NULL;
+    size_t v2_size = 0;
+    mu_assert("ERROR: Could not serialize V2 marker",
+              msgpack_container_serialize_version(2, &v2, &v2_size) == 0);
+    mu_assert("ERROR: V1 and V2 fixed markers must have equal sizes", packed_size == v2_size);
+    mu_assert("ERROR: V2 marker is invalid", msgpack_validate_and_return_version(v2, v2_size) == 2);
+    free(v2);
+    packed_buffer[packed_size - 1] = 0xff; // Negative fixint, not an unsigned version.
+    rc = msgpack_validate_and_return_version(packed_buffer, packed_size);
+    mu_assert("ERROR: Malformed version should be rejected", rc == BLOSC2_ERROR_INVALID_PARAM);
     free(packed_buffer);
     return NULL;
 }
@@ -623,6 +636,44 @@ static char* test_embed_store_from_schunk_errors() {
 
     blosc2_schunk_free(no_meta);
     blosc2_schunk_free(bad_typesize);
+    return NULL;
+}
+
+static char* test_embed_store_from_schunk_index_validation() {
+    blosc2_schunk* schunk = s_make_plain_schunk(1);
+    mu_assert("ERROR: Could not create a backing SChunk", schunk != NULL);
+
+    uint8_t* version = NULL;
+    size_t version_size = 0;
+    int rc = msgpack_container_serialize_version(3, &version, &version_size);
+    mu_assert("ERROR: Could not serialize version", rc == 0);
+    rc = blosc2_meta_add(schunk, "b2embed", version, (int32_t)version_size);
+    mu_assert("ERROR: Could not add b2embed", rc >= 0);
+
+    blosc2_embed_store* opened = NULL;
+    rc = blosc2_embed_store_from_schunk(&opened, schunk, false);
+    mu_assert("ERROR: An unsupported version should fail even without an index",
+              rc == BLOSC2_ERROR_INVALID_PARAM && opened == NULL);
+
+    version[version_size - 1] = 2;
+    rc = blosc2_meta_update(schunk, "b2embed", version, (int32_t)version_size);
+    free(version);
+    mu_assert("ERROR: Could not update b2embed", rc >= 0);
+
+    rc = blosc2_embed_store_from_schunk(&opened, schunk, true);
+    mu_assert("ERROR: A missing index should open as empty",
+              rc == 0 && blosc2_embed_store_get_length(opened) == 0);
+    blosc2_embed_store_free(opened);
+
+    uint8_t invalid_index[] = {0xc0}; // MessagePack nil, not an EmbedStore index.
+    rc = blosc2_vlmeta_add(schunk, "estore_metadata", invalid_index, sizeof(invalid_index), NULL);
+    mu_assert("ERROR: Could not add an invalid index", rc >= 0);
+
+    rc = blosc2_embed_store_from_schunk(&opened, schunk, true);
+    mu_assert("ERROR: A malformed copied index should fail", rc < 0 && opened == NULL);
+    rc = blosc2_embed_store_from_schunk(&opened, schunk, false);
+    mu_assert("ERROR: A malformed borrowed index should fail", rc < 0 && opened == NULL);
+    blosc2_schunk_free(schunk);
     return NULL;
 }
 
@@ -773,6 +824,251 @@ static char* test_mmap(void) {
     return NULL;
 }
 
+static int s_copy_v1_store(const char* path) {
+    FILE* source = fopen((const char*)embed_store_v1, "rb");
+    if (source == NULL) return BLOSC2_ERROR_FILE_OPEN;
+    FILE* destination = fopen(path, "wb");
+    if (destination == NULL) {
+        fclose(source);
+        return BLOSC2_ERROR_FILE_OPEN;
+    }
+    uint8_t bytes[4096];
+    size_t count;
+    int rc = 0;
+    while ((count = fread(bytes, 1, sizeof(bytes), source)) > 0) {
+        if (fwrite(bytes, 1, count, destination) != count) {
+            rc = BLOSC2_ERROR_FILE_WRITE;
+            break;
+        }
+    }
+    if (ferror(source)) rc = BLOSC2_ERROR_FILE_READ;
+    fclose(source);
+    if (fclose(destination) != 0) rc = BLOSC2_ERROR_FILE_WRITE;
+    return rc;
+}
+
+static bool s_same_compressed_chunks(blosc2_schunk* first, blosc2_schunk* second) {
+    if (first->nchunks != second->nchunks || first->nbytes != second->nbytes) return false;
+    for (int64_t i = 0; i < first->nchunks; i++) {
+        uint8_t *a = NULL, *b = NULL;
+        bool free_a = false, free_b = false;
+        int a_len = blosc2_schunk_get_chunk(first, i, &a, &free_a);
+        int b_len = blosc2_schunk_get_chunk(second, i, &b, &free_b);
+        bool equal = a_len > 0 && a_len == b_len && memcmp(a, b, (size_t)a_len) == 0;
+        if (free_a) free(a);
+        if (free_b) free(b);
+        if (!equal) return false;
+    }
+    return true;
+}
+
+static char* test_embed_store_flush_upgrades_v1(void) {
+    const char* path = "test_embed_store_upgrade.b2e";
+    for (int mmap = 0; mmap < 2; mmap++) {
+        remove(path);
+        mu_assert("ERROR: Could not copy V1 fixture", s_copy_v1_store(path) == 0);
+        blosc2_io upgrade_io = BLOSC2_IO_DEFAULTS;
+        blosc2_stdio_mmap mapping = BLOSC2_STDIO_MMAP_DEFAULTS;
+        if (mmap) {
+            mapping.mode = "r+";
+            mapping.needs_free = false;
+            upgrade_io.id = BLOSC2_IO_FILESYSTEM_MMAP;
+            upgrade_io.params = &mapping;
+        }
+        mu_assert("ERROR: Could not open V1 for migration",
+                  blosc2_embed_store_open_udio(&es, (const uint8_t*)path,
+                      BLOSC2_STORE_OPEN_MODE_RDWR, &upgrade_io) == 0);
+        mu_assert("ERROR: Opening V1 must not change its version", blosc2_embed_store_get_version(es) == 1);
+        blosc2_store_value remote = {0};
+        blosc2_store_value_set_remote(&remote, (uint8_t*)"https://example.invalid", (uint8_t*)"new", false);
+        mu_assert("ERROR: Could not add a remote entry",
+                  blosc2_embed_store_set(es, (const uint8_t*)"/new_remote", &remote) == 0);
+        mu_assert("ERROR: Could not remove a V1 entry", blosc2_embed_store_remove(es, s_V1[0]) == 0);
+        mu_assert("ERROR: V1 migration flush failed", blosc2_embed_store_flush(es) == 0);
+        mu_assert("ERROR: Flush left the V1 version marker", blosc2_embed_store_get_version(es) == 2);
+        mu_assert("ERROR: Repeated V2 flush failed", blosc2_embed_store_flush(es) == 0);
+        s_tear_down();
+
+        mu_assert("ERROR: Could not reopen migrated V2",
+                  blosc2_embed_store_open(&es, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+        mu_assert("ERROR: Migration did not persist V2", blosc2_embed_store_get_version(es) == 2);
+        mu_assert("ERROR: Migration lost entries", blosc2_embed_store_get_length(es) == s_V1_length);
+        mu_assert("ERROR: Removed V1 entry reappeared", !blosc2_embed_store_contains_key(es, s_V1[0]));
+        blosc2_store_value restored = {0};
+        mu_assert("ERROR: Migration lost remote entry",
+                  blosc2_embed_store_get(es, (const uint8_t*)"/new_remote", &restored) == 0);
+        mu_assert("ERROR: Migration changed remote descriptor",
+                  restored.tag == BLOSC2_STORE_VALUE_REMOTE &&
+                  strcmp((char*)restored.remote.path, "new") == 0);
+        blosc2_store_value_free(&restored);
+        blosc2_embed_store* original = NULL;
+        mu_assert("ERROR: Could not open original V1",
+                  blosc2_embed_store_open(&original, embed_store_v1, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+        mu_assert("ERROR: Migration changed compressed data chunks",
+                  s_same_compressed_chunks(original->schunk, es->schunk));
+        blosc2_embed_store_free(original);
+        s_tear_down();
+        remove(path);
+    }
+    return NULL;
+}
+
+static char* test_embed_store_flush_v1_empty_and_missing_index(void) {
+    const char* path = "test_embed_store_upgrade_empty.b2e";
+    for (int missing_index = 0; missing_index < 2; missing_index++) {
+        remove(path);
+        mu_assert("ERROR: Could not copy V1 fixture", s_copy_v1_store(path) == 0);
+        mu_assert("ERROR: Could not open empty migration store",
+                  blosc2_embed_store_open(&es, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+        for (size_t i = 0; i < s_V1_length; i++) {
+            mu_assert("ERROR: Could not empty V1 index", blosc2_embed_store_remove(es, s_V1[i]) == 0);
+        }
+        if (missing_index) {
+            mu_assert("ERROR: Could not remove V1 index vlmeta",
+                      blosc2_vlmeta_delete(es->schunk, "estore_metadata") >= 0);
+        }
+        mu_assert("ERROR: Empty V1 migration failed", blosc2_embed_store_flush(es) == 0);
+        s_tear_down();
+        mu_assert("ERROR: Could not reopen empty migrated store",
+                  blosc2_embed_store_open(&es, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+        mu_assert("ERROR: Empty migration is not V2", blosc2_embed_store_get_version(es) == 2);
+        mu_assert("ERROR: Empty migration restored removed entries", blosc2_embed_store_get_length(es) == 0);
+        s_tear_down();
+        remove(path);
+    }
+    return NULL;
+}
+
+static char* test_embed_store_flush_v1_readonly(void) {
+    mu_assert("ERROR: Could not open read-only V1",
+              blosc2_embed_store_open(&es, embed_store_v1, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
+    uint8_t *before = NULL, *after = NULL;
+    int32_t before_len = 0, after_len = 0;
+    mu_assert("ERROR: Could not read original V1 index",
+              blosc2_vlmeta_get(es->schunk, "estore_metadata", &before, &before_len) >= 0);
+    mu_assert("ERROR: Read-only flush failed", blosc2_embed_store_flush(es) == 0);
+    mu_assert("ERROR: Read-only flush changed version", blosc2_embed_store_get_version(es) == 1);
+    mu_assert("ERROR: Could not read V1 index after read-only flush",
+              blosc2_vlmeta_get(es->schunk, "estore_metadata", &after, &after_len) >= 0);
+    mu_assert("ERROR: Read-only flush changed index",
+              before_len == after_len && memcmp(before, after, (size_t)before_len) == 0);
+    free(before);
+    free(after);
+    return NULL;
+}
+
+static blosc2_io_cb s_upgrade_stdio;
+static int s_upgrade_writes;
+static int s_upgrade_versions[32];
+static int s_upgrade_fail;
+static bool s_upgrade_record;
+
+static int64_t s_upgrade_write(const void* ptr, int64_t size, int64_t nitems,
+                               int64_t position, void* stream) {
+    if (s_upgrade_record) {
+        int index = blosc2_meta_exists(es->schunk, "b2embed");
+        blosc2_metalayer* marker = es->schunk->metalayers[index];
+        int version = marker->content[marker->content_len - 1];
+        if (s_upgrade_writes < 32) s_upgrade_versions[s_upgrade_writes] = version;
+        s_upgrade_writes++;
+        if ((s_upgrade_fail == 1 && s_upgrade_writes == 1) ||
+            (s_upgrade_fail == 2 && version == 2)) {
+            return 0;
+        }
+    }
+    return s_upgrade_stdio.write(ptr, size, nitems, position, stream);
+}
+
+static char* test_embed_store_flush_v1_write_order_and_errors(void) {
+    s_upgrade_stdio = *blosc2_get_io_cb(BLOSC2_IO_FILESYSTEM);
+    blosc2_io_cb callback = s_upgrade_stdio;
+    callback.id = 245;
+    callback.name = "embed-upgrade-test";
+    callback.write = s_upgrade_write;
+    mu_assert("ERROR: Could not register upgrade test I/O", blosc2_register_io_cb(&callback) == 0);
+    const char* path = "test_embed_store_upgrade_io.b2e";
+    for (int scenario = 0; scenario < 6; scenario++) {
+        int failure = scenario % 3;
+        remove(path);
+        mu_assert("ERROR: Could not copy V1 fixture", s_copy_v1_store(path) == 0);
+        blosc2_io upgrade_io = BLOSC2_IO_DEFAULTS;
+        upgrade_io.id = callback.id;
+        mu_assert("ERROR: Could not open migration test I/O",
+                  blosc2_embed_store_open_udio(&es, (const uint8_t*)path,
+                      BLOSC2_STORE_OPEN_MODE_RDWR, &upgrade_io) == 0);
+        if (scenario >= 3) {
+            mu_assert("ERROR: Could not exercise the missing-index add path",
+                      blosc2_vlmeta_delete(es->schunk, "estore_metadata") >= 0);
+        }
+        s_upgrade_writes = 0;
+        s_upgrade_fail = failure;
+        s_upgrade_record = true;
+        int rc = blosc2_embed_store_flush(es);
+        s_upgrade_record = false;
+        mu_assert("ERROR: Flush did not exercise the backing writer", s_upgrade_writes > 0);
+        if (failure == 1) {
+            mu_assert("ERROR: Flush ignored the vlmeta write error", rc < 0);
+            mu_assert("ERROR: Failed vlmeta write changed version", blosc2_embed_store_get_version(es) == 1);
+            for (int i = 0; i < s_upgrade_writes && i < 32; i++) {
+                mu_assert("ERROR: Marker update attempted after vlmeta failure", s_upgrade_versions[i] == 1);
+            }
+        } else {
+            mu_assert("ERROR: Unexpected migration write count", s_upgrade_writes >= 2 && s_upgrade_writes < 32);
+            for (int i = 0; i < s_upgrade_writes - 1; i++) {
+                mu_assert("ERROR: Marker updated before the vlmeta writes finished", s_upgrade_versions[i] == 1);
+            }
+            mu_assert("ERROR: Final write did not publish V2", s_upgrade_versions[s_upgrade_writes - 1] == 2);
+            if (failure == 2) {
+                mu_assert("ERROR: Flush ignored the marker write error", rc < 0);
+            } else {
+                mu_assert("ERROR: Marker update failed with normal I/O", rc == 0);
+                int migration_writes = s_upgrade_writes;
+                s_upgrade_writes = 0;
+                s_upgrade_record = true;
+                rc = blosc2_embed_store_flush(es);
+                s_upgrade_record = false;
+                mu_assert("ERROR: Repeated V2 flush failed", rc == 0);
+                mu_assert("ERROR: V2 flush unnecessarily rewrote its marker",
+                          s_upgrade_writes == migration_writes - 1);
+            }
+        }
+        s_tear_down();
+        remove(path);
+    }
+    return NULL;
+}
+
+static char* test_embed_store_flush_validates_marker_before_index(void) {
+    const char* path = "test_embed_store_upgrade_invalid.b2e";
+    remove(path);
+    mu_assert("ERROR: Could not copy V1 fixture", s_copy_v1_store(path) == 0);
+    mu_assert("ERROR: Could not open invalid marker test",
+              blosc2_embed_store_open(&es, (const uint8_t*)path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
+    uint8_t *before = NULL, *after = NULL;
+    int32_t before_len = 0, after_len = 0;
+    mu_assert("ERROR: Could not read V1 index",
+              blosc2_vlmeta_get(es->schunk, "estore_metadata", &before, &before_len) >= 0);
+    int index = blosc2_meta_exists(es->schunk, "b2embed");
+    blosc2_metalayer* marker = es->schunk->metalayers[index];
+    marker->content_len--;
+    int rc = blosc2_embed_store_flush(es);
+    marker->content_len++;
+    mu_assert("ERROR: Flush accepted an incompatible fixed marker size", rc < 0);
+    marker->content[marker->content_len - 1] = 3;
+    rc = blosc2_embed_store_flush(es);
+    marker->content[marker->content_len - 1] = 1;
+    mu_assert("ERROR: Flush accepted an unsupported version", rc < 0);
+    mu_assert("ERROR: Could not read index after failed preflight",
+              blosc2_vlmeta_get(es->schunk, "estore_metadata", &after, &after_len) >= 0);
+    mu_assert("ERROR: Invalid marker changed the index",
+              before_len == after_len && memcmp(before, after, (size_t)before_len) == 0);
+    free(before);
+    free(after);
+    s_tear_down();
+    remove(path);
+    return NULL;
+}
+
 static char* s_run_tests(void) {
     RUN_TEST(test_embed_store_new);
     RUN_TEST(test_embed_store_set);
@@ -789,10 +1085,16 @@ static char* s_run_tests(void) {
     RUN_TEST(test_serialize_version);
     RUN_TEST(test_deserialize_embed_store_v1_from_file);
     RUN_TEST(test_embed_store_from_schunk_errors);
+    RUN_TEST(test_embed_store_from_schunk_index_validation);
     RUN_TEST(test_embed_store_from_schunk_v2);
     RUN_TEST(test_embed_store_from_schunk_v1);
     RUN_TEST(test_embed_store_from_schunk_ownership);
     RUN_TEST(test_mmap);
+    RUN_TEST(test_embed_store_flush_upgrades_v1);
+    RUN_TEST(test_embed_store_flush_v1_empty_and_missing_index);
+    RUN_TEST(test_embed_store_flush_v1_readonly);
+    RUN_TEST(test_embed_store_flush_v1_write_order_and_errors);
+    RUN_TEST(test_embed_store_flush_validates_marker_before_index);
 
     return NULL;
 }

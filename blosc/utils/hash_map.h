@@ -43,6 +43,7 @@ typedef struct {
 // TODO: Check that value_size cannot create unaligned members in hash_map.values
 // NOTE: free_value can be NULL
 int hash_map_init(hash_map* hm, size_t value_size, cb_free_value free_value);
+int hash_map_init_with_capacity(hash_map* hm, size_t value_size, size_t initial_bucket_capacity, cb_free_value free_value);
 
 // NOTE: free_value can be NULL
 int hash_map_new(hash_map** phm, size_t value_size, cb_free_value);
