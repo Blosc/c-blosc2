@@ -306,7 +306,7 @@ void print_compress_info(void) {
   ret = blosc2_get_complib_info("zstd", &name, &version);
   if (ret >= 0) printf("  %s: %s\n", name, version);
   free(name); free(version);
-  ret = blosc2_get_complib_info("blosc2lz", &name, &version);
+  ret = blosc2_get_complib_info("blizz", &name, &version);
   if (ret >= 0) printf("  %s: %s\n", name, version);
   free(name); free(version);
 }
@@ -334,7 +334,7 @@ int main(int argc, char* argv[]) {
 
   print_compress_info();
 
-  strncpy(usage, "Usage: bench [blosclz | lz4 | lz4hc | zlib | zstd | blosc2lz] "
+  strncpy(usage, "Usage: bench [blosclz | lz4 | lz4hc | zlib | zstd | blizz] "
       "[noshuffle | shuffle | bitshuffle] "
       "[single | suite | hardsuite | extremesuite | debugsuite] "
       "[nthreads] [bufsize(bytes)] [typesize] [sbits]", 255);
@@ -358,9 +358,9 @@ int main(int argc, char* argv[]) {
     exit(2);
   }
 
-  if (codec == BLOSC_BLOSC2LZ) {
+  if (codec == BLOSC_BLIZZ) {
     if (argc >= 3 && strcmp(argv[2], "noshuffle") != 0) {
-      fprintf(stderr, "Blosc2LZ selects filters internally. Use noshuffle.\n");
+      fprintf(stderr, "Blizz selects filters internally. Use noshuffle.\n");
       exit(2);
     }
     strcpy(shuffle, "noshuffle");

@@ -1,6 +1,6 @@
-/* Blosc2LZ compression levels on raw arrays. BSD 3-Clause. */
+/* Blizz compression levels on raw arrays. BSD 3-Clause. */
 #include "blosc2.h"
-#include "../blosc/blosc2lz.h"
+#include "../blosc/blizz.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,14 +37,14 @@ static void inspect(const uint8_t* p, int stored, int size, int block, int level
     if (c <= 0 || c == b) continue;
     ++*encoded;
     int mode = p[off] >> 3;
-    if (mode == BLOSC2LZ_NF12) {
-      CHECK(level <= 5 && p[off] == BLOSC2LZ_NF12_TAG);
+    if (mode == BLIZZ_NF12) {
+      CHECK(level <= 5 && p[off] == BLIZZ_NF12_TAG);
       continue;
     }
-    int limit = level <= 4 ? BLOSC2LZ_EXTENDED_LZ : BLOSC2LZ_SEPARATED;
-    CHECK(mode >= BLOSC2LZ_EXTENDED_LZ && mode <= limit);
-    CHECK(mode != BLOSC2LZ_PALETTE || level >= 7);
-    CHECK(mode != BLOSC2LZ_PLANES || level >= 6);
+    int limit = level <= 4 ? BLIZZ_EXTENDED_LZ : BLIZZ_SEPARATED;
+    CHECK(mode >= BLIZZ_EXTENDED_LZ && mode <= limit);
+    CHECK(mode != BLIZZ_PALETTE || level >= 7);
+    CHECK(mode != BLIZZ_PLANES || level >= 6);
     *delta += !!(p[off] & 4);
     *bit += (p[off] & 3) == BLOSC_BITSHUFFLE;
     CHECK((p[off] & 7) != (4 | BLOSC_BITSHUFFLE));
@@ -56,7 +56,7 @@ static void measure(const char* name, int threads, int ts, int chunk, int size,
   blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
   blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
   cp.typesize = ts;
-  cp.compcode = BLOSC_BLOSC2LZ;
+  cp.compcode = BLOSC_BLIZZ;
   cp.nthreads = dp.nthreads = threads;
   cp.clevel = level;
   memset(cp.filters, 0, sizeof(cp.filters));
@@ -100,7 +100,7 @@ static void measure(const char* name, int threads, int ts, int chunk, int size,
     inspect(p, lengths[j], n, actual, level, &encoded, &delta, &copies, &bit);
     stored += lengths[j];
   }
-  printf("%s,%d,Blosc2LZ,%d,0,auto,%d,%d,%.6f,%.4f,%.4f,%d,%d,%d,%d,%d,%d\n",
+  printf("%s,%d,Blizz,%d,0,auto,%d,%d,%.6f,%.4f,%.4f,%d,%d,%d,%d,%d,%d\n",
          name, threads, level, size, stored, (double)size / stored, speed[0], speed[1],
          encoded, delta, copies, chunk, first_block, bit);
   fflush(stdout);

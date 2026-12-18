@@ -5,6 +5,8 @@
 #include <string.h>
 #if defined(__aarch64__) && !defined(__AARCH64EB__)
 #include <arm_neon.h>
+#elif defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
 #endif
 
 /* Version 1, little endian: version, exponent base, 12-byte groups,
@@ -73,6 +75,15 @@ static inline int nf12_unpack8(const nf12_block *b, const uint8_t *g, uint16_t w
     uint8x8_t hi = vzip_u8(even, odd).val[0];
     uint16x8_t relative = vorrq_u16(vmovl_u8(vld1_u8(g + 4)), vshll_n_u8(hi, 8));
     vst1q_u16(words, vaddq_u16(relative, vdupq_n_u16((uint16_t)(b->base << 7))));
+#elif defined(__SSE2__) || defined(_M_X64)
+    __m128i m = _mm_cvtsi32_si128((int)nf12_load32(g));
+    __m128i even = _mm_and_si128(m, _mm_set1_epi8((char)0x87));
+    __m128i odd = _mm_or_si128(_mm_and_si128(_mm_srli_epi16(m, 3), _mm_set1_epi8(7)),
+                                _mm_and_si128(_mm_slli_epi16(m, 1), _mm_set1_epi8((char)0x80)));
+    __m128i hi = _mm_unpacklo_epi8(even, odd);
+    __m128i lo = _mm_loadl_epi64((const __m128i*)(g + 4));
+    __m128i relative = _mm_unpacklo_epi8(lo, hi);
+    _mm_storeu_si128((__m128i*)words, _mm_add_epi16(relative, _mm_set1_epi16((short)(b->base << 7))));
 #else
     for (int i = 0; i < 4; ++i) {
       unsigned m = g[i];

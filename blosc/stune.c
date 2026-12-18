@@ -64,7 +64,7 @@ int blosc_stune_next_blocksize(blosc2_context *context) {
   int32_t nbytes = context->sourcesize;
   bool thread_aware = clevel > 0 && context->tuner_id == BLOSC_STUNE &&
                       (context->compcode == BLOSC_BLOSCLZ || context->compcode == BLOSC_LZ4 ||
-                       context->compcode == BLOSC_BLOSC2LZ);
+                       context->compcode == BLOSC_BLIZZ);
   // On reuse, the previous chunk's tuned size is not a user override.
   int32_t user_blocksize = thread_aware && context->auto_blocksize ? 0 : context->blocksize;
   int32_t blocksize = nbytes;
@@ -230,7 +230,7 @@ int split_block(blosc2_context *context, int32_t typesize, int32_t blocksize) {
   }
 
   int compcode = context->compcode;
-  if (compcode == BLOSC_BLOSC2LZ) return 0;
+  if (compcode == BLOSC_BLIZZ) return 0;
   if (compcode == BLOSC_CODEC_OPENZL) {
     // Never split blocks for OpenZL, as it has its own block mechanisms
     return 0;

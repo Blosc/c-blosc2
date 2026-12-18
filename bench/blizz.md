@@ -1,15 +1,17 @@
-# Blosc2LZ
+# Blizz
 
-Blosc2LZ is a built-in adaptive codec. It chooses byte shuffle, byte shuffle with ByteDelta, or bitshuffle for each block. Each block has one stream. Raw blocks stay in input order. All levels use the same internal LZ format with extended lengths for long literals and matches.
+Blizz is a built-in adaptive codec. It chooses byte shuffle, byte shuffle with ByteDelta, or bitshuffle for each block. Each block has one stream. Raw blocks stay in input order. All levels share an internal LZ format with extended lengths for long literals and matches.
 
-Select `"blosc2lz"` or `BLOSC_BLOSC2LZ` (codec ID 6). The beta reports `1.0.0beta1` through `blosc2_get_complib_info()`. The Blosc2 chunk header uses compressor format 5 and codec format version 1. Readers need Blosc2LZ support. Use BloscLZ when a reader only supports earlier releases.
+At levels 1–5 Blizz can also pack two-byte elements with bit patterns common in BF16 weights. This choice only affects storage. Decoding restores every input bit regardless of the data type.
+
+Select `"blizz"` or `BLOSC_BLIZZ` (codec ID 6). The beta reports `1.0.0beta1` through `blosc2_get_complib_info()`. The Blosc2 chunk header uses compressor format 5 and codec format version 1. Readers need Blizz support. Use BloscLZ when a reader only supports earlier releases.
 
 ```c
 #include "blosc2.h"
 #include <string.h>
 
 blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
-cp.compcode = BLOSC_BLOSC2LZ;
+cp.compcode = BLOSC_BLIZZ;
 cp.clevel = 6;
 cp.typesize = sizeof(double);
 cp.nthreads = 12;
@@ -19,7 +21,7 @@ blosc2_context *cc = blosc2_create_cctx(cp);
 
 Clear the default shuffle filter as shown above and leave metadata at zero. The codec rejects outer filters, prefilters and forced splitting. Leave `blocksize` at zero for automatic sizing. Decompression needs no level setting.
 
-Blosc2LZ shares the match search with BloscLZ. It repurposes two control codes left unused by the six-byte minimum match. One allows a single header byte to describe up to 63 literal bytes. The other selects a 16-bit length for matches of 265 bytes or more, saving an escape byte.
+Blizz shares the match search with BloscLZ. It repurposes two control codes left unused by the six-byte minimum match. One allows a single header byte to describe up to 63 literal bytes. The other selects a 16-bit length for matches of 265 bytes or more, saving an escape byte.
 
 | Level | Encoder |
 |---|---|
@@ -41,7 +43,7 @@ Starting at level 5 the encoder can skip the full-block LZ pass when a sample pr
 
 The one-byte probe looks at the original data before differencing can turn an isolated nonzero into two changes. It samples four spans of 64 bytes, tries sparse encoding at 205 or more zeros and otherwise tries a palette at 16 or fewer symbols from level 7. Starting at level 5 the encoder can also encode sparse byte differences on one-byte inputs.
 
-For multi-byte elements, an LZ payload at most 25% of the input leaves room to try sparse encoding where the plane retry would normally stop. Four windows of 32 elements estimate how many nonzero bytes remain with and without ByteDelta. If at least seven eighths of the bytes would be zero, Blosc2LZ tries the sparser layout across the concatenated byte planes. Each nonzero is stored as a gap and a value, with a continuation for every 255 zeros. The sparse payload can also be tried when the caller's output buffer was too small for the initial LZ result.
+For multi-byte elements, an LZ payload at most 25% of the input leaves room to try sparse encoding where the plane retry would normally stop. Four windows of 32 elements estimate how many nonzero bytes remain with and without ByteDelta. If at least seven eighths of the bytes would be zero, Blizz tries the sparser layout across the concatenated byte planes. Each nonzero is stored as a gap and a value, with a continuation for every 255 zeros. The sparse payload can also be tried when the caller's output buffer was too small for the initial LZ result.
 
 Mode 4 separates gap bytes from values so that similar label transitions can match even when their positions differ. Each stream uses extended LZ tokens only if they save space. The six-byte header contains three little-endian uint16 lengths in order, the original gap bytes, the number of values and the stored gap bytes. The rest of the payload after the stored gaps holds the values. A stored length equal to its original length denotes raw bytes.
 
@@ -59,7 +61,7 @@ Direct Huffman coding needs at least one bit per byte. When at least two thirds 
 
 ## Reproduce the six real inputs
 
-Run from the repository root with CMake, a C compiler, Python 3, NumPy and curl. The [input script](blosc2lz/inputs.py) checks cached files against their SHA-256 hashes and downloads missing arrays. A cold cache needs about 740 MiB. Omit `--fetch` to generate only the three local 16 MiB controls. Add `-DDEACTIVATE_ZSTD=ON -DBUILD_PLUGINS=OFF` to test the minimal configuration.
+Run from the repository root with CMake, a C compiler, Python 3, NumPy and curl. The [input script](blizz/inputs.py) checks cached files against their SHA-256 hashes and downloads missing arrays. A cold cache needs about 740 MiB. Omit `--fetch` to generate only the three local 16 MiB controls. Add `-DDEACTIVATE_ZSTD=ON -DBUILD_PLUGINS=OFF` to test the minimal configuration.
 
 | Input | Data |
 |---|---|
@@ -74,9 +76,9 @@ set -eu
 work=$(mktemp -d)
 cmake -S . -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_TESTS=ON -DBUILD_BENCHMARKS=ON -DBUILD_EXAMPLES=OFF
-cmake --build "$work/build" --target bench_blosc2lz test_blosc2lz -j8
-ctest --test-dir "$work/build" -R '^test_blosc2lz$' --output-on-failure
-python3 bench/blosc2lz/inputs.py "$work/inputs" --fetch
+cmake --build "$work/build" --target bench_blizz test_blizz -j8
+ctest --test-dir "$work/build" -R '^test_blizz$' --output-on-failure
+python3 bench/blizz/inputs.py "$work/inputs" --fetch
 for input in xgc iden miranda qwen gpt2 terrain8; do
     case "$input" in
         xgc|iden|miranda) width=f64 ;;
@@ -84,7 +86,7 @@ for input in xgc iden miranda qwen gpt2 terrain8; do
         gpt2) width=f32 ;;
     esac
     for seed in 1 2 3; do
-        "$work/build/bench/bench_blosc2lz" "$width" "$work/inputs/$input" 12 "$seed" 8192 \
+        "$work/build/bench/bench_blizz" "$width" "$work/inputs/$input" 12 "$seed" 8192 \
             > "$work/$input-$seed.csv"
     done
 done
@@ -95,11 +97,11 @@ The harness takes the element width, raw file, threads, trial-order seed and chu
 
 ## Entropy coding comparison
 
-The [decoder comparison](results-blosc2lz/huffman-decoder.md) covers levels 8 and 9 at one thread and full concurrency on the M4 Pro, Ryzen 7 7800X3D and Core i9-13900K. It includes a [follow-up on the optimized loops](results-blosc2lz/huffman-decoder.md#fixed-and-variable-output-loops). The [initial Huffman experiments](results-blosc2lz/huffman.md) also compare against Zstd's internal Huffman routines.
+The [decoder comparison](results-blizz/huffman-decoder.md) covers levels 8 and 9 at one thread and full concurrency on the M4 Pro, Ryzen 7 7800X3D and Core i9-13900K. It includes a [follow-up on the optimized loops](results-blizz/huffman-decoder.md#fixed-and-variable-output-loops). The [initial Huffman experiments](results-blizz/huffman.md) also compare against Zstd's internal Huffman routines.
 
 ## Internal LZ comparison
 
-The [paired measurements](results-blosc2lz/internal-lz.csv) compare revision `d7d3a3fd` with the internal LZ format at all levels. Both builds used 8 MiB chunks, automatic block sizing and no outer filters. The six real inputs above ran at one thread and at full concurrency on each CPU. The x86 single-thread runs used CPU 0.
+The [paired measurements](results-blizz/internal-lz.csv) compare revision `d7d3a3fd` with the internal LZ format at all levels. Both builds used 8 MiB chunks, automatic block sizing and no outer filters. The six real inputs above ran at one thread and at full concurrency on each CPU. The x86 single-thread runs used CPU 0.
 
 Each real input and level has six alternating pairs. Single-thread timings alternated the two libraries in one process. Full-thread timings used separate benchmark processes with matching seeds. The `check` columns give a second full-thread measurement with 20 pairs in one process. The `long` columns cover selected cases, including all full-thread slowdowns of at least 5% in either run, with at least 512 MiB processed per timing. Rates are medians. Percentage changes are medians of paired changes, so they can differ from the change between the two displayed rates.
 
