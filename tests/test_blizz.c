@@ -40,6 +40,8 @@ static void check_public_codec(void) {
   CHECK(!strcmp(library, "BloscLZ") && !strcmp(version, BLOSCLZ_VERSION_STRING));
   free(library);
   free(version);
+  CHECK(blosc2_get_complib_info("nf12", &library, &version) == -1);
+  CHECK(library == NULL && version == NULL);
 
   enum { SIZE = 65536 };
   for (int i = 0; i < SIZE; ++i) input[i] = (uint8_t)(i / 32);
