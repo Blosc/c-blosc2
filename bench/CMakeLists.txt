@@ -84,6 +84,11 @@ target_link_libraries(embed_store_bench blosc_testing)
 add_executable(bench_blizz bench_blizz.c)
 target_link_libraries(bench_blizz blosc_testing)
 
+if(BLOSC2_USE_METAL)
+    add_executable(bench_bf16_metal bench_bf16_metal.c)
+    target_link_libraries(bench_bf16_metal blosc_testing)
+endif()
+
 add_executable(bench_compact_tail bench_compact_tail.c)
 target_link_libraries(bench_compact_tail blosc_testing)
 if(BLOSC_HAVE_LIBRT)

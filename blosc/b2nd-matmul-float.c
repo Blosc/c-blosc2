@@ -4,6 +4,9 @@
 #endif
 #include "b2nd_matmul.h"
 #include "b2nd-blas.h"
+#ifdef BLOSC2_USE_METAL
+#include "b2nd-metal.h"
+#endif
 #include "b2nd-private.h"
 #include "blosc-checked.h"
 #include "blosc-parallel.h"
@@ -18,6 +21,7 @@
 #endif
 #if defined(HAVE_APPLE_BFDOT) && defined(__APPLE__) && defined(__aarch64__)
 #define B2ND_APPLE_BFDOT 1
+#include "b2nd-bf16.h"
 #include <pthread.h>
 #include <sys/sysctl.h>
 #endif
@@ -42,6 +46,16 @@ typedef struct {
   int ndim;
   int64_t total, shape[ND], left_stride[ND], right_stride[ND];
 } bf16_reduction;
+
+typedef struct {
+  b2nd_bf16_mode mode;
+  bool gemv_only;
+  b2nd_bf16_report *report;
+  const bf16_reduction *reduction;
+#ifdef BLOSC2_USE_METAL
+  const b2nd_metal_request *metal;
+#endif
+} bf16_call;
 
 typedef struct {
   const bf16_reduction *reduction;
@@ -371,31 +385,6 @@ static void probe_bfdot(void) {
   int value = 0;
   size_t size = sizeof(value);
   apple_bfdot = sysctlbyname("hw.optional.arm.FEAT_BF16", &value, &size, NULL, 0) == 0 && value == 1;
-}
-
-/* Nonzero magnitudes outside [2^-31, 2^33) use the widening kernel. Within
- * this window even cancellation leaves normal FP32 products and partial sums. */
-enum { BFDOT_MIN_EXP = 96, BFDOT_EXP_LIMIT = 160 };
-static inline uint16x8_t exceptional_bf16(uint16x8_t bits) {
-  uint16x8_t mag = vandq_u16(bits, vdupq_n_u16(0x7fff));
-  uint16x8_t delta = vsubq_u16(mag, vdupq_n_u16(BFDOT_MIN_EXP << 7));
-  return vbicq_u16(mag, vcltq_u16(delta, vdupq_n_u16((BFDOT_EXP_LIMIT - BFDOT_MIN_EXP) << 7)));
-}
-
-static bool bf16_vector_safe(const uint8_t *x, int n) {
-  uint16x8_t exceptional = vdupq_n_u16(0);
-  int i = 0;
-  for (; n - i >= 8; i += 8) {
-    uint16x8_t words;
-    memcpy(&words, x + (size_t)i * 2, sizeof(words));
-    exceptional = vorrq_u16(exceptional, exceptional_bf16(words));
-  }
-  if (i < n) {
-    uint16x8_t tail = vdupq_n_u16(0);
-    memcpy(&tail, x + (size_t)i * 2, (size_t)(n - i) * 2);
-    exceptional = vorrq_u16(exceptional, exceptional_bf16(tail));
-  }
-  return vmaxvq_u16(exceptional) == 0;
 }
 
 static inline __attribute__((always_inline)) int bf16_load32(const uint8_t *raw, const nf12_block *packed,
@@ -995,7 +984,11 @@ static b2nd_matmul_view transpose2(b2nd_matmul_view v) {
 
 static int matmul_views(const b2nd_matmul_view *left, const b2nd_matmul_view *right,
     const b2nd_matmul_view *output, const b2nd_matmul_options *options, b2nd_matmul_view_report *report,
-    bool bf16, bool gemv_only, b2nd_bf16_mode mode, b2nd_bf16_report *bf_report, const bf16_reduction *reduction) {
+    const bf16_call *call) {
+  bool bf16 = call != NULL, gemv_only = bf16 && call->gemv_only;
+  b2nd_bf16_mode mode = bf16 ? call->mode : B2ND_BF16_BUFFERED;
+  const bf16_reduction *reduction = bf16 ? call->reduction : NULL;
+  b2nd_bf16_report *bf_report = bf16 ? call->report : NULL;
   b2nd_matmul_view_report result = {0};
   if (report) *report = result;
   if (!left || !right || !output || (options && options->nthreads < 0)) return BLOSC2_ERROR_INVALID_PARAM;
@@ -1046,6 +1039,17 @@ static int matmul_views(const b2nd_matmul_view *left, const b2nd_matmul_view *ri
   }
   int threads = options && options->nthreads ? options->nthreads : cp.nthreads;
   if (threads < 1) return BLOSC2_ERROR_INVALID_PARAM;
+  size_t budget = options && options->max_scratch_bytes ? options->max_scratch_bytes : 64*1024*1024;
+#ifdef BLOSC2_USE_METAL
+  if (bf16 && call->metal && mode != B2ND_BF16_BUFFERED && !out.array && width == 4 && out.ndim == 2 &&
+      b2nd_get_matmul_backend() == B2_MATMUL_BACKEND_AUTO) {
+    const b2nd_matmul_view *x = &src[call->metal->transpose ? 0 : 1];
+    if (!x->array && contiguous(x)) {
+      int rc = b2nd_metal_execute(call->metal, x, &out, budget);
+      if (rc != 1) return rc;
+    }
+  }
+#endif
   size_t tasks = 1, chunkitems = 1;
   for (int d = 0; d < out.ndim; ++d) {
     grid[d] = 1+(out.shape[d]-1)/chunks[d];
@@ -1120,7 +1124,6 @@ static int matmul_views(const b2nd_matmul_view *left, const b2nd_matmul_view *ri
   } else if (bf16_vector || projection) buffers = 0;  // Write directly to the resident destination.
   else if (!blosc2_checked_mul_size(chunkitems,(size_t)width,&buffers)) return BLOSC2_ERROR_INVALID_PARAM;
   if (!blosc2_checked_add_size(buffers,panels,&buffers)) return BLOSC2_ERROR_INVALID_PARAM;
-  size_t budget = options && options->max_scratch_bytes ? options->max_scratch_bytes : 64*1024*1024;
   const b2nd_array_t *matrix = src[0].array;
   bool encoded_reader = (bf16_vector || stream_weights) && matrix && matrix->ndim == 2 && matrix->nitems &&
       (matrix->sc->compcode == BLOSC_BLIZZ ? fused : matrix->sc->clevel == 0) &&
@@ -1390,30 +1393,68 @@ done:
 
 int b2nd_matmul_float_views(const b2nd_matmul_view *left, const b2nd_matmul_view *right,
     const b2nd_matmul_view *out, const b2nd_matmul_options *options, b2nd_matmul_view_report *report) {
-  return matmul_views(left,right,out,options,report,false,false,B2ND_BF16_BUFFERED,NULL,NULL);
+  return matmul_views(left, right, out, options, report, NULL);
+}
+
+static int bf16_views(const b2nd_matmul_view *left, const b2nd_matmul_view *right,
+                      const b2nd_matmul_view *out, const b2nd_matmul_options *options, bf16_call call) {
+  b2nd_matmul_view_report *report = call.report ? &call.report->matmul : NULL;
+  if (call.report) *call.report = (b2nd_bf16_report){0};
+  if (call.mode < B2ND_BF16_AUTO || call.mode > B2ND_BF16_FUSED) return BLOSC2_ERROR_INVALID_PARAM;
+  int rc = matmul_views(left, right, out, options, report, &call);
+  if (rc == 1 && call.mode == B2ND_BF16_AUTO) {
+    if (call.report) *call.report = (b2nd_bf16_report){0};
+    call.mode = B2ND_BF16_BUFFERED;
+    rc = matmul_views(left, right, out, options, report, &call);
+  }
+  return rc;
 }
 
 int b2nd_gemv_bf16(const b2nd_matmul_view *left, const b2nd_matmul_view *right,
     const b2nd_matmul_view *out, const b2nd_matmul_options *options, bool fused, b2nd_bf16_report *report) {
-  if (report) memset(report,0,sizeof(*report));
-  return matmul_views(left,right,out,options,report ? &report->matmul : NULL,true,true,
-                      fused ? B2ND_BF16_FUSED : B2ND_BF16_BUFFERED,report,NULL);
+  bf16_call call = {.mode=fused ? B2ND_BF16_FUSED : B2ND_BF16_BUFFERED, .gemv_only=true, .report=report};
+  return bf16_views(left, right, out, options, call);
 }
 
 int b2nd_matmul_bf16_views(const b2nd_matmul_view *left, const b2nd_matmul_view *right,
                            const b2nd_matmul_view *out, const b2nd_matmul_options *options,
                            b2nd_bf16_mode mode, b2nd_bf16_report *report) {
-  if (report) memset(report, 0, sizeof(*report));
-  if (mode < B2ND_BF16_AUTO || mode > B2ND_BF16_FUSED) return BLOSC2_ERROR_INVALID_PARAM;
-  int rc = matmul_views(left, right, out, options, report ? &report->matmul : NULL, true, false, mode,
-                        report, NULL);
-  if (rc == 1 && mode == B2ND_BF16_AUTO) {
-    if (report) memset(report, 0, sizeof(*report));
-    rc = matmul_views(left, right, out, options, report ? &report->matmul : NULL, true, false, B2ND_BF16_BUFFERED, report,
-                      NULL);
-  }
-  return rc;
+  return bf16_views(left, right, out, options, (bf16_call){.mode=mode, .report=report});
 }
+
+#ifdef BLOSC2_USE_METAL
+int b2nd_metal_prepare(const b2nd_matmul_view *matrix, b2nd_metal_weights **out) {
+  if (!out) return BLOSC2_ERROR_INVALID_PARAM;
+  *out = NULL;
+  if (!matrix) return BLOSC2_ERROR_INVALID_PARAM;
+  b2nd_matmul_view w = *matrix;
+  if (!view_valid(&w, 2)) return BLOSC2_ERROR_INVALID_PARAM;
+  matrix_reader band = {0};
+  if (w.ndim != 2 || !w.shape[0] || !w.shape[1] || w.shape[1] % 8 ||
+      !native_storage(w.array) || !row_band_layout(&w, 0, &band)) return 1;
+  if (w.array) {
+    const blosc2_frame_s *f = (const blosc2_frame_s *)w.array->sc->frame;
+    if (w.array->ndim != 2 || w.array->chunkshape[1] != w.shape[1] ||
+        w.array->blockshape[1] != w.shape[1] || !f || !f->cframe || f->sframe) return 1;
+  }
+  return b2nd_metal_snapshot(&w, out);
+}
+
+int b2nd_metal_project(const b2nd_metal_weights *weights, bool transpose,
+                       const b2nd_matmul_view *vectors, const b2nd_matmul_view *out,
+                       const b2nd_matmul_options *options, b2nd_metal_report *report) {
+  b2nd_metal_report local;
+  if (!report) report = &local;
+  *report = (b2nd_metal_report){0};
+  if (!weights) return BLOSC2_ERROR_INVALID_PARAM;
+  b2nd_matmul_view w = b2nd_metal_view(weights);
+  if (transpose) w = transpose2(w);
+  const b2nd_matmul_view *left = transpose ? vectors : &w, *right = transpose ? &w : vectors;
+  b2nd_metal_request request = {weights, transpose, report};
+  bf16_call call = {.mode=B2ND_BF16_AUTO, .gemv_only=!transpose, .report=&report->bf16, .metal=&request};
+  return bf16_views(left, right, out, options, call);
+}
+#endif
 
 /* Contracted axes share a mixed-radix K index. Uncontracted axes retain
  * NumPy output order and become broadcast batch, row, or column axes. */
@@ -1489,7 +1530,8 @@ int b2nd_tensordot_bf16(const b2nd_matmul_view *left, const b2nd_matmul_view *ri
       }
   }
   if (naxes <= 1) return b2nd_matmul_bf16_views(&a, &b, &out, options, B2ND_BF16_AUTO, report);
-  return matmul_views(&a, &b, &out, options, report ? &report->matmul : NULL, true, false, B2ND_BF16_BUFFERED, report, &red);
+  bf16_call call = {.mode=B2ND_BF16_BUFFERED, .report=report, .reduction=&red};
+  return bf16_views(&a, &b, &out, options, call);
 }
 
 static b2nd_matmul_view array_view(b2nd_array_t *array) {

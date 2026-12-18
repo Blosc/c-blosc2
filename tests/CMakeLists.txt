@@ -12,6 +12,9 @@ file(GLOB SOURCES test_*.c b2nd/test_*.c fuzz/generate_inputs_corpus.c fuzz/gen_
 if(NOT BLOSC2_BUILD_COMPUTE)
     list(FILTER SOURCES EXCLUDE REGEX "/test_b2nd_(bf16|blas_threads|matmul_float|matmul_views)[.]c$")
 endif()
+if(NOT BLOSC2_USE_METAL)
+    list(FILTER SOURCES EXCLUDE REGEX "/test_b2nd_metal[.]c$")
+endif()
 
 # flags
 link_directories(${PROJECT_BINARY_DIR}/blosc)
@@ -148,6 +151,10 @@ foreach(source ${SOURCES})
             COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:${target}>)
     endif()
 endforeach()
+
+if(TARGET test_b2nd_metal)
+    set_tests_properties(test_b2nd_metal PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 
 # test_embed_store opens fixture files that live next to the sources, so it must run
 # from the source directory rather than the build directory.

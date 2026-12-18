@@ -211,7 +211,7 @@ jobs:
           - name: macOS Clang
             os: macOS-latest
             compiler: clang
-            cmake-args: -DBLOSC2_BUILD_COMPUTE=ON
+            cmake-args: -DBLOSC2_BUILD_COMPUTE=ON -DBLOSC2_USE_METAL=ON
 
           - name: macOS GCC
             os: macOS-latest

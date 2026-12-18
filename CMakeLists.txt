@@ -29,6 +29,8 @@
 #       disable Zlib and Zstd (requires BUILD_PLUGINS=OFF)
 #   BLOSC2_BUILD_COMPUTE: default OFF
 #       build the B2ND compute engine with MiniExpr
+#   BLOSC2_USE_METAL: default OFF
+#       build experimental BF16 projections for macOS
 #   DEACTIVATE_AVX2: default OFF
 #       do not attempt to build with AVX2 instructions
 #   DEACTIVATE_AVX512: default OFF
@@ -131,6 +133,14 @@ if(BLOSC2_USE_PARENT_MINIEXPR OR BLOSC2_MINIEXPR_ROOT)
 endif()
 option(BLOSC2_BUILD_COMPUTE "Build the B2ND compute engine with MiniExpr" ${_compute_default})
 unset(_compute_default)
+
+option(BLOSC2_USE_METAL "Build the experimental macOS BF16 Metal backend" OFF)
+if(BLOSC2_USE_METAL)
+    if(NOT BLOSC2_BUILD_COMPUTE OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        message(FATAL_ERROR "BLOSC2_USE_METAL requires macOS and BLOSC2_BUILD_COMPUTE=ON")
+    endif()
+    enable_language(OBJC)
+endif()
 
 option(DEACTIVATE_AVX2
     "Do not attempt to build with AVX2 instructions" OFF)
