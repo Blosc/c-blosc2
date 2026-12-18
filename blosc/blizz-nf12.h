@@ -36,7 +36,7 @@ static inline int nf12_open(nf12_block *b, const uint8_t *src, int size, int raw
   return 0;
 }
 
-#if defined(__APPLE__) && defined(__aarch64__) && !defined(__AARCH64EB__)
+#if defined(__aarch64__) && !defined(__AARCH64EB__)
 /* Four consecutive 12-byte slots. An escape sends the caller to unpack8. */
 static inline bool nf12_dense32(const uint8_t *g, uint16x8_t base, uint16x8_t words[4]) {
   const uint8x16_t meta_index = {0, 1, 2, 3, 12, 13, 14, 15, 24, 25, 26, 27, 36, 37, 38, 39};

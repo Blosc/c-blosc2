@@ -140,7 +140,7 @@ int nf12_decode(const uint8_t *src, int32_t size, uint8_t *dst, int32_t raw) {
   int rc = nf12_open(&b, src, size, raw);
   if (rc < 0) return rc;
   for (int g = 0; g < b.ngroups; ++g) {
-#if defined(__APPLE__) && defined(__aarch64__) && !defined(__AARCH64EB__)
+#if defined(__aarch64__) && !defined(__AARCH64EB__)
     uint16x8_t four[4];
     if (b.ngroups - g >= 4 && nf12_dense32(b.groups + 12 * g, vdupq_n_u16((uint16_t)(b.base << 7)), four)) {
       memcpy(dst + 16 * g, four, sizeof(four));
