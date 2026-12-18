@@ -43,7 +43,7 @@ static inline blosclz_state* blosclz_get_state(struct thread_context* worker) {
 int blosclz_compress_state(int clevel, const void* input, int length,
                            void* output, int maxout, blosclz_state* state);
 
-/* Blosc2LZ uses the same match search with extended tokens at every level. */
+/* Blizz uses the same match search with extended tokens at every level. */
 int blosclz_compress_extended(int clevel, const void* input, int length,
                               void* output, int maxout, blosclz_state* state);
 int blosclz_decompress_extended(const void* input, int length, void* output, int maxout);

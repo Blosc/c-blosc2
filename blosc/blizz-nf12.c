@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 Blosc Development Team. BSD 3-Clause. */
-#include "blosc2lz-nf12.h"
+#include "blizz-nf12.h"
 
 static inline bool nf12_pack8(const uint8_t *p, int base, uint8_t *slot) {
 #if defined(__aarch64__) && !defined(__AARCH64EB__)

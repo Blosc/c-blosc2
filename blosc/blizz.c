@@ -1,9 +1,9 @@
-/* Blosc2LZ adaptive block codec. BSD 3-Clause (see LICENSE.txt). */
+/* Blizz adaptive block codec. BSD 3-Clause (see LICENSE.txt). */
 #if defined(USING_CMAKE)
 #include "config.h"
 #endif
-#include "blosc2lz.h"
-#include "blosc2lz-nf12.h"
+#include "blizz.h"
+#include "blizz-nf12.h"
 #include "bytedelta.h"
 #include "blosclz.h"
 #include "blosc-private.h"
@@ -21,7 +21,7 @@ enum { MASK_BITS_PER_BYTE = 1 };
 
 enum { SHUFFLE_MASK = 3, DELTA_FLAG = 4, CODEC_SHIFT = 3, RESERVED_MASK = 0xc0 };
 
-int blosc2lz_choose_shuffle(const uint8_t* src, int len, int typesize, int clevel) {
+int blizz_choose_shuffle(const uint8_t* src, int len, int typesize, int clevel) {
   // Sample 64 elements. Constant bytes are already cheap after byte shuffle.
   // Count the extra constant bits that only bitshuffle can isolate.
   int plain = typesize == 1 ? BLOSC_NOSHUFFLE : BLOSC_SHUFFLE;
@@ -86,8 +86,8 @@ static inline bool reject_bitplanes(const uint8_t* src, int len, int ts, int cle
   return !blosclz_probe_passes(scratch, BLOSCLZ_PROBE_TAIL, clevel);
 }
 
-bool blosc2lz_skip_bitshuffle(const uint8_t* src, int len, int typesize, int clevel,
-                             uint8_t* scratch) {
+bool blizz_skip_bitshuffle(const uint8_t* src, int len, int typesize, int clevel,
+                           uint8_t* scratch) {
   /* The probe level selects a BloscLZ threshold. Both windows must fit
    * within single planes, with no trailing unshuffled elements. */
   if (clevel >= 9 ||
@@ -959,7 +959,7 @@ static int try_separated(struct thread_context* worker, const uint8_t* src, int 
   uint8_t* trial = early && budget >= limit + SEPARATED_HEADER ? dest + 1 : workspace + len / 2;
   int n = pack_separated(src, len, limit, workspace, trial, worker->blosclz_state, early);
   if (!n || n > budget) return 0;
-  dest[0] = (uint8_t)((BLOSC2LZ_SEPARATED << CODEC_SHIFT) | tag);
+  dest[0] = (uint8_t)((BLIZZ_SEPARATED << CODEC_SHIFT) | tag);
   if (trial != dest + 1) memcpy(dest + 1, trial, n);
   return n + 1;
 }
@@ -974,14 +974,14 @@ static int pack_byte_candidate(struct thread_context* worker, const uint8_t* src
     int limit = have_best && budget < len / 2 ? budget : len / 2;
     int n = pack_separated(src, len, limit, workspace, candidate, worker->blosclz_state, false);
     if (n && n <= budget) {
-      *mode = BLOSC2LZ_SEPARATED;
+      *mode = BLIZZ_SEPARATED;
       return n;
     }
-    *mode = BLOSC2LZ_SPARSE;
+    *mode = BLIZZ_SPARSE;
     return pack_gaps(src, len, candidate, budget, false, NULL);
   }
   if (worker->parent_context->clevel >= 7 && stats.symbols <= 16) {
-    *mode = BLOSC2LZ_PALETTE;
+    *mode = BLIZZ_PALETTE;
     return pack_palette(src, len, candidate, budget);
   }
   return 0;
@@ -1002,7 +1002,7 @@ static int try_sparse_planes(struct thread_context* worker, const uint8_t* shuff
   if (n) return n;
   n = pack_gaps(bytes, len, worker->tmp4, budget, false, NULL);
   if (!n) return 0;
-  dest[0] = (uint8_t)((BLOSC2LZ_SPARSE << CODEC_SHIFT) | sparse_tag);
+  dest[0] = (uint8_t)((BLIZZ_SPARSE << CODEC_SHIFT) | sparse_tag);
   memcpy(dest + 1, worker->tmp4, n);
   return n + 1;
 }
@@ -1044,24 +1044,24 @@ static bool prefer_nf12(const uint8_t* src) {
   return changes >= 8 && high - low >= 2 && prefer_direct_planes(src, 2);
 }
 
-int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len,
-                      uint8_t* dest, int cap, uint8_t* tmp, uint8_t* scratch) {
+int blizz_compress(struct thread_context* worker, const uint8_t* src, int len,
+                   uint8_t* dest, int cap, uint8_t* tmp, uint8_t* scratch) {
   if (cap <= 1) return 0;
   int level = worker->parent_context->clevel;
   int typesize = worker->parent_context->typesize;
   if (typesize == 2 && level <= 5 && len >= 128 && len % 2 == 0 && prefer_nf12(src)) {
     int n = nf12_encode(src, len, dest + 1, cap - 1);
     if (n > 0 && n + 1 < len) {
-      dest[0] = BLOSC2LZ_NF12_TAG;
+      dest[0] = BLIZZ_NF12_TAG;
       return n + 1;
     }
   }
   // L3 keeps the cheap rejection preview but uses the specialized 16-bit
   // hash table for blocks that pass. L4 and L5 bypass this preview.
   int inner = level <= 2 ? 2 * level - 1 : 9;
-  int layout = blosc2lz_choose_shuffle(src, len, typesize, level);
+  int layout = blizz_choose_shuffle(src, len, typesize, level);
   if (level <= 3 && layout == BLOSC_BITSHUFFLE &&
-      blosc2lz_skip_bitshuffle(src, len, typesize, 2 * level - 1, scratch)) {
+      blizz_skip_bitshuffle(src, len, typesize, 2 * level - 1, scratch)) {
     return 0;
   }
 
@@ -1076,13 +1076,13 @@ int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len
   uint8_t tag;
   if (can_pack && layout == BLOSC_BITSHUFFLE &&
       prefer_direct_planes(src, typesize) &&
-      blosc2lz_skip_bitshuffle(src, len, typesize, 1, scratch)) {
+      blizz_skip_bitshuffle(src, len, typesize, 1, scratch)) {
     if (blosc2_shuffle(typesize, len, src, tmp) != len) return BLOSC2_ERROR_FILTER_PIPELINE;
     const uint8_t* bytes = filter_bytes(tmp, len, typesize, level, BLOSC_SHUFFLE, scratch, &tag);
     int n = pack_planes(bytes, stride, typesize, dest + 1, cap - 1, state,
                         bytes == tmp ? scratch : tmp);
     if (n && n < len - 1) {
-      dest[0] = (uint8_t)((BLOSC2LZ_PLANES << CODEC_SHIFT) | tag);
+      dest[0] = (uint8_t)((BLIZZ_PLANES << CODEC_SHIFT) | tag);
       return n + 1;
     }
     can_pack = false;
@@ -1112,7 +1112,7 @@ int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len
 
   // The actual LZ result limits the work and the byte budget of later attempts.
   int best = blosclz_compress_extended(inner, filtered, len, dest + 1, cap - 1, state);
-  dest[0] = (uint8_t)((BLOSC2LZ_EXTENDED_LZ << CODEC_SHIFT) | tag);
+  dest[0] = (uint8_t)((BLIZZ_EXTENDED_LZ << CODEC_SHIFT) | tag);
   if (level < 5 || !whole_planes) return best ? best + 1 : 0;
 
   int budget = best ? best - 1 : cap - 1;
@@ -1123,7 +1123,7 @@ int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len
     if (n) {
       dest[0] = (uint8_t)(mode << CODEC_SHIFT);
       memcpy(dest + 1, worker->tmp4, n);
-      if (mode == BLOSC2LZ_SEPARATED) return n + 1;
+      if (mode == BLIZZ_SEPARATED) return n + 1;
       best = n;
       budget = best - 1;
     }
@@ -1159,7 +1159,7 @@ int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len
     int n = pack_planes(filtered, stride, typesize, worker->tmp4, budget, state,
                         filtered == tmp ? scratch : tmp);
     if (n) {
-      dest[0] = (uint8_t)((BLOSC2LZ_PLANES << CODEC_SHIFT) | tag);
+      dest[0] = (uint8_t)((BLIZZ_PLANES << CODEC_SHIFT) | tag);
       memcpy(dest + 1, worker->tmp4, n);
       best = n;
     }
@@ -1167,22 +1167,22 @@ int blosc2lz_compress(struct thread_context* worker, const uint8_t* src, int len
   return best ? best + 1 : 0;
 }
 
-int blosc2lz_decode_payload(uint8_t tag, const uint8_t* src, int size, uint8_t* dest, int len,
-                            int typesize, uint8_t* scratch) {
+int blizz_decode_payload(uint8_t tag, const uint8_t* src, int size, uint8_t* dest, int len,
+                         int typesize, uint8_t* scratch) {
   if (size <= 0 || len <= 0 || typesize <= 0) return 0;
   switch (tag >> CODEC_SHIFT) {
-    case BLOSC2LZ_EXTENDED_LZ:
+    case BLIZZ_EXTENDED_LZ:
       return blosclz_decompress_extended(src, size, dest, len);
-    case BLOSC2LZ_PALETTE:
+    case BLIZZ_PALETTE:
       if (typesize != 1 || (tag & 7)) return 0;
       return unpack_palette(src, size, dest, len);
-    case BLOSC2LZ_SPARSE:
+    case BLIZZ_SPARSE:
       if (typesize == 1 ? (tag & 7) != 0 : (tag & SHUFFLE_MASK) != BLOSC_SHUFFLE) return 0;
       return unpack_sparse(src, size, dest, len);
-    case BLOSC2LZ_SEPARATED:
+    case BLIZZ_SEPARATED:
       if ((tag & SHUFFLE_MASK) != (typesize == 1 ? BLOSC_NOSHUFFLE : BLOSC_SHUFFLE)) return 0;
       return unpack_separated(src, size, dest, len, scratch);
-    case BLOSC2LZ_PLANES:
+    case BLIZZ_PLANES:
       if ((tag & SHUFFLE_MASK) == BLOSC_BITSHUFFLE) return 0;
       return unpack_planes(src, size, dest, len, typesize, scratch);
     default:
@@ -1190,11 +1190,11 @@ int blosc2lz_decode_payload(uint8_t tag, const uint8_t* src, int size, uint8_t* 
   }
 }
 
-int blosc2lz_decompress(const uint8_t* src, int size, uint8_t* dest, int len, int typesize,
-                        uint8_t* tmp, uint8_t* scratch) {
+int blizz_decompress(const uint8_t* src, int size, uint8_t* dest, int len, int typesize,
+                     uint8_t* tmp, uint8_t* scratch) {
   if (size <= 1) return BLOSC2_ERROR_DATA;
   uint8_t tag = *src++;
-  if (tag == BLOSC2LZ_NF12_TAG) {
+  if (tag == BLIZZ_NF12_TAG) {
     if (typesize != 2) return BLOSC2_ERROR_DATA;
     return nf12_decode(src, size - 1, dest, len);
   }
@@ -1216,7 +1216,7 @@ int blosc2lz_decompress(const uint8_t* src, int size, uint8_t* dest, int len, in
   uint8_t* planes = layout == BLOSC_NOSHUFFLE ? dest : tmp;
   uint8_t* other = planes == dest ? tmp : dest;
   uint8_t* decoded = delta && !fused ? other : planes;
-  int n = blosc2lz_decode_payload(tag, src, size - 1, decoded, len, typesize, decoded == tmp ? dest : tmp);
+  int n = blizz_decode_payload(tag, src, size - 1, decoded, len, typesize, decoded == tmp ? dest : tmp);
   if (n != len) return BLOSC2_ERROR_DATA;
   if (fused) {
     return shuffle_bytedelta_backward(tmp, dest, len, typesize) ? len : BLOSC2_ERROR_FILTER_PIPELINE;

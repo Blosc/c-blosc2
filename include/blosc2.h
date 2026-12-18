@@ -329,9 +329,9 @@ enum {
   BLOSC_ZLIB = 4,
   BLOSC_ZSTD = 5,
 #endif // BLOSC_H
-  BLOSC_BLOSC2LZ = 6,
-  //!< Blosc2LZ selects filters internally. Clear the outer filters and use unsplit blocks.
-  BLOSC_LAST_CODEC = BLOSC_BLOSC2LZ + 1,
+  BLOSC_BLIZZ = 6,
+  //!< Blizz selects filters internally. Clear the outer filters and use unsplit blocks.
+  BLOSC_LAST_CODEC = BLOSC_BLIZZ + 1,
   //!< One past the last built-in compressor code.
   BLOSC_LAST_REGISTERED_CODEC = BLOSC2_GLOBAL_REGISTERED_CODECS_START + BLOSC2_GLOBAL_REGISTERED_CODECS - 1,
   //!< Determine the last registered codec. It is used to check if a codec is registered or not.
@@ -347,7 +347,7 @@ enum {
 #define BLOSC_ZLIB_COMPNAME      "zlib"
 #define BLOSC_ZSTD_COMPNAME      "zstd"
 #endif // BLOSC_H
-#define BLOSC_BLOSC2LZ_COMPNAME  "blosc2lz"
+#define BLOSC_BLIZZ_COMPNAME     "blizz"
 
 /**
  * @brief Codes for compression libraries shipped with Blosc (code must be < 8)
@@ -359,7 +359,7 @@ enum {
   BLOSC_ZLIB_LIB = 3,
   BLOSC_ZSTD_LIB = 4,
 #endif // BLOSC_H
-  BLOSC_BLOSC2LZ_LIB = 5,
+  BLOSC_BLIZZ_LIB = 5,
   BLOSC_UDCODEC_LIB = 6,
   BLOSC_SCHUNK_LIB = 7,   //!< compressor library in super-chunk header
 };
@@ -373,7 +373,7 @@ enum {
 #define BLOSC_ZLIB_LIBNAME      "Zlib"
 #define BLOSC_ZSTD_LIBNAME      "Zstd"
 #endif // BLOSC_H
-#define BLOSC_BLOSC2LZ_LIBNAME  "Blosc2LZ"
+#define BLOSC_BLIZZ_LIBNAME     "Blizz"
 
 /**
  * @brief The codes for compressor formats shipped with Blosc
@@ -387,7 +387,7 @@ enum {
   BLOSC_ZLIB_FORMAT = BLOSC_ZLIB_LIB,
   BLOSC_ZSTD_FORMAT = BLOSC_ZSTD_LIB,
 #endif // BLOSC_H
-  BLOSC_BLOSC2LZ_FORMAT = BLOSC_BLOSC2LZ_LIB,
+  BLOSC_BLIZZ_FORMAT = BLOSC_BLIZZ_LIB,
   BLOSC_UDCODEC_FORMAT = BLOSC_UDCODEC_LIB,
 };
 
@@ -403,7 +403,7 @@ enum {
   BLOSC_ZLIB_VERSION_FORMAT = 1,
   BLOSC_ZSTD_VERSION_FORMAT = 1,
 #endif // BLOSC_H
-  BLOSC_BLOSC2LZ_VERSION_FORMAT = 1,
+  BLOSC_BLIZZ_VERSION_FORMAT = 1,
   BLOSC_UDCODEC_VERSION_FORMAT = 1,
 };
 
@@ -621,7 +621,7 @@ BLOSC_EXPORT void blosc2_destroy(void);
  * * **BLOSC_TYPESIZE=(INTEGER)**: This will overwrite the @p typesize
  * parameter before the compression process starts.
  *
- * * **BLOSC_COMPRESSOR=[BLOSCLZ | LZ4 | LZ4HC | ZLIB | ZSTD | BLOSC2LZ]**:
+ * * **BLOSC_COMPRESSOR=[BLOSCLZ | LZ4 | LZ4HC | ZLIB | ZSTD | BLIZZ]**:
  * This will call #blosc1_set_compressor before the compression process starts.
  *
  * * **BLOSC_NTHREADS=(INTEGER)**: This will call
@@ -866,8 +866,8 @@ BLOSC_EXPORT const char* blosc1_get_compressor(void);
 
 /**
  * @brief Select the compressor to be used. The supported ones are "blosclz",
- * "lz4", "lz4hc", "zlib", "zstd" and "blosc2lz". The default is "blosclz".
- * Use "blosc2lz" with BLOSC_NOSHUFFLE and the Blosc2 chunk format.
+ * "lz4", "lz4hc", "zlib", "zstd" and "blizz". The default is "blosclz".
+ * Use "blizz" with BLOSC_NOSHUFFLE and the Blosc2 chunk format.
  *
  * @param compname The name identifier of the compressor to be set.
  *
@@ -1504,7 +1504,7 @@ BLOSC_EXPORT int blosc2_set_maskout(blosc2_context *ctx, bool *maskout, int nblo
  * **BLOSC_TYPESIZE=(INTEGER)**: This will overwrite the *typesize*
  * parameter before the compression process starts.
  *
- * **BLOSC_COMPRESSOR=[BLOSCLZ | LZ4 | LZ4HC | ZLIB | ZSTD | BLOSC2LZ]**:
+ * **BLOSC_COMPRESSOR=[BLOSCLZ | LZ4 | LZ4HC | ZLIB | ZSTD | BLIZZ]**:
  * This will call #blosc_set_compressor before the compression process starts.
  *
  * **BLOSC_NTHREADS=(INTEGER)**: This will call

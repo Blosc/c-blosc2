@@ -1,4 +1,4 @@
-# Choosing the Blosc2LZ Huffman decoder
+# Choosing the Blizz Huffman decoder
 
 The selected decoder keeps the [first standalone encoder](huffman.md), including
 the initial literal and Huffman coding of sparse signed steps. It builds one
@@ -79,7 +79,7 @@ round-trip check at both levels matched the initial sizes in all 328 cases.
   single-thread L1 and L4 encodes. Its full-thread and Intel results were
   mixed. It is independent of Huffman decoding and was left out.
 
-In a separate six-pair check against Blosc2LZ using Zstd's internal Huffman
+In a separate six-pair check against Blizz using Zstd's internal Huffman
 routines, the selected implementation changed L9 decode by +9.2% on the M4
 Pro, −6.3% on Zen 4 and −0.5% on Intel at full concurrency. The reference
 enabled BMI2 on x86. This comparison includes differences in plane handling.
@@ -87,7 +87,7 @@ The `ref_selected_*` columns give the selected rates from that separate run.
 
 ## Measurement method
 
-Use the [benchmark inputs and setup](../blosc2lz.md) with 8 MiB chunks,
+Use the [benchmark inputs and setup](../blizz.md) with 8 MiB chunks,
 automatic 128 KiB full-chunk blocks, no outer filters and levels 8 and 9.
 The six real inputs above use eight paired trials at full concurrency and
 four at one thread. The x86 single-thread runs used CPU 0. The extra Apple

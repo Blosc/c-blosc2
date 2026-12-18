@@ -1,6 +1,6 @@
-/* Blosc2LZ levels, stream formats and malformed payloads. BSD 3-Clause. */
+/* Blizz levels, stream formats and malformed payloads. BSD 3-Clause. */
 #include "blosc2.h"
-#include "blosc2lz.h"
+#include "blizz.h"
 #include "blosclz.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,7 +19,7 @@ static uint8_t random_byte(void) {
 
 static blosc2_cparams params(int level, int ts) {
   blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
-  cp.compcode = BLOSC_BLOSC2LZ;
+  cp.compcode = BLOSC_BLIZZ;
   cp.clevel = level;
   cp.typesize = ts;
   memset(cp.filters, 0, sizeof(cp.filters));
@@ -28,12 +28,12 @@ static blosc2_cparams params(int level, int ts) {
 
 static void check_public_codec(void) {
   const char* name;
-  CHECK(BLOSC_BLOSC2LZ == 6 && blosc2_compcode_to_compname(6, &name) == 6);
-  CHECK(!strcmp(name, "blosc2lz") && blosc2_compname_to_compcode(name) == 6);
-  CHECK(strstr(blosc2_list_compressors(), ",blosc2lz"));
+  CHECK(BLOSC_BLIZZ == 6 && blosc2_compcode_to_compname(6, &name) == 6);
+  CHECK(!strcmp(name, "blizz") && blosc2_compname_to_compcode(name) == 6);
+  CHECK(strstr(blosc2_list_compressors(), ",blizz"));
   char *library, *version;
-  CHECK(blosc2_get_complib_info(name, &library, &version) == BLOSC_BLOSC2LZ_LIB);
-  CHECK(!strcmp(library, "Blosc2LZ") && !strcmp(version, BLOSC2LZ_VERSION_STRING));
+  CHECK(blosc2_get_complib_info(name, &library, &version) == BLOSC_BLIZZ_LIB);
+  CHECK(!strcmp(library, "Blizz") && !strcmp(version, BLIZZ_VERSION_STRING));
   free(library);
   free(version);
   CHECK(blosc2_get_complib_info("blosclz", &library, &version) == BLOSC_BLOSCLZ_LIB);
@@ -43,11 +43,11 @@ static void check_public_codec(void) {
 
   enum { SIZE = 65536 };
   for (int i = 0; i < SIZE; ++i) input[i] = (uint8_t)(i / 32);
-  CHECK(blosc1_set_compressor(name) == BLOSC_BLOSC2LZ);
+  CHECK(blosc1_set_compressor(name) == BLOSC_BLIZZ);
   int n = blosc2_compress(9, BLOSC_NOSHUFFLE, 4, input, SIZE, buf, sizeof(buf));
   CHECK(n > 0 && n < SIZE && (buf[BLOSC2_CHUNK_FLAGS] >> 5) == 5);
-  CHECK(buf[BLOSC2_CHUNK_VERSIONLZ] == BLOSC_BLOSC2LZ_VERSION_FORMAT);
-  CHECK(!strcmp(blosc2_cbuffer_complib(buf), "Blosc2LZ"));
+  CHECK(buf[BLOSC2_CHUNK_VERSIONLZ] == BLOSC_BLIZZ_VERSION_FORMAT);
+  CHECK(!strcmp(blosc2_cbuffer_complib(buf), "Blizz"));
   CHECK(blosc1_set_compressor("blosclz") == BLOSC_BLOSCLZ);
   CHECK(blosc2_decompress(buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
 
@@ -66,7 +66,7 @@ static void check_public_codec(void) {
   int64_t len = blosc2_schunk_to_buffer(sc, &frame, &needs_free);
   CHECK(len > 0);
   blosc2_schunk* copy = blosc2_schunk_from_buffer(frame, len, true);
-  CHECK(copy && copy->compcode == BLOSC_BLOSC2LZ && copy->clevel == 9);
+  CHECK(copy && copy->compcode == BLOSC_BLIZZ && copy->clevel == 9);
   memset(output, 0, SIZE);
   CHECK(blosc2_schunk_decompress_chunk(copy, 0, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
   blosc2_schunk_free(copy);
@@ -144,8 +144,8 @@ static void check_repetitive_planes(void) {
     input[4*i] = input[4*i + 1] = (uint8_t)(i % 2 ? 255 : 0);
     input[4*i + 2] = (uint8_t)(i / 12);
   }
-  CHECK(blosc2lz_choose_shuffle(input, N, 4, 3) == BLOSC_SHUFFLE);
-  CHECK(blosc2lz_choose_shuffle(input, N, 4, 4) == BLOSC_SHUFFLE);
+  CHECK(blizz_choose_shuffle(input, N, 4, 3) == BLOSC_SHUFFLE);
+  CHECK(blizz_choose_shuffle(input, N, 4, 4) == BLOSC_SHUFFLE);
 
   // The constant padding byte favors ByteDelta at both levels.
   for (int level = 3; level <= 4; ++level) {
@@ -167,19 +167,19 @@ static void check_repetitive_planes(void) {
   // With two slow-changing planes and no constant padding, only L1 and L2
   // favor ByteDelta. Restore the padding before testing the sixth change.
   for (int i = 0; i < 64; ++i) input[4*i + 3] = (uint8_t)(i / 12);
-  CHECK(blosc2lz_choose_shuffle(input, N, 4, 2) == BLOSC_SHUFFLE);
-  CHECK(blosc2lz_choose_shuffle(input, N, 4, 3) == BLOSC_BITSHUFFLE);
+  CHECK(blizz_choose_shuffle(input, N, 4, 2) == BLOSC_SHUFFLE);
+  CHECK(blizz_choose_shuffle(input, N, 4, 3) == BLOSC_BITSHUFFLE);
   for (int i = 0; i < 64; ++i) input[4*i + 3] = 0;
 
   // A sixth change drops the plane below the 58-pair cutoff.
   input[4*63 + 2]++;
-  CHECK(blosc2lz_choose_shuffle(input, N, 4, 3) == BLOSC_BITSHUFFLE);
+  CHECK(blizz_choose_shuffle(input, N, 4, 3) == BLOSC_BITSHUFFLE);
   input[4*63 + 2]--;
   for (int i = 0; i < 64; ++i) input[4*i + 1] = 0;
-  CHECK(blosc2lz_choose_shuffle(input, N, 4, 9) == BLOSC_SHUFFLE);
+  CHECK(blizz_choose_shuffle(input, N, 4, 9) == BLOSC_SHUFFLE);
   // Three repetitive planes must not hide unused bits in a changing low byte.
   for (int i = 0; i < 64; ++i) input[4*i] &= 0x0f;
-  CHECK(blosc2lz_choose_shuffle(input, N, 4, 1) == BLOSC_BITSHUFFLE);
+  CHECK(blizz_choose_shuffle(input, N, 4, 1) == BLOSC_BITSHUFFLE);
 }
 
 static void check_bitshuffle_preview(int ts) {
@@ -203,13 +203,13 @@ static void check_bitshuffle_preview(int ts) {
   }
   for (int i = 0; i < 3; ++i) {
     for (int level = 1; level <= 8; ++level) {
-      CHECK(blosc2lz_choose_shuffle(input + i * B, B, ts, level) == BLOSC_BITSHUFFLE);
-      CHECK(blosc2lz_skip_bitshuffle(input + i * B, B, ts, level, output) == (i == 0));
+      CHECK(blizz_choose_shuffle(input + i * B, B, ts, level) == BLOSC_BITSHUFFLE);
+      CHECK(blizz_skip_bitshuffle(input + i * B, B, ts, level, output) == (i == 0));
     }
   }
-  CHECK(!blosc2lz_skip_bitshuffle(input, B, ts, 9, output));
-  CHECK(!blosc2lz_skip_bitshuffle(input, B - 1, ts, 5, output));
-  CHECK(!blosc2lz_skip_bitshuffle(input, 8192, ts, 5, output));
+  CHECK(!blizz_skip_bitshuffle(input, B, ts, 9, output));
+  CHECK(!blizz_skip_bitshuffle(input, B - 1, ts, 5, output));
+  CHECK(!blizz_skip_bitshuffle(input, 8192, ts, 5, output));
 
   blosc2_cparams cp = params(3, ts);
   cp.blocksize = B;
@@ -243,7 +243,7 @@ static void check_direct_planes(void) {
       rnd = rnd * 1664525u + 1013904223u;
       input[i + 1] = (uint8_t)((rnd >> 24) & 0x87);
     }
-    CHECK(blosc2lz_skip_bitshuffle(input, SIZE, 2, 1, output));
+    CHECK(blizz_skip_bitshuffle(input, SIZE, 2, 1, output));
     for (int level = 4; level <= 9; ++level) {
       blosc2_cparams cp = params(level, 2);
       cp.blocksize = SIZE;
@@ -252,7 +252,7 @@ static void check_direct_planes(void) {
       int n = blosc2_compress_ctx(cc, input, SIZE, buf, sizeof(buf));
       CHECK(n > 0 && n < SIZE);
       int mode = buf[BLOSC_EXTENDED_HEADER_LENGTH + 8] >> 3;
-      CHECK(mode == (counter || level < 6 ? BLOSC2LZ_EXTENDED_LZ : BLOSC2LZ_PLANES));
+      CHECK(mode == (counter || level < 6 ? BLIZZ_EXTENDED_LZ : BLIZZ_PLANES));
       CHECK(blosc2_compress_ctx(cc, input, SIZE, buf, n) == n);
       CHECK(blosc2_decompress(buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
       CHECK(blosc2_compress_ctx(cc, input, SIZE, buf, 64) <= 0);
@@ -286,15 +286,15 @@ static void check_nf12_blocks(void) {
     int first = load32(buf + BLOSC_EXTENDED_HEADER_LENGTH);
     int second = load32(buf + BLOSC_EXTENDED_HEADER_LENGTH + 4);
     CHECK(first > 0 && first < n - 5 && second > 0 && second < n - 5);
-    CHECK((buf[first + 4] == BLOSC2LZ_NF12_TAG) == (level <= 5));
-    CHECK(buf[second + 4] != BLOSC2LZ_NF12_TAG);
+    CHECK((buf[first + 4] == BLIZZ_NF12_TAG) == (level <= 5));
+    CHECK(buf[second + 4] != BLIZZ_NF12_TAG);
     CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
     CHECK(blosc2_getitem_ctx(dc, buf, n, B / 2 - 1, 2, output, 4) == 4);
     CHECK(!memcmp(input + B - 2, output, 4));
     if (level <= 5) {
       buf[first + 4] |= BLOSC_SHUFFLE;
       CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) < 0);
-      buf[first + 4] = BLOSC2LZ_NF12_TAG;
+      buf[first + 4] = BLIZZ_NF12_TAG;
       buf[first + 5] = 0;
       CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) < 0);
     }
@@ -348,9 +348,9 @@ static void check_tag(int level, int mode) {
   enum { SIZE = 32768 };
   for (int i = 0; i < SIZE; ++i) {
     switch (mode) {
-      case BLOSC2LZ_PALETTE: input[i] = (uint8_t)((random_byte() & 15) * 17); break;
-      case BLOSC2LZ_SPARSE: input[i] = random_byte() < 12 ? (random_byte() | 1) : 0; break;
-      case BLOSC2LZ_PLANES: input[i] = (uint8_t)((random_byte() & 63) * 197); break;
+      case BLIZZ_PALETTE: input[i] = (uint8_t)((random_byte() & 15) * 17); break;
+      case BLIZZ_SPARSE: input[i] = random_byte() < 12 ? (random_byte() | 1) : 0; break;
+      case BLIZZ_PLANES: input[i] = (uint8_t)((random_byte() & 63) * 197); break;
       default: input[i] = i % 2 ? 0x55 : 0xaa;  // Alternating complements select unfiltered LZ.
     }
   }
@@ -364,12 +364,12 @@ static void check_tag(int level, int mode) {
   // One block offset and one stream length precede this tag.
   uint8_t* tag = buf + BLOSC_EXTENDED_HEADER_LENGTH + 8;
   CHECK((*tag >> 3) == mode);
-  if (mode == BLOSC2LZ_EXTENDED_LZ) CHECK(*tag == 0);
-  if (mode == BLOSC2LZ_PLANES) {
+  if (mode == BLIZZ_EXTENDED_LZ) CHECK(*tag == 0);
+  if (mode == BLIZZ_PLANES) {
     // Exercise all four quarter-length remainders and the exact output budget for a single plane.
     for (int size = SIZE - 3; size <= SIZE; ++size) {
       n = blosc2_compress_ctx(cc, input, size, buf, size + BLOSC2_MAX_OVERHEAD);
-      CHECK(n > 0 && n < size && (*tag >> 3) == BLOSC2LZ_PLANES);
+      CHECK(n > 0 && n < size && (*tag >> 3) == BLIZZ_PLANES);
       CHECK(blosc2_compress_ctx(cc, input, size, buf, n - 1) <= 0);
       CHECK(blosc2_compress_ctx(cc, input, size, buf, n) == n);
       CHECK(blosc2_decompress_ctx(dc, buf, n, output, size) == size && !memcmp(input, output, size));
@@ -409,7 +409,7 @@ static void check_sparse_blocks(void) {
       CHECK(cc);
       int n = blosc2_compress_ctx(cc, input, SIZE, buf, sizeof(buf));
       CHECK(n > 0 && n < SIZE);
-      int mode = BLOSC2LZ_SEPARATED;
+      int mode = BLIZZ_SEPARATED;
       CHECK(buf[BLOSC_EXTENDED_HEADER_LENGTH + 8] ==
             ((mode << 3) | BLOSC_SHUFFLE | (delta << 2)));
       CHECK(blosc2_compress_ctx(cc, input, SIZE, buf, n) == n);
@@ -432,7 +432,7 @@ static void check_separated_bytes(void) {
       CHECK(cc);
       int n = blosc2_compress_ctx(cc, input, SIZE, buf, sizeof(buf));
       CHECK(n > 0 && n < SIZE);
-      CHECK(buf[BLOSC_EXTENDED_HEADER_LENGTH + 8] == ((BLOSC2LZ_SEPARATED << 3) | (delta << 2)));
+      CHECK(buf[BLOSC_EXTENDED_HEADER_LENGTH + 8] == ((BLIZZ_SEPARATED << 3) | (delta << 2)));
       CHECK(blosc2_compress_ctx(cc, input, SIZE, buf, n) == n);
       CHECK(blosc2_decompress(buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
       blosc2_free_ctx(cc);
@@ -444,7 +444,7 @@ static void check_separated_payload(void) {
   // Raw gaps, one continuation and 129 compressed values. Exercise both
   // four-value groups and the scalar tail, including an exact final position.
   enum { VALUES = 129, GAPS = VALUES + 1, SIZE = VALUES + 255 };
-  const uint8_t tag = BLOSC2LZ_SEPARATED << 3;
+  const uint8_t tag = BLIZZ_SEPARATED << 3;
   uint8_t payload[6 + GAPS + VALUES] = {GAPS, 0, VALUES, 0, GAPS, 0};
   uint8_t tmp[SIZE];
   static blosclz_state state;
@@ -453,17 +453,17 @@ static void check_separated_payload(void) {
   int n = blosclz_compress_extended(9, input, VALUES, payload + 6 + GAPS, VALUES, &state);
   CHECK(n > 0 && n + 6 < VALUES);
   int size = 6 + GAPS + n;
-  CHECK(blosc2lz_decode_payload(tag, payload, size, output, SIZE, 1, tmp) == SIZE);
+  CHECK(blizz_decode_payload(tag, payload, size, output, SIZE, 1, tmp) == SIZE);
   for (int i = 0; i < SIZE; ++i) CHECK(output[i] == (i < 255 ? 0 : 42));
-  CHECK(!blosc2lz_decode_payload(tag, payload, size, output, SIZE - 1, 1, tmp));
-  CHECK(!blosc2lz_decode_payload(tag, payload, size - 1, output, SIZE, 1, tmp));
-  CHECK(!blosc2lz_decode_payload(tag, payload, 5, output, SIZE, 1, tmp));
+  CHECK(!blizz_decode_payload(tag, payload, size, output, SIZE - 1, 1, tmp));
+  CHECK(!blizz_decode_payload(tag, payload, size - 1, output, SIZE, 1, tmp));
+  CHECK(!blizz_decode_payload(tag, payload, 5, output, SIZE, 1, tmp));
   payload[7] = 255;  // More continuations than the declared lengths allow.
-  CHECK(!blosc2lz_decode_payload(tag, payload, size, output, SIZE, 1, tmp));
+  CHECK(!blizz_decode_payload(tag, payload, size, output, SIZE, 1, tmp));
   payload[6] = payload[7] = 0;  // One gap left over.
-  CHECK(!blosc2lz_decode_payload(tag, payload, size, output, SIZE, 1, tmp));
+  CHECK(!blizz_decode_payload(tag, payload, size, output, SIZE, 1, tmp));
   payload[4] = 0;
-  CHECK(!blosc2lz_decode_payload(tag, payload, size, output, SIZE, 1, tmp));
+  CHECK(!blizz_decode_payload(tag, payload, size, output, SIZE, 1, tmp));
 }
 
 static void check_sparse_planes(void) {
@@ -484,7 +484,7 @@ static void check_sparse_planes(void) {
     int n = blosc2_compress_ctx(cc, input, SIZE, buf, sizeof(buf));
     CHECK(n > 0 && n < SIZE);
     const uint8_t* tag = buf + BLOSC_EXTENDED_HEADER_LENGTH + 8;
-    CHECK((*tag >> 3) == BLOSC2LZ_PLANES);
+    CHECK((*tag >> 3) == BLIZZ_PLANES);
     const uint8_t* plane = tag + 1;
     for (int p = 0; p < 3; ++p) {
       CHECK(buf + n - plane >= 4);
@@ -497,18 +497,18 @@ static void check_sparse_planes(void) {
     blosc2_free_ctx(cc);
   }
 
-  const uint8_t tag = BLOSC2LZ_PLANES << 3;
+  const uint8_t tag = BLIZZ_PLANES << 3;
   // Gap 126, then 127, then an escaped value.
   uint8_t plane[] = {3, 6, 0, 0, 253, 0, 2, 255, 0, 42};
-  CHECK(blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 256, 1, NULL) == 256);
+  CHECK(blizz_decode_payload(tag, plane, sizeof(plane), output, 256, 1, NULL) == 256);
   CHECK(output[126] == 1 && output[254] == 255 && output[255] == 42);
-  CHECK(!blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 255, 1, NULL));
+  CHECK(!blizz_decode_payload(tag, plane, sizeof(plane), output, 255, 1, NULL));
   plane[8] = 127;
-  CHECK(!blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 256, 1, NULL));
+  CHECK(!blizz_decode_payload(tag, plane, sizeof(plane), output, 256, 1, NULL));
   plane[1] = 4;
-  CHECK(!blosc2lz_decode_payload(tag, plane, 8, output, 256, 1, NULL));
+  CHECK(!blizz_decode_payload(tag, plane, 8, output, 256, 1, NULL));
   plane[1] = 2;
-  CHECK(!blosc2lz_decode_payload(tag, plane, 6, output, 256, 1, NULL));
+  CHECK(!blizz_decode_payload(tag, plane, 6, output, 256, 1, NULL));
 }
 
 static void check_huffman_streams(void) {
@@ -522,33 +522,33 @@ static void check_huffman_streams(void) {
     0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55,
     0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0
   };
-  const uint8_t tag = BLOSC2LZ_PLANES << 3;
-  CHECK(blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL) == 258);
+  const uint8_t tag = BLIZZ_PLANES << 3;
+  CHECK(blizz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL) == 258);
   CHECK(output[0] == 7);
   for (int i = 1; i < 258; ++i) CHECK(output[i] == ((i & 1) ? 13 : 42));
 
   // Keep the plane length consistent while truncating each part of the header and streams.
   for (int n = 1; n < 56; ++n) {
     plane[1] = (uint8_t)n;
-    CHECK(!blosc2lz_decode_payload(tag, plane, n + 4, output, 258, 1, NULL));
+    CHECK(!blizz_decode_payload(tag, plane, n + 4, output, 258, 1, NULL));
   }
   plane[1] = 56;
   plane[sizeof(plane) - 1] = 1;  // Nonzero padding.
-  CHECK(!blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
+  CHECK(!blizz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
   plane[sizeof(plane) - 1] = 0;
   plane[18] = 9;  // One extra byte in stream zero.
-  CHECK(!blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
+  CHECK(!blizz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
   plane[18] = 8;
   plane[17] = 13;  // Duplicate symbol.
-  CHECK(!blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
+  CHECK(!blizz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
   plane[17] = 42;
   plane[5] = 1;  // Incomplete codebook.
-  CHECK(!blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
+  CHECK(!blizz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
   plane[5] = 3;  // Oversubscribed codebook.
-  CHECK(!blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
+  CHECK(!blizz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
   plane[5] = 2;
   plane[0] = 2;  // Reserved plane mode.
-  CHECK(!blosc2lz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
+  CHECK(!blizz_decode_payload(tag, plane, sizeof(plane), output, 258, 1, NULL));
 }
 
 static void check_huffman_depths(void) {
@@ -578,7 +578,7 @@ static void check_huffman_depths(void) {
     int n = blosc2_compress_ctx(cc, input, len, buf, sizeof(buf));
     CHECK(n > 0 && n < len);
     const uint8_t* tag = buf + BLOSC_EXTENDED_HEADER_LENGTH + 8;
-    CHECK((*tag >> 3) == BLOSC2LZ_PLANES && tag[1] == 4);
+    CHECK((*tag >> 3) == BLIZZ_PLANES && tag[1] == 4);
     CHECK(tag[16] != 0);  // Count of 11-bit codes after the literal.
     CHECK(blosc2_compress_ctx(cc, input, len, buf, n - 1) <= 0);
     CHECK(blosc2_compress_ctx(cc, input, len, buf, n) == n);
@@ -605,7 +605,7 @@ static void check_huffman_steps(void) {
   int n = blosc2_compress_ctx(cc, input, SIZE, buf, sizeof(buf));
   CHECK(n > 0 && n < SIZE / 10);
   uint8_t* tag = buf + BLOSC_EXTENDED_HEADER_LENGTH + 8;
-  CHECK((*tag >> 3) == BLOSC2LZ_PLANES && tag[1] == 5);
+  CHECK((*tag >> 3) == BLIZZ_PLANES && tag[1] == 5);
   CHECK(blosc2_decompress(buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
   tag[5] = tag[6] = tag[7] = 255;  // Intermediate length cannot exceed a plane.
   CHECK(blosc2_decompress(buf, n, output, SIZE) < 0);
@@ -631,7 +631,7 @@ static void check_plane_budget(void) {
     CHECK(n > 0 && (level == 9 ? n == previous : n < previous));
     previous = n;
     int mode = buf[BLOSC_EXTENDED_HEADER_LENGTH + 8] >> 3;
-    CHECK(mode == (level == 7 ? BLOSC2LZ_EXTENDED_LZ : BLOSC2LZ_PLANES));
+    CHECK(mode == (level == 7 ? BLIZZ_EXTENDED_LZ : BLIZZ_PLANES));
     CHECK(blosc2_decompress(buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
     blosc2_free_ctx(cc);
   }
@@ -671,8 +671,8 @@ static void check_tokens(void) {
   CHECK(!blosclz_decompress_extended(match, sizeof(match), output, N));
   const uint8_t palette[] = {3, 11, 12, 13, 3};
   const uint8_t sparse[] = {255, 255};
-  CHECK(!blosc2lz_decode_payload(BLOSC2LZ_PALETTE << 3, palette, sizeof(palette), output, 4, 1, NULL));
-  CHECK(!blosc2lz_decode_payload(BLOSC2LZ_SPARSE << 3, sparse, sizeof(sparse), output, N, 1, NULL));
+  CHECK(!blizz_decode_payload(BLIZZ_PALETTE << 3, palette, sizeof(palette), output, 4, 1, NULL));
+  CHECK(!blizz_decode_payload(BLIZZ_SPARSE << 3, sparse, sizeof(sparse), output, N, 1, NULL));
 }
 
 int main(void) {
@@ -687,12 +687,12 @@ int main(void) {
   check_tokens();
   check_direct_planes();
   check_nf12_blocks();
-  for (int level = 1; level <= 6; ++level) check_tag(level, BLOSC2LZ_EXTENDED_LZ);
-  check_tag(7, BLOSC2LZ_PALETTE);
-  check_tag(7, BLOSC2LZ_SPARSE);
-  check_tag(7, BLOSC2LZ_PLANES);
-  check_tag(8, BLOSC2LZ_PLANES);
-  check_tag(9, BLOSC2LZ_PLANES);
+  for (int level = 1; level <= 6; ++level) check_tag(level, BLIZZ_EXTENDED_LZ);
+  check_tag(7, BLIZZ_PALETTE);
+  check_tag(7, BLIZZ_SPARSE);
+  check_tag(7, BLIZZ_PLANES);
+  check_tag(8, BLIZZ_PLANES);
+  check_tag(9, BLIZZ_PLANES);
   check_huffman_streams();
   check_huffman_depths();
   check_huffman_steps();

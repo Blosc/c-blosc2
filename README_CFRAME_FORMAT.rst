@@ -157,7 +157,7 @@ frame.  It is mandatory the use of the msgpack format for storing them, although
         :``5``:
             ``zstd``
         :``6``:
-            Read the full ID from ``udcodec``. This includes ``blosc2lz`` (ID 6)
+            Read the full ID from ``udcodec``. This includes ``blizz`` (ID 6)
             and registered codecs.
         :``7 to 15``:
             Reserved

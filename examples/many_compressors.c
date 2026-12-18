@@ -47,7 +47,7 @@ int main(void) {
   int dsize = SIZE * sizeof(float), csize;
   int16_t nthreads, pnthreads;
   int i;
-  const char* compressors[] = {"blosclz", "lz4", "lz4hc", "zlib", "zstd", "blosc2lz"};
+  const char* compressors[] = {"blosclz", "lz4", "lz4hc", "zlib", "zstd", "blizz"};
   int rcode;
 
   for (i = 0; i < SIZE; i++) {
@@ -73,8 +73,8 @@ int main(void) {
     }
     printf("Using %s compressor\n", compressors[ccode]);
 
-    /* Blosc2LZ chooses its own shuffle per block. */
-    int shuffle = rcode == BLOSC_BLOSC2LZ ? BLOSC_NOSHUFFLE : BLOSC_SHUFFLE;
+    /* Blizz chooses its own shuffle per block. */
+    int shuffle = rcode == BLOSC_BLIZZ ? BLOSC_NOSHUFFLE : BLOSC_SHUFFLE;
     csize = blosc2_compress(5, shuffle, sizeof(float), data, isize, data_out, osize);
     if (csize <= 0) {
       printf("Compression error.  Error code: %d\n", csize);

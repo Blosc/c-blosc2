@@ -1121,7 +1121,7 @@ void *new_header_frame(blosc2_schunk *schunk, blosc2_frame_s *frame) {
     return NULL;
   }
 
-  // Frame code 6 reads the full ID from FRAME_UDCODEC, including Blosc2LZ itself.
+  // Frame code 6 reads the full ID from FRAME_UDCODEC, including Blizz itself.
   *h2p = schunk->compcode;
   if (schunk->compcode >= BLOSC_UDCODEC_FORMAT) {
     *h2p = BLOSC_UDCODEC_FORMAT;

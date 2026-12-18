@@ -1687,10 +1687,10 @@ int get_set_slice(void *buffer, int64_t buffersize, const int64_t *start, const 
   // The scatter get path brings its own postfilter, so it cannot serve
   // handles that have one (e.g. python-blosc2's lazy UDFs).
   bool can_scatter = !has_delta && dctx->postfilter == NULL;
-  // Gather needs its own prefilter. Blosc2LZ rejects prefilters and DELTA
+  // Gather needs its own prefilter. Blizz rejects prefilters and DELTA
   // needs the first block of the compressor input, which gather does not fill.
   blosc2_context *cctx = array->sc->cctx;
-  bool can_gather = cctx->prefilter == NULL && cctx->compcode != BLOSC_BLOSC2LZ &&
+  bool can_gather = cctx->prefilter == NULL && cctx->compcode != BLOSC_BLIZZ &&
                     !filters_contain(cctx->filters, BLOSC_DELTA);
 
   // Compute the number of chunks to update

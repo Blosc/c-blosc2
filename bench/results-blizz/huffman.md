@@ -1,11 +1,11 @@
-# Four-stream Huffman in Blosc2LZ
+# Four-stream Huffman in Blizz
 
 The [per-input results](huffman.csv) compare the four-state rANS implementation
 at `291b5044`, the standalone Huffman candidate, and an experimental build
 calling Zstd 1.6.0's internal four-stream Huffman routines. The latter uses
 the same plane selector as the baseline. The standalone candidate can also
 Huffman-code signed steps and stores the first byte literally. These are
-end-to-end Blosc2LZ measurements, including filters, retries and raw planes.
+end-to-end Blizz measurements, including filters, retries and raw planes.
 
 ## Six shared arrays
 
@@ -46,7 +46,7 @@ and from 9.75 to 30.12 GB/s on decode.
 
 ## Method
 
-Use the [benchmark guide](../blosc2lz.md) with no outer filters, 8 MiB
+Use the [benchmark guide](../blizz.md) with no outer filters, 8 MiB
 chunks, automatic 128 KiB full-chunk blocks and the same raw inputs in
 each build. Test levels 8 and 9 with seeds 6–11 at full thread count and
 6–9 at one thread. Alternate the order of the three variants on successive

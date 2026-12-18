@@ -4,10 +4,10 @@ Release notes for C-Blosc2
 Changes from 3.9.2 to 3.9.3
 ===========================
 
-* **Blosc2LZ 1.0.0beta1** is a new opt-in codec for Blosc2 chunks. It chooses
+* **Blizz 1.0.0beta1** is a new opt-in codec for Blosc2 chunks. It chooses
   filters per block and works without Zstd or plugins. See the
-  [Blosc2LZ guide](bench/blosc2lz.md) for usage and benchmarks. Readers need
-  Blosc2LZ support to decompress data written with this codec.
+  [Blizz guide](bench/blizz.md) for usage and benchmarks. Readers need
+  Blizz support to decompress data written with this codec.
 * **BloscLZ 2.7.2** fixes reuse of the match table when a worker switches
   compression levels after level 9. The BloscLZ format is unchanged.
 * **Self-contained `blosc/` sources without `plugins/`**. Move

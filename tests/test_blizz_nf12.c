@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 Blosc Development Team. BSD 3-Clause. */
-#include "blosc2lz-nf12.h"
+#include "blizz-nf12.h"
 #include <stdio.h>
 #include <stdlib.h>
 
