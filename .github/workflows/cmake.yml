@@ -221,3 +221,30 @@ jobs:
     - name: Run test cases
       run: ctest -C Release -j "$(nproc)" --output-on-failure --max-width 120
       working-directory: build-cygwin
+
+  ci-s390x:
+    name: Ubuntu GCC s390x (QEMU)
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install packages (s390x cross-compile)
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ninja-build gcc-s390x-linux-gnu g++-s390x-linux-gnu libc6-dev-s390x-cross qemu-user
+
+    - name: Generate project files
+      run: >-
+        cmake -S . -B build-s390x -G Ninja
+        -D CMAKE_TOOLCHAIN_FILE=cmake/toolchain-s390x.cmake
+        -D CMAKE_BUILD_TYPE=Release
+        -D BUILD_SHARED_LIBS=OFF
+        -D BUILD_BENCHMARKS=OFF
+        -D BUILD_EXAMPLES=OFF
+        -D BUILD_FUZZERS=OFF
+
+    - name: Compile source code
+      run: cmake --build build-s390x --parallel "$(nproc)"
+
+    - name: Run test cases
+      run: ctest --test-dir build-s390x -C Release -j "$(nproc)" --output-on-failure --max-width 120
