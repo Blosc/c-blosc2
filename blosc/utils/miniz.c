@@ -102,59 +102,14 @@ extern "C" {
 #ifndef MINIZ_NO_STDIO
 #include <sys/stat.h>
 #if defined(_MSC_VER) || defined(__MINGW64__) || defined(__MINGW32__)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef __cplusplus
-#define MICROSOFT_WINDOWS_WINBASE_H_DEFINE_INTERLOCKED_CPLUSPLUS_OVERLOADS 0
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-static WCHAR *mz_utf8z_to_widechar(const char *str) {
-    int reqChars = MultiByteToWideChar(CP_UTF8, 0, str, -1, NULL, 0);
-    WCHAR *wStr = (WCHAR *)malloc(reqChars * sizeof(WCHAR));
-    MultiByteToWideChar(CP_UTF8, 0, str, -1, wStr, reqChars);
-    return wStr;
-}
-static FILE *mz_fopen(const char *pFilename, const char *pMode) {
-    WCHAR *wFilename = mz_utf8z_to_widechar(pFilename);
-    WCHAR *wMode = mz_utf8z_to_widechar(pMode);
-    FILE *pFile = NULL;
-    errno_t err = _wfopen_s(&pFile, wFilename, wMode);
-    free(wFilename);
-    free(wMode);
-    return err ? NULL : pFile;
-}
-static FILE *mz_freopen(const char *pPath, const char *pMode, FILE *pStream) {
-    WCHAR *wPath = mz_utf8z_to_widechar(pPath);
-    WCHAR *wMode = mz_utf8z_to_widechar(pMode);
-    FILE *pFile = NULL;
-    errno_t err = _wfreopen_s(&pFile, wPath, wMode, pStream);
-    free(wPath);
-    free(wMode);
-    return err ? NULL : pFile;
-}
-#if defined(__MINGW32__)
-static int mz_stat(const char *path, struct _stat *buffer) {
-    WCHAR *wPath = mz_utf8z_to_widechar(path);
-    int res = _wstat(wPath, buffer);
-    free(wPath);
-    return res;
-}
-#else
-static int mz_stat64(const char *path, struct __stat64 *buffer) {
-    WCHAR *wPath = mz_utf8z_to_widechar(path);
-    int res = _wstat64(wPath, buffer);
-    free(wPath);
-    return res;
-}
-#endif
 #ifndef MINIZ_NO_TIME
 #include <sys/utime.h>
 #endif
-#define MZ_FOPEN mz_fopen
+/* Use the same CRT character-set path handling as blosc2_stdio_open() and
+   the rest of the C filesystem layer.  Converting only here from UTF-8
+   would disagree with files created through fopen() on a non-UTF-8 ANSI
+   code page and break non-ASCII store member names on Windows. */
+#define MZ_FOPEN(f, m) fopen(f, m)
 #define MZ_FCLOSE fclose
 #define MZ_FREAD fread
 #define MZ_FWRITE fwrite
@@ -162,13 +117,13 @@ static int mz_stat64(const char *path, struct __stat64 *buffer) {
 #define MZ_FSEEK64 _fseeki64
 #if defined(__MINGW32__)
 #define MZ_FILE_STAT_STRUCT _stat
-#define MZ_FILE_STAT mz_stat
+#define MZ_FILE_STAT _stat
 #else
 #define MZ_FILE_STAT_STRUCT _stat64
-#define MZ_FILE_STAT mz_stat64
+#define MZ_FILE_STAT _stat64
 #endif
 #define MZ_FFLUSH fflush
-#define MZ_FREOPEN mz_freopen
+#define MZ_FREOPEN(f, m, s) freopen(f, m, s)
 #define MZ_DELETE_FILE remove
 #elif defined(__WATCOMC__)
 #ifndef MINIZ_NO_TIME

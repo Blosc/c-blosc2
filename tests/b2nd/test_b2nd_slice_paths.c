@@ -11,7 +11,7 @@
 /* Slice reads and writes through each internal path of get_set_slice():
    whole chunks decompressed into (compressed from) the buffer, chunks
    scattered to (gathered from) the buffer by the worker threads, and the
-   chunk-sized scratch fallback (DELTA and Blosc2LZ).  Chunk shapes with edge padding,
+   chunk-sized scratch fallback (DELTA and Blizz).  Chunk shapes with edge padding,
    blocks that do not divide the chunks, multi-chunk and partial slices,
    buffers larger than the slice, one and several threads. */
 
@@ -127,8 +127,8 @@ CUTEST_TEST_SETUP(slice_paths) {
       {false, 1, BLOSC_BLOSCLZ},
       {false, 4, BLOSC_BLOSCLZ},
       {true, 4, BLOSC_BLOSCLZ},
-      {false, 1, BLOSC_BLOSC2LZ},
-      {false, 4, BLOSC_BLOSC2LZ},
+      {false, 1, BLOSC_BLIZZ},
+      {false, 4, BLOSC_BLIZZ},
   ));
   CUTEST_PARAMETRIZE(shapes, slice_paths_t, CUTEST_DATA(
       // Chunks of whole rows: direct path for chunk-aligned row ranges
@@ -168,7 +168,7 @@ CUTEST_TEST_TEST(slice_paths) {
   cparams.nthreads = params.nthreads;
   cparams.typesize = typesize;
   cparams.compcode = params.codec;
-  if (params.codec == BLOSC_BLOSC2LZ) {
+  if (params.codec == BLOSC_BLIZZ) {
     memset(cparams.filters, 0, sizeof(cparams.filters));
   }
   if (params.delta) {
@@ -194,7 +194,7 @@ CUTEST_TEST_TEST(slice_paths) {
 
   /* A compression failure must not leave the temporary gather callback or its
    * initialization opt-in attached to the shared compression context. */
-  if (!params.delta && params.codec != BLOSC_BLOSC2LZ) {
+  if (!params.delta && params.codec != BLOSC_BLIZZ) {
     blosc2_context *cctx = array->sc->cctx;
     int saved_compcode = cctx->compcode;
     blosc2_prefilter_params *saved_preparams = cctx->preparams;

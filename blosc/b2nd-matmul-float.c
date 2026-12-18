@@ -9,7 +9,7 @@
 #include "blosc-parallel.h"
 #include "context.h"
 #include "frame.h"
-#include "blosc2lz-nf12.h"
+#include "blizz-nf12.h"
 #if defined(USING_CMAKE)
 #include <config.h>
 #endif
@@ -1059,7 +1059,7 @@ static int matmul_views(const b2nd_matmul_view *left, const b2nd_matmul_view *ri
   bool projection = false;
   if (bf16 && mode != B2ND_BF16_BUFFERED && !gemv_only && !reduction && out.ndim == 2 && out.shape[1] > 1 &&
       (!left_band || !src[0].array || out.shape[1] >= out.shape[0]) && src[0].shape[1] > 0 && src[1].array && src[1].array->ndim == 2 &&
-      (src[1].array->sc->clevel == 0 || src[1].array->sc->compcode == BLOSC_BLOSC2LZ)) {
+      (src[1].array->sc->clevel == 0 || src[1].array->sc->compcode == BLOSC_BLIZZ)) {
     b2nd_matmul_view weights = transpose2(src[1]);
     matrix_reader band = {0};
     if (row_band_layout(&weights, 0, &band) && weights.array->blockshape[1] == band.leading) {
@@ -1123,7 +1123,7 @@ static int matmul_views(const b2nd_matmul_view *left, const b2nd_matmul_view *ri
   size_t budget = options && options->max_scratch_bytes ? options->max_scratch_bytes : 64*1024*1024;
   const b2nd_array_t *matrix = src[0].array;
   bool encoded_reader = (bf16_vector || stream_weights) && matrix && matrix->ndim == 2 && matrix->nitems &&
-      (matrix->sc->compcode == BLOSC_BLOSC2LZ ? fused : matrix->sc->clevel == 0) &&
+      (matrix->sc->compcode == BLOSC_BLIZZ ? fused : matrix->sc->clevel == 0) &&
       bands[0].leading % 8 == 0 && matrix->blockshape[1] == bands[0].leading &&
       (*(const uint8_t *)&(const uint16_t){1} == 1);
   // Resident chunks are borrowed. In-memory frames can synthesize a special header.

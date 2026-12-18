@@ -31,7 +31,7 @@ static int gemv(int k, int level) {
   const char *dt = *(const uint8_t *)&one ? "<bfloat16" : ">bfloat16";
   blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
   cp.typesize = 2;
-  cp.compcode = BLOSC_BLOSC2LZ;
+  cp.compcode = BLOSC_BLIZZ;
   cp.clevel = (uint8_t)level;
   bool packed = level <= 5 && k % 8 == 0 && *(const uint8_t *)&one;
   blosc2_storage st = BLOSC2_STORAGE_DEFAULTS;

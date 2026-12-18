@@ -828,7 +828,7 @@ BLOSCLZ_ALWAYS_INLINE uint8_t* emit_long_match(uint8_t* op, const uint8_t* limit
   bool is_far = distance >= MAX_DISTANCE;
   if (op == limit) return NULL;
   len -= 7;
-  // The six-byte minimum match leaves code 3 free for 16-bit lengths in Blosc2LZ.
+  // The six-byte minimum match leaves code 3 free for 16-bit lengths in Blizz.
   bool wide = extended && len >= 256;
   *op++ = (uint8_t)(((wide ? 3U : 7U) << 5U) + (is_far ? 31 : distance >> 8));
   if (wide) {
@@ -1014,14 +1014,14 @@ BLOSCLZ_ALWAYS_INLINE uint32_t htab_reset(uint32_t htab[], uint8_t hashlog, blos
 
 static const double probe_min_ratio[10] = {0, 1.3, 1.25, 1.2, 1.2, 1.2, 1.2, 1.15, 1.1, 1.0};
 enum { PROBE_HASHLOG = 11, MATCH_SHIFT = 3 };
-// Match codes store length minus two. Blosc2LZ uses 1 for literals and 3 for wide lengths.
+// Match codes store length minus two. Blizz uses 1 for literals and 3 for wide lengths.
 #define MIN_MATCH_LEN 4
 #if MIN_MATCH_LEN < 4
-#error "Blosc2LZ requires matches of at least six bytes"
+#error "Blizz requires matches of at least six bytes"
 #endif
 
 #ifndef BLOSCLZ_BUILD_AVX2
-/* Blosc2LZ can produce one probe window without transposing the entire block. */
+/* Blizz can produce one probe window without transposing the entire block. */
 bool blosclz_probe_passes(uint8_t* sample, int length, int clevel) {
   uint32_t table[1U << PROBE_HASHLOG] = {0};
   return get_cratio(sample, length, MIN_MATCH_LEN, MATCH_SHIFT, table, PROBE_HASHLOG, 0, 0)
@@ -2352,7 +2352,7 @@ BLOSCLZ_ALWAYS_INLINE int blosclz_decompress_impl(const void* input, int length,
         }
       }
       /* At this point: ctrl >= copy, ip_limit - ip >= 6, op_limit - op >= 33. */
-      // Blosc2LZ uses length codes 3 and 7 for long matches.
+      // Blizz uses length codes 3 and 7 for long matches.
       if (DECODE_LIKELY(extended ? (ctrl & 0x60) != 0x60 : ctrl < 224)) {
         int32_t len = (int32_t)(ctrl >> 5U) + 2;
         int32_t ofs = ((int32_t)(ctrl & 31U) << 8U) + *ip++;
