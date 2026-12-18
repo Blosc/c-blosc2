@@ -1,21 +1,72 @@
 Release notes for C-Blosc2
 ==========================
 
-Changes from 3.9.2 to 3.9.3
-===========================
+Changes from 3.9.2 to 3.10.0
+============================
 
-* **Blizz 1.0.0beta1** is a new opt-in codec for Blosc2 chunks. It chooses
-  filters per block and works without Zstd or plugins. See the
-  [Blizz guide](bench/blizz.md) for usage and benchmarks. Readers need
-  Blizz support to decompress data written with this codec.
-* **BloscLZ 2.7.2** fixes reuse of the match table when a worker switches
-  compression levels after level 9. The BloscLZ format is unchanged.
-* **Self-contained `blosc/` sources without `plugins/`**. Move
+* **Blizz 1.0.0beta1** is a new opt-in adaptive built-in codec (`BLOSC_BLIZZ`,
+  `"blizz"`, codec ID 6, chunk format 5, version 1). It chooses byte shuffle,
+  byte shuffle with ByteDelta, or bitshuffle per block, supports extended LZ
+  tokens, sparse/separated/palette/plane modes, standalone four-stream
+  canonical Huffman coding (with runtime x86-64 BMI2 dispatch), and lossless
+  BF16 packing (NF12) at levels 1–5. It works without Zstd or plugins and
+  requires extended headers, zero metadata, no outer filters, and unsplit
+  blocks. See the [Blizz guide](bench/blizz.md) for usage and benchmarks.
+  Readers need Blizz support to decompress data written with this codec.
+* **Big-endian (`s390x`) support and CI** (#467). Write special-chunk headers
+  (`blosc2_chunk_zeros`, `blosc2_chunk_uninit`, `blosc2_chunk_nans`,
+  `blosc2_chunk_repeatval`) in little-endian byte order, keep frame chunk
+  offsets consistently little-endian on the wire (including special-value
+  offsets), decode lazy-chunk `bstarts` with `sw32_()`, fix big-endian
+  assumptions in tests and `compat/filegen.c`, and add an
+  `Ubuntu GCC s390x (QEMU)` CI job.
+* **BloscLZ 2.7.2 and core performance**:
+  - Fix reuse of the match table when a worker switches compression levels
+    after level 9. The BloscLZ format is unchanged.
+  - Speed up BloscLZ decoding of long, short-distance matches.
+  - Schedule compressed blocks dynamically during parallel decompression.
+  - Size automatic BloscLZ, LZ4, and Blizz blocks in STUNE for parallel
+    compression, remembering automatic sizing across context reuse.
+* **Self-contained `blosc/` sources without `plugins/`** (#907). Move
   `bytedelta.c` and `bytedelta.h` from `plugins/filters/bytedelta/` to
   `blosc/`, and guard the ZFP plugin header include in `blosc/blosc2.c` with
   `HAVE_ZFP`. Custom or vendored build files that list
   `plugins/filters/bytedelta/bytedelta.c` directly should update the path to
   `blosc/bytedelta.c`.
+* **Security and robustness fixes**:
+  - Bound metalayer array capacity in `blosc2_meta_add()`,
+    `blosc2_vlmeta_add()`, and `b2nd_create_ctx()` to prevent heap buffer
+    overflows (#908).
+  - Reject `vlmetalayer` content shorter than `BLOSC_MIN_HEADER_LENGTH`
+    before parsing its chunk header (#898).
+  - Return `-1` and set output pointers to `NULL` in
+    `blosc2_get_complib_info()` for unknown compressor names.
+* **Portability, packaging, and examples**:
+  - Fix builds and tests on OpenBSD: detect `librt` via `BLOSC_HAVE_LIBRT`,
+    guard missing `mincore()`, and `msync()` before `ftruncate()` on
+    memory-mapped files (#899).
+  - Guard `statx()` calls on Android API < 30 (#900).
+  - Only define Python-wheel fallback CMake targets in
+    `Blosc2Config.cmake.in` when the referenced library files exist (#901).
+  - Enable Cygwin CI on pull requests and branch pushes, and fix flaky
+    `test_shared_pool` (#905).
+  - Add `examples/lz4_dict.c` demonstrating LZ4/LZ4HC dictionary compression
+    and persistence (#897), and update `examples/many_compressors.c` to the
+    Blosc2 API including Blizz.
+
+Thanks to our external contributors:
+
+* **Farkhalit Rida** ([@fr-manvi](https://github.com/fr-manvi)) for the
+  `vlmetalayer` short-content check ([#898](https://github.com/Blosc/c-blosc2/pull/898))
+  and metalayer capacity bounds ([#908](https://github.com/Blosc/c-blosc2/pull/908)).
+* **Billy Robert O'Neal III** ([@BillyONeal](https://github.com/BillyONeal))
+  for the Android `statx()` guard ([#900](https://github.com/Blosc/c-blosc2/pull/900))
+  and CMake config target guards ([#901](https://github.com/Blosc/c-blosc2/pull/901)).
+* **H. Joe Lee** ([@hyoklee](https://github.com/hyoklee)) for the OpenBSD
+  build fixes ([#899](https://github.com/Blosc/c-blosc2/pull/899)) and
+  `test_shared_pool` fix ([#905](https://github.com/Blosc/c-blosc2/pull/905)).
+* **Lance Uymatiao** ([@lanceu0128](https://github.com/lanceu0128)) for the
+  LZ4/LZ4HC dictionary example ([#897](https://github.com/Blosc/c-blosc2/pull/897)).
 
 Changes from 3.9.1 to 3.9.2
 ===========================

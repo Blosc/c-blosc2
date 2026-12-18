@@ -1,24 +1,31 @@
-# Announcing C-Blosc2 3.9.2
+# Announcing C-Blosc2 3.10.0
 A fast, compressed, and persistent binary data store library for C.
 
 ## What is new?
 
-C-Blosc2 3.9.2 is a hot-fix release addressing an environment-dependent
-prefetch test failure reported in Debian's Salsa CI.
+The main highlight in C-Blosc2 3.10.0 is **Blizz 1.0.0beta1**, a new built-in
+adaptive codec, along with full big-endian support, faster decompression, and
+several stability and portability fixes:
 
-- The warm-cache read-count check in `test_b2nd_prefetch` is now diagnostic
-  by default. Cache residency and the ability to query it depend on the
-  environment, and redundant prefetch reads are valid fallback behavior.
-- Controlled runners can retain strict efficiency checking by setting
-  `BLOSC_TEST_PREFETCH_CACHE_EFFICIENCY=1`.
-- Data-correctness and concurrency checks remain mandatory.
+- **Blizz 1.0.0beta1** (`BLOSC_BLIZZ`, `"blizz"`): a new opt-in built-in codec
+  that automatically adapts to each block's data—combining shuffle, delta,
+  bitshuffle, LZ, entropy coding, and lossless `bfloat16` packing—with no
+  external dependencies or plugins required. Benchmarks and design notes are in
+  [bench/blizz.md](https://github.com/Blosc/c-blosc2/blob/main/bench/blizz.md).
+- **Big-endian support** (#467): Blosc2 chunks and frames are now fully
+  portable between little-endian and big-endian systems, backed by automated
+  `s390x` testing in CI.
+- **Faster compression and decompression**: updated BloscLZ to 2.7.2, improved
+  parallel decompression load balancing across threads, and refined automatic
+  block sizing for BloscLZ, LZ4, and Blizz.
+- **Security, stability, and portability**: fixed bounds-checking issues in
+  metalayer handling (#898, #908), made the core `blosc/` sources buildable
+  without `plugins/` (#907), improved support for OpenBSD, Android, Cygwin,
+  and CMake consumers, and added an LZ4 dictionary example.
 
-There are no library implementation, public API, ABI, or on-disk format
-changes in this release.
-
-Thanks to **Antonio Valentino** ([@avalentino](https://github.com/avalentino))
-for reporting the Debian CI failure
-([#896](https://github.com/Blosc/c-blosc2/issues/896)).
+Thanks to our external contributors **Farkhalit Rida** (@fr-manvi),
+**Billy Robert O'Neal III** (@BillyONeal), **H. Joe Lee** (@hyoklee), and
+**Lance Uymatiao** (@lanceu0128).
 
 For more info, see the release notes in:
 
