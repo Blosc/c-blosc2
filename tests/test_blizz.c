@@ -26,6 +26,17 @@ static blosc2_cparams params(int level, int ts) {
   return cp;
 }
 
+static int32_t load32(const uint8_t* p) {
+  return (int32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24);
+}
+
+static void store32(uint8_t* p, int32_t v) {
+  p[0] = (uint8_t)v;
+  p[1] = (uint8_t)(v >> 8);
+  p[2] = (uint8_t)(v >> 16);
+  p[3] = (uint8_t)((uint32_t)v >> 24);
+}
+
 static void check_public_codec(void) {
   const char* name;
   CHECK(BLOSC_BLIZZ == 6 && blosc2_compcode_to_compname(6, &name) == 6);
@@ -55,6 +66,31 @@ static void check_public_codec(void) {
 
   buf[BLOSC2_CHUNK_VERSIONLZ]++;
   CHECK(blosc2_decompress(buf, n, output, SIZE) == BLOSC2_ERROR_VERSION_SUPPORT);
+  buf[BLOSC2_CHUNK_VERSIONLZ] = BLOSC_BLIZZ_VERSION_FORMAT;
+
+  // Blizz requires the extended header; reject Blosc1 headers on decompress and getitem.
+  static uint8_t blosc1[SIZE + BLOSC_MIN_HEADER_LENGTH];
+  int32_t diff = BLOSC_EXTENDED_HEADER_LENGTH - BLOSC_MIN_HEADER_LENGTH;
+  int32_t blocksize = load32(buf + BLOSC2_CHUNK_BLOCKSIZE);
+  int32_t nblocks = (SIZE + blocksize - 1) / blocksize;
+  memcpy(blosc1, buf, BLOSC_MIN_HEADER_LENGTH);
+  blosc1[BLOSC2_CHUNK_FLAGS] &= (uint8_t)~(BLOSC_DOSHUFFLE | BLOSC_DOBITSHUFFLE);
+  store32(blosc1 + BLOSC2_CHUNK_CBYTES, n - diff);
+  memcpy(blosc1 + BLOSC_MIN_HEADER_LENGTH, buf + BLOSC_EXTENDED_HEADER_LENGTH,
+         (size_t)(n - BLOSC_EXTENDED_HEADER_LENGTH));
+  for (int32_t j = 0; j < nblocks; ++j) {
+    uint8_t* bp = blosc1 + BLOSC_MIN_HEADER_LENGTH + 4 * j;
+    store32(bp, load32(bp) - diff);
+  }
+  CHECK(blosc2_decompress(blosc1, n - diff, output, SIZE) == BLOSC2_ERROR_INVALID_HEADER);
+  CHECK(blosc2_getitem(blosc1, n - diff, 0, 4, output, 16) == BLOSC2_ERROR_INVALID_HEADER);
+
+  memcpy(blosc1, buf, BLOSC_MIN_HEADER_LENGTH);
+  blosc1[BLOSC2_CHUNK_FLAGS] = (uint8_t)((BLOSC_BLIZZ_FORMAT << 5) | BLOSC_MEMCPYED);
+  store32(blosc1 + BLOSC2_CHUNK_CBYTES, BLOSC_MIN_HEADER_LENGTH + SIZE);
+  memcpy(blosc1 + BLOSC_MIN_HEADER_LENGTH, input, SIZE);
+  CHECK(blosc2_decompress(blosc1, BLOSC_MIN_HEADER_LENGTH + SIZE, output, SIZE) ==
+        BLOSC2_ERROR_INVALID_HEADER);
 
   // Frames use 6 as the escape for the full codec ID.
   blosc2_cparams cp = params(9, 4);
@@ -74,10 +110,6 @@ static void check_public_codec(void) {
   blosc2_schunk_free(copy);
   if (needs_free) free(frame);
   blosc2_schunk_free(sc);
-}
-
-static int32_t load32(const uint8_t* p) {
-  return (int32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24);
 }
 
 static int copy_postfilter(blosc2_postfilter_params* params) {

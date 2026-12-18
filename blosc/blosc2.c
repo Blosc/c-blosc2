@@ -1071,8 +1071,14 @@ static int blosc2_initialize_context_from_header(blosc2_context* context, blosc_
   context->blosc2_flags2 = header->blosc2_flags2;
   context->blosc2_flags = header->blosc2_flags;
   context->compcode = header->flags >> 5;
-  if (context->compcode == BLOSC_BLIZZ_FORMAT && header->versionlz != BLOSC_BLIZZ_VERSION_FORMAT) {
-    return BLOSC2_ERROR_VERSION_SUPPORT;
+  if (context->compcode == BLOSC_BLIZZ_FORMAT) {
+    if (header->versionlz != BLOSC_BLIZZ_VERSION_FORMAT) {
+      return BLOSC2_ERROR_VERSION_SUPPORT;
+    }
+    if (!((context->header_flags & BLOSC_DOSHUFFLE) &&
+          (context->header_flags & BLOSC_DOBITSHUFFLE))) {
+      return BLOSC2_ERROR_INVALID_HEADER;
+    }
   }
   if (context->compcode == BLOSC_UDCODEC_FORMAT) {
     context->compcode = header->udcompcode;
