@@ -85,6 +85,19 @@ static int copy_postfilter(blosc2_postfilter_params* params) {
   return 0;
 }
 
+static int check_untouched_postfilter(blosc2_postfilter_params* params) {
+  const uint8_t* expected = (const uint8_t*)params->user_data + params->offset;
+  if (memcmp(params->input, expected, (size_t)params->size) != 0) {
+    return 1;
+  }
+  for (int32_t i = 0; i < params->size; ++i) {
+    if (params->output[i] != 0xa5) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static void check_auto_shuffle(void) {
   enum { B = 32768, N = 4 * B };
   static uint8_t input[N], output[N], buf[N + BLOSC2_MAX_OVERHEAD];
@@ -134,6 +147,26 @@ static void check_auto_shuffle(void) {
   CHECK(n > 0 && n < 2 * B);
   memset(output, 0, 2 * B);
   CHECK(blosc2_decompress_ctx(dc, buf, n, output, 2 * B) == 2 * B && !memcmp(input, output, 2 * B));
+  blosc2_free_ctx(dc);
+
+  // Decompressing with a postfilter must not touch dest before the postfilter runs.
+  postparams.user_data = input;
+  dp.postfilter = check_untouched_postfilter;
+  for (int16_t threads = 1; threads <= 2; ++threads) {
+    dp.nthreads = threads;
+    dc = blosc2_create_dctx(dp);
+    CHECK(dc);
+    memset(output, 0xa5, 2 * B);
+    CHECK(blosc2_decompress_ctx(dc, buf, n, output, 2 * B) == 2 * B);
+    for (int i = 0; i < 2 * B; ++i) CHECK(output[i] == 0xa5);
+    blosc2_free_ctx(dc);
+  }
+  dp.nthreads = 1;
+  dc = blosc2_create_dctx(dp);
+  CHECK(dc);
+  memset(output, 0xa5, B);
+  CHECK(blosc2_getitem_ctx(dc, buf, n, 0, B / 2, output, B) == B);
+  for (int i = 0; i < B; ++i) CHECK(output[i] == 0xa5);
   blosc2_free_ctx(dc);
   blosc2_free_ctx(cc);
 }

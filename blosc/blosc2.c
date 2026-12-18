@@ -2507,9 +2507,11 @@ static int blosc_d(
       }
   #endif /*  HAVE_ZSTD */
       else if (compformat == BLOSC_BLIZZ_FORMAT) {
-        // With a postfilter, tmp holds its input and the final output is free for scratch.
-        nbytes = blizz_decompress(src, cbytes, _dest, neblock, typesize,
-                                  _dest == tmp ? dest + dest_offset : tmp, tmp2);
+        // With a postfilter, tmp holds its input; use the idle thread scratch buffer
+        // so dest stays untouched before the postfilter runs.
+        uint8_t* blizz_tmp = _dest == tmp ?
+            (tmp2 == thread_context->tmp2 ? thread_context->tmp3 : thread_context->tmp2) : tmp;
+        nbytes = blizz_decompress(src, cbytes, _dest, neblock, typesize, blizz_tmp, tmp2);
       }
       else if (compformat == BLOSC_UDCODEC_FORMAT) {
         bool getcell = false;
