@@ -65,5 +65,20 @@ int main(void) {
   CHECK(n == (int)sizeof(packed));
   CHECK(!memcmp(encoded + 1, packed, sizeof(packed)));
   CHECK(encoded[0] == 0xa5 && encoded[1 + sizeof(packed)] == 0xa5);
+
+  /* Two mandatory escapes break even at eight groups and save two bytes at nine. */
+  for (int off = 0; off < 16; ++off) {
+    uint8_t *src = input + off, *dst = encoded + off;
+    for (int i = 0; i < 10; ++i) memcpy(src + 16 * i, mixed + 1, 16);
+    src[16 * (off % 4) + 1] = src[16 * 7 + 1] = 0;
+    CHECK(nf12_encode(src, 128, dst, 128) == 0);
+    int raw = 9 * 16 + 2 * (off % 8);
+    CHECK(nf12_encode(src, raw, dst, raw - 3) == 0);
+    n = nf12_encode(src, raw, dst, raw - 2);
+    CHECK(n == raw - 2 && nf12_open(&b, dst, n, raw) == 0 && b.nescapes == 2);
+    CHECK(nf12_decode(dst, n, decoded + off, raw) == raw && !memcmp(src, decoded + off, raw));
+    dst[1] = 240;
+    CHECK(nf12_decode(dst, n, decoded + off, raw) < 0);
+  }
   return 0;
 }

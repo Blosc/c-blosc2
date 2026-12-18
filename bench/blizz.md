@@ -1,6 +1,8 @@
 # Blizz
 
-Blizz is a built-in adaptive codec. It chooses byte shuffle, byte shuffle with ByteDelta, or bitshuffle for each block. Each block has one stream. Raw blocks stay in input order. All levels use the same internal LZ format with extended lengths for long literals and matches.
+Blizz is a built-in adaptive codec. It chooses byte shuffle, byte shuffle with ByteDelta, or bitshuffle for each block. Each block has one stream. Raw blocks stay in input order. All levels share an internal LZ format with extended lengths for long literals and matches.
+
+At levels 1–5 Blizz can also pack two-byte elements with bit patterns common in BF16 weights. This choice only affects storage. Decoding restores every input bit regardless of the data type.
 
 Select `"blizz"` or `BLOSC_BLIZZ` (codec ID 6). The beta reports `1.0.0beta1` through `blosc2_get_complib_info()`. The Blosc2 chunk header uses compressor format 5 and codec format version 1. Readers need Blizz support. Use BloscLZ when a reader only supports earlier releases.
 

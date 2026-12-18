@@ -1031,9 +1031,14 @@ static bool prefer_direct_planes(const uint8_t* src, int typesize) {
   return false;
 }
 
-// Leave predictable signs and near-constant exponents to bitshuffle.
-// The packer checks the whole block so a single outlier need not veto it.
-static bool prefer_nf12(const uint8_t* src) {
+// Predict whether packing will help. The packer checks the whole block.
+static bool prefer_nf12(const uint8_t* src, int len) {
+  // Skip leading padding and leave repeated rows to LZ.
+  if (len >= 256) {
+    const uint8_t* middle = src + 2 * (len / 4);
+    if (memcmp(src, middle, 16) == 0) return false;
+    src = middle;
+  }
   int changes = 0, low = src[1] & 127, high = low;
   for (int i = 1; i < 64; ++i) {
     int magnitude = src[2 * i + 1] & 127;
@@ -1049,7 +1054,7 @@ int blizz_compress(struct thread_context* worker, const uint8_t* src, int len,
   if (cap <= 1) return 0;
   int level = worker->parent_context->clevel;
   int typesize = worker->parent_context->typesize;
-  if (typesize == 2 && level <= 5 && len >= 128 && len % 2 == 0 && prefer_nf12(src)) {
+  if (typesize == 2 && level <= 5 && len >= 128 && len % 2 == 0 && prefer_nf12(src, len)) {
     int n = nf12_encode(src, len, dest + 1, cap - 1);
     if (n > 0 && n + 1 < len) {
       dest[0] = BLIZZ_NF12_TAG;

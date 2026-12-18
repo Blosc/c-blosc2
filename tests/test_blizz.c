@@ -262,8 +262,8 @@ static void check_direct_planes(void) {
 }
 
 static void check_nf12_blocks(void) {
-  enum { B = 32768, SIZE = 2 * B };
-  // The first sample includes an outlier. The second block is a counter.
+  enum { B = 32768, SIZE = 3 * B };
+  // Padded weights with an outlier, a counter, and identical rows of weights.
   uint32_t seed = 42;
   for (int i = 0; i < B; i += 2) {
     seed = 1664525u * seed + 1013904223u;
@@ -272,7 +272,9 @@ static void check_nf12_blocks(void) {
     input[B + i] = (uint8_t)(i / 2);
     input[B + i + 1] = (uint8_t)(i >> 9);
   }
-  input[1] = 0;
+  for (int i = 0; i < B; i += 512) memcpy(input + 2 * B + i, input, 512);
+  memset(input, 0, 128);
+  input[B / 2 + 1] = 0;
   blosc2_context* dc = blosc2_create_dctx(BLOSC2_DPARAMS_DEFAULTS);
   CHECK(dc);
   for (int level = 1; level <= 9; ++level) {
@@ -285,9 +287,11 @@ static void check_nf12_blocks(void) {
     CHECK(n > 0 && n < SIZE);
     int first = load32(buf + BLOSC_EXTENDED_HEADER_LENGTH);
     int second = load32(buf + BLOSC_EXTENDED_HEADER_LENGTH + 4);
+    int third = load32(buf + BLOSC_EXTENDED_HEADER_LENGTH + 8);
     CHECK(first > 0 && first < n - 5 && second > 0 && second < n - 5);
     CHECK((buf[first + 4] == BLIZZ_NF12_TAG) == (level <= 5));
     CHECK(buf[second + 4] != BLIZZ_NF12_TAG);
+    CHECK(third > 0 && third < n - 5 && buf[third + 4] != BLIZZ_NF12_TAG);
     CHECK(blosc2_decompress_ctx(dc, buf, n, output, SIZE) == SIZE && !memcmp(input, output, SIZE));
     CHECK(blosc2_getitem_ctx(dc, buf, n, B / 2 - 1, 2, output, 4) == 4);
     CHECK(!memcmp(input + B - 2, output, 4));
