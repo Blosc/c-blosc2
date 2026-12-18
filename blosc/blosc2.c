@@ -7574,6 +7574,16 @@ int blosc2_set_maskout(blosc2_context *ctx, bool *maskout, int nblocks) {
 }
 
 
+static void write_special_header(void* dest, blosc_header* header) {
+  if (!is_little_endian()) {
+    header->nbytes = bswap32_(header->nbytes);
+    header->blocksize = bswap32_(header->blocksize);
+    header->cbytes = bswap32_(header->cbytes);
+  }
+  memcpy((uint8_t*)dest, header, sizeof(*header));
+}
+
+
 /* Create a chunk made of zeros */
 int blosc2_chunk_zeros(blosc2_cparams cparams, const int32_t nbytes, void* dest, int32_t destsize) {
   if (destsize < BLOSC_EXTENDED_HEADER_LENGTH) {
@@ -7613,7 +7623,7 @@ int blosc2_chunk_zeros(blosc2_cparams cparams, const int32_t nbytes, void* dest,
   header.blocksize = context->blocksize;
   header.cbytes = BLOSC_EXTENDED_HEADER_LENGTH;
   header.blosc2_flags = BLOSC2_SPECIAL_ZERO << 4;  // mark chunk as all zeros
-  memcpy((uint8_t *)dest, &header, sizeof(header));
+  write_special_header(dest, &header);
 
   blosc2_free_ctx(context);
 
@@ -7659,7 +7669,7 @@ int blosc2_chunk_uninit(blosc2_cparams cparams, const int32_t nbytes, void* dest
   header.blocksize = context->blocksize;
   header.cbytes = BLOSC_EXTENDED_HEADER_LENGTH;
   header.blosc2_flags = BLOSC2_SPECIAL_UNINIT << 4;  // mark chunk as uninitialized
-  memcpy((uint8_t *)dest, &header, sizeof(header));
+  write_special_header(dest, &header);
 
   blosc2_free_ctx(context);
 
@@ -7706,7 +7716,7 @@ int blosc2_chunk_nans(blosc2_cparams cparams, const int32_t nbytes, void* dest, 
   header.blocksize = context->blocksize;
   header.cbytes = BLOSC_EXTENDED_HEADER_LENGTH;
   header.blosc2_flags = BLOSC2_SPECIAL_NAN << 4;  // mark chunk as all NaNs
-  memcpy((uint8_t *)dest, &header, sizeof(header));
+  write_special_header(dest, &header);
 
   blosc2_free_ctx(context);
 
@@ -7754,7 +7764,7 @@ int blosc2_chunk_repeatval(blosc2_cparams cparams, const int32_t nbytes,
   header.blocksize = context->blocksize;
   header.cbytes = BLOSC_EXTENDED_HEADER_LENGTH + cparams.typesize;
   header.blosc2_flags = BLOSC2_SPECIAL_VALUE << 4;  // mark chunk as all repeated value
-  memcpy((uint8_t *)dest, &header, sizeof(header));
+  write_special_header(dest, &header);
   memcpy((uint8_t *)dest + sizeof(header), repeatval, cparams.typesize);
 
   blosc2_free_ctx(context);
