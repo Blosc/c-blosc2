@@ -7235,6 +7235,11 @@ int blosc2_get_complib_info(const char* compname, char** complib, char** version
 
   clibcode = compname_to_clibcode(compname);
   clibname = clibcode_to_clibname(clibcode);
+  if (clibname == NULL) {
+    *complib = NULL;
+    *version = NULL;
+    return -1;
+  }
 
   /* complib version */
   if (clibcode == BLOSC_BLOSCLZ_LIB) {
