@@ -94,9 +94,3 @@ echo "$work"
 ```
 
 The harness takes the element width, raw file, threads, trial-order seed and chunk size in KiB. Use `u8` for one-byte data. It runs all nine levels, warms up both directions and checks decoded bytes. Rates are median decimal GB/s of original data over three encode and five decode passes. Compare the median across seeds per level and input. The CSV's first field identifies the width argument, so keep the input name in the filename.
-
-## Entropy coding comparison
-
-The measurements below used the same codec implementation on the `next` development branch before the backport to `main`.
-
-The [decoder comparison](results-blizz/huffman-decoder.md) covers levels 8 and 9 at one thread and full concurrency on the M4 Pro, Ryzen 7 7800X3D and Core i9-13900K. It includes a [follow-up on the optimized loops](results-blizz/huffman-decoder.md#fixed-and-variable-output-loops). The [initial Huffman experiments](results-blizz/huffman.md) also compare against Zstd's internal Huffman routines.
