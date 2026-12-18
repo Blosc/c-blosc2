@@ -108,7 +108,7 @@ int64_t append_chunks(blosc2_schunk* schunk, char** chunk_buffers, int nchunks_t
     
     nchunks = blosc2_schunk_append_buffer(schunk, chunk_buffer, chunk_payload_len + 1);
     if (nchunks < 0) {
-      fprintf(stderr, "failed to append chunk");
+      fprintf(stderr, "failed to append chunk\n");
       return -1;
     }
   }
@@ -118,7 +118,7 @@ int64_t append_chunks(blosc2_schunk* schunk, char** chunk_buffers, int nchunks_t
 
 /* 
  * Use the public blosc2_schunk_get_cparams() API to inspect
- * the schunk’s current compression settings, including after
+ * the schunk's current compression settings, including after
  * reopening. It allocates a parameter struct that the caller
  * must free.
  */
@@ -149,7 +149,7 @@ int print_and_validate_schunk(blosc2_schunk* schunk, size_t nchunks, char* expec
   int rc = 0;
   for (size_t i = 0; i < nchunks; i++) {
     const char* expected_result = expected_results[i];
-    rc = print_and_validate_chunk(schunk, i, expected_result);
+    rc = print_and_validate_chunk(schunk, (int)i, expected_result);
     if (rc < 0) {
       return rc;
     }
@@ -197,12 +197,12 @@ int main(void) {
 
   int64_t nchunks = append_chunks(schunk, chunk_buffers, 3);
   if (nchunks < 0) {
-    fprintf(stderr, "failed to append chunks");
+    fprintf(stderr, "failed to append chunks\n");
     goto cleanup;
   }
 
   printf("After appending chunks to the schunk...\n");
-  int print_rc = print_and_validate_schunk(schunk, nchunks, chunk_buffers, 1);
+  int print_rc = print_and_validate_schunk(schunk, (size_t)nchunks, chunk_buffers, 1);
   if (print_rc < 0) {
     fprintf(stderr, "validation failed\n");
     goto cleanup;
@@ -222,7 +222,7 @@ int main(void) {
   }
 
   printf("\nAfter closing and reopening, the data (and LZ4 dict) should persist...\n");
-  print_rc = print_and_validate_schunk(schunk, nchunks, chunk_buffers, 1);
+  print_rc = print_and_validate_schunk(schunk, (size_t)nchunks, chunk_buffers, 1);
   if (print_rc < 0) {
     fprintf(stderr, "validation failed\n");
     goto cleanup;
@@ -246,7 +246,7 @@ int main(void) {
 
   nchunks = append_chunks(schunk_no_dict, chunk_buffers, 3);
   if (nchunks < 0) {
-    fprintf(stderr, "failed to append chunks");
+    fprintf(stderr, "failed to append chunks\n");
     goto cleanup;
   }
 
@@ -257,7 +257,7 @@ int main(void) {
   // On the author's machine, including a dict here
   // reduces compressed size from 10,591 -> 5,920 bytes.
   printf("\nAfter appending the same chunks without a dictionary...\n");
-  print_rc = print_and_validate_schunk(schunk_no_dict, nchunks, chunk_buffers, 0);
+  print_rc = print_and_validate_schunk(schunk_no_dict, (size_t)nchunks, chunk_buffers, 0);
   if (print_rc < 0) {
     fprintf(stderr, "validation failed\n");
     goto cleanup;
