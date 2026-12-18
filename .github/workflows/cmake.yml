@@ -247,4 +247,8 @@ jobs:
       run: cmake --build build-s390x --parallel "$(nproc)"
 
     - name: Run test cases
-      run: ctest --test-dir build-s390x -C Release -j "$(nproc)" --output-on-failure --max-width 120
+      # Skip the four slowest bulk-throughput tests under QEMU; faster tests still cover these paths.
+      run: >-
+        ctest --test-dir build-s390x -C Release -j "$(nproc)"
+        -E '^(test_b2nd_prefetch|test_insert_chunk|test_sframe|test_deferred_updates)$'
+        --output-on-failure --max-width 120
