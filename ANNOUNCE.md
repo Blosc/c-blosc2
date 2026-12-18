@@ -36,7 +36,7 @@ https://github.com/Blosc/c-blosc2/blob/main/RELEASE_NOTES.md
 Blosc2 is a high-performance data container optimized for binary data.
 Blosc2 is the next generation of Blosc, an
 [award-winning library](https://www.blosc.org/posts/prize-push-Blosc2)
-that has been around for more than a decade.
+that has been around for almost two decades trying to make things lighter :-)
 
 Blosc2 expands the capabilities of Blosc by providing a higher level
 container that is able to store many chunks on it (hence the super-chunk name).
