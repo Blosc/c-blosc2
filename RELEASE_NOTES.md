@@ -1,6 +1,16 @@
 Release notes for C-Blosc2
 ==========================
 
+Changes for 4.0
+===============
+
+* Add the optional B2ND compute engine. Configure with
+  `-DBLOSC2_BUILD_COMPUTE=ON` for MiniExpr-backed expressions, reductions,
+  numerical constructors such as `b2nd_linspace()` and `b2nd_arange()`,
+  random sampling, grouping and matrix products. Standalone builds default
+  to compression and storage. Check `BLOSC2_HAVE_COMPUTE` in `b2nd.h` or
+  call `b2nd_exec_available()` at runtime.
+
 Changes from 3.9.2 to 3.9.3
 ===========================
 
@@ -69,12 +79,6 @@ Thanks to our external contributors:
 
 Changes from 3.8.0 to 3.9.0
 ===========================
-
-* Add `b2nd_linspace()` and `b2nd_arange()` floating-point constructors, with
-  logical C-order generation directly into compressed chunks. Support float32
-  and float64, padded multidimensional layouts, and non-native byte order.
-  Optionally use prebuilt miniexpr ramp kernels via `BLOSC2_MINIEXPR_ROOT`.
-  Update `bench/sum_linspace.c` to use the public b2nd constructor.
 
 * **Zstd 1.6.0** (security). Update the bundled/fetched Zstandard to 1.6.0, which
   fixes CVE-2026-124851 (streaming decompression of malformed data could expose

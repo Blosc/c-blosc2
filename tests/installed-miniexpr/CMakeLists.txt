@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(installed_miniexpr_consumer LANGUAGES C)
 
-find_package(Blosc2 CONFIG REQUIRED)
+find_package(Blosc2 CONFIG REQUIRED COMPONENTS COMPUTE)
 if(NOT TARGET miniexpr::core)
     message(FATAL_ERROR "Blosc2 did not resolve its static miniexpr dependency")
 endif()

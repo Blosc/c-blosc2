@@ -1,40 +1,39 @@
 # Developer notes
 
-## b2nd constructors with miniexpr
+## Optional B2ND compute engine
 
-`BLOSC2_MINIEXPR_ROOT` enables SIMD acceleration for `b2nd_linspace()` and
-`b2nd_arange()`. Point it to a built miniexpr source tree or installation
-containing the core `miniexpr` library and headers (`miniexpr_kernel.h`,
-`miniexpr_grid.h`, `miniexpr_reduce.h`).
-Constructors and the optional `sum_linspace` benchmark use the core library
-directly and do not need JSON support.
-The 1.0 cleanup baseline is miniexpr
-`41aad03c9146a273775c3d50cd28fcd9f099f257` (`next`).
-Install `miniexpr_types.h` alongside the kernel/grid/reduction headers; new
-constructor code does not depend on the callback-bearing compatibility API.
+A standalone build provides compression, storage, array I/O, constant fills
+and byte repetition. It does not need MiniExpr or link Accelerate. The
+`BUILD_LITE` codec selection is independent of the compute option.
 
-A parent CMake build can instead set `BLOSC2_USE_PARENT_MINIEXPR=ON` after
-defining `miniexpr::core` and before adding C-Blosc2. Do not also set
-`BLOSC2_MINIEXPR_ROOT`. This shares one core with other targets in the parent
-build. To install static C-Blosc2 when miniexpr is also built from source in
-the parent, configure miniexpr with `MINIEXPR_INSTALL_CORE=ON` so both packages
-are exported for downstream consumers.
-
-For sibling checkouts, run from the repository root:
+Enable numerical constructors, expressions, reductions, random sampling,
+grouped operations and matrix products with one CMake option.
 
 ```sh
-cmake -S ../miniexpr -B ../miniexpr/build -DCMAKE_BUILD_TYPE=Release
-cmake --build ../miniexpr/build --target miniexpr -j8
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DBUILD_TESTS=ON -DBUILD_BENCHMARKS=ON \
-  -DBLOSC2_MINIEXPR_ROOT=../miniexpr
-cmake --build build --target sum_linspace test_b2nd_constructors -j8
-./build/bench/sum_linspace
-ctest --test-dir build -R '^test_b2nd_constructors$' --output-on-failure
+cmake -S . -B build-compute -DCMAKE_BUILD_TYPE=Release -DBLOSC2_BUILD_COMPUTE=ON
+cmake --build build-compute -j8
+ctest --test-dir build-compute -R '^test_b2nd_' --output-on-failure
 ```
 
-The benchmark should report `b2nd_linspace (miniexpr)`.
-To test native constructors, configure with `-DBLOSC2_MINIEXPR_ROOT=`;
-add `-DBENCH_MINIEXPR_ROOT=../miniexpr` to retain the benchmark's reduction
-dependency. Without either option, constructors use native C and the
-`sum_linspace` target is omitted.
+Compute requires MiniExpr. The bundled build fetches a pinned core with
+SLEEF and the TinyCC JIT off by default. Windows compute builds require
+clang-cl. The optional `sum_linspace` benchmark needs plugins for BYTEDELTA.
+
+- Set `BLOSC2_MINIEXPR_ROOT` to an installation prefix or a source tree with
+  a prebuilt library under `build/`. For a relocatable static installation,
+  use the MiniExpr CMake package.
+- With `BLOSC_DEPENDENCY_MODE=EXTERNAL`, supply the installed MiniExpr package
+  on the CMake search path. `AUTO` looks for the package before fetching.
+- A parent project can supply `miniexpr::core` before adding C-Blosc2.
+  Python-Blosc2 requests this using `BLOSC2_USE_PARENT_MINIEXPR=ON`.
+  Install the parent core with `MINIEXPR_INSTALL_CORE=ON` when exporting
+  static targets. Do not mix a parent core with `BLOSC2_MINIEXPR_ROOT`.
+
+For compatibility, requesting a parent core or setting a MiniExpr root
+enables compute on a fresh configuration. An explicit
+`-DBLOSC2_BUILD_COMPUTE=OFF` takes precedence.
+
+Installed clients can request `find_package(Blosc2 CONFIG REQUIRED COMPONENTS COMPUTE)`.
+In C, include `b2nd.h` and check `#if BLOSC2_HAVE_COMPUTE` for the numerical
+APIs. The portable `b2nd_exec.h` interface remains available in both builds.
+Use `b2nd_exec_available()` to check the linked library at runtime.

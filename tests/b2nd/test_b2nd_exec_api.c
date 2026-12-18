@@ -262,16 +262,14 @@ static void test_eval_and_reductions(void) {
 
   b2nd_operand_t where_ops[2] = {B2ND_OPERAND_INITIALIZER, B2ND_OPERAND_INITIALIZER};
   where_ops[0].kind = B2ND_OPERAND_VIEW;
-  where_ops[0].as.view.base = x_vals;
-  where_ops[0].as.view.capacity = sizeof(x_vals);
+  where_ops[0].as.view = (b2nd_view_t){.base = x_vals, .capacity = sizeof(x_vals)};
   where_ops[0].as.view.strides[0] = sizeof(double);
   where_ops[0].as.view.dtype = B2ND_DTYPE_FLOAT64;
   where_ops[0].as.view.ndim = 1;
   where_ops[0].as.view.shape[0] = 10;
 
   where_ops[1].kind = B2ND_OPERAND_VIEW;
-  where_ops[1].as.view.base = mask;
-  where_ops[1].as.view.capacity = sizeof(mask);
+  where_ops[1].as.view = (b2nd_view_t){.base = mask, .capacity = sizeof(mask)};
   where_ops[1].as.view.strides[0] = 1;
   where_ops[1].as.view.dtype = B2ND_DTYPE_BOOL;
   where_ops[1].as.view.ndim = 1;
@@ -280,8 +278,7 @@ static void test_eval_and_reductions(void) {
   double min_out = -1.0;
   b2nd_output_t scalar_out = B2ND_OUTPUT_INITIALIZER;
   scalar_out.kind = B2ND_OUTPUT_VIEW;
-  scalar_out.as.view.base = &min_out;
-  scalar_out.as.view.capacity = sizeof(min_out);
+  scalar_out.as.view = (b2nd_output_view_t){.base = &min_out, .capacity = sizeof(min_out)};
   const char *w_names[2] = {"x", "mask"};
   ev_xopts.expr_options = &min_opts;
   assert(b2nd_eval_into("x * 2.0", w_names, where_ops, 2, &ev_xopts,
@@ -294,7 +291,7 @@ static void test_eval_and_reductions(void) {
   test_cb_sink_state sink_st = {sink_buf, 0, 0};
   b2nd_operand_t cb_in = B2ND_OPERAND_INITIALIZER;
   cb_in.kind = B2ND_OPERAND_SOURCE;
-  cb_in.as.source.dtype = B2ND_DTYPE_FLOAT64;
+  cb_in.as.source = (b2nd_source_t){.dtype = B2ND_DTYPE_FLOAT64};
   cb_in.as.source.itemsize = sizeof(double);
   cb_in.as.source.ndim = 1;
   cb_in.as.source.shape[0] = 10;
@@ -303,7 +300,7 @@ static void test_eval_and_reductions(void) {
 
   b2nd_output_t cb_out = B2ND_OUTPUT_INITIALIZER;
   cb_out.kind = B2ND_OUTPUT_SINK;
-  cb_out.as.sink.dtype = B2ND_DTYPE_FLOAT64;
+  cb_out.as.sink = (b2nd_sink_t){.dtype = B2ND_DTYPE_FLOAT64};
   cb_out.as.sink.itemsize = sizeof(double);
   cb_out.as.sink.ndim = 1;
   cb_out.as.sink.shape[0] = 10;
@@ -396,13 +393,11 @@ static void test_graph_compose_lifetimes_and_abi(void) {
   double out_buf[6] = {0};
   b2nd_operand_t op_in = B2ND_OPERAND_INITIALIZER;
   op_in.kind = B2ND_OPERAND_VIEW;
-  op_in.as.view.base = in_buf;
-  op_in.as.view.capacity = sizeof(in_buf);
+  op_in.as.view = (b2nd_view_t){.base = in_buf, .capacity = sizeof(in_buf)};
   op_in.as.view.strides[0] = sizeof(double);
   b2nd_output_t op_out = B2ND_OUTPUT_INITIALIZER;
   op_out.kind = B2ND_OUTPUT_VIEW;
-  op_out.as.view.base = out_buf;
-  op_out.as.view.capacity = sizeof(out_buf);
+  op_out.as.view = (b2nd_output_view_t){.base = out_buf, .capacity = sizeof(out_buf)};
   op_out.as.view.strides[0] = sizeof(double);
 
   bool admitted = false;
@@ -548,14 +543,12 @@ static void test_graph_compose_lifetimes_and_abi(void) {
   double alias_buf[6] = {1, 2, 3, 4, 5, 6};
   b2nd_operand_t a_in = B2ND_OPERAND_INITIALIZER;
   a_in.kind = B2ND_OPERAND_VIEW;
-  a_in.as.view.base = alias_buf;
-  a_in.as.view.capacity = sizeof(alias_buf);
+  a_in.as.view = (b2nd_view_t){.base = alias_buf, .capacity = sizeof(alias_buf)};
   a_in.as.view.strides[0] = sizeof(double);
 
   b2nd_output_t a_out = B2ND_OUTPUT_INITIALIZER;
   a_out.kind = B2ND_OUTPUT_VIEW;
-  a_out.as.view.base = alias_buf;
-  a_out.as.view.capacity = sizeof(alias_buf);
+  a_out.as.view = (b2nd_output_view_t){.base = alias_buf, .capacity = sizeof(alias_buf)};
   a_out.as.view.strides[0] = sizeof(double);
   a_out.as.view.allow_alias = false;
   assert(b2nd_execute(gsched, &a_in, 1, &a_out, NULL, NULL, &err) == B2ND_EXEC_ERR_UNSUPPORTED);
@@ -571,8 +564,7 @@ static void test_graph_compose_lifetimes_and_abi(void) {
   /* Explicit max_worker_scratch == 0 with gather scratch required must reject cleanly. */
   b2nd_operand_t rev_in = B2ND_OPERAND_INITIALIZER;
   rev_in.kind = B2ND_OPERAND_VIEW;
-  rev_in.as.view.base = in_buf;
-  rev_in.as.view.capacity = sizeof(in_buf);
+  rev_in.as.view = (b2nd_view_t){.base = in_buf, .capacity = sizeof(in_buf)};
   rev_in.as.view.offset = 5 * sizeof(double);
   rev_in.as.view.strides[0] = -(int64_t)sizeof(double);
   b2nd_run_options_t zero_scratch = B2ND_RUN_OPTIONS_INITIALIZER;
@@ -631,6 +623,7 @@ static void test_graph_compose_lifetimes_and_abi(void) {
 
 int main(void) {
   blosc2_init();
+  assert(b2nd_exec_available() == BLOSC2_HAVE_COMPUTE);
   if (!b2nd_exec_available()) {
     test_compression_only_stubs();
   } else {

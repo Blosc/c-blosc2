@@ -530,6 +530,8 @@ typedef struct {
   } as;
 } b2nd_operand_t;
 
+/* Operand and output initializers select as.array. When changing kind,
+ * initialize the entire new union member, including unused view fields. */
 #define B2ND_OPERAND_INITIALIZER \
   {sizeof(b2nd_operand_t), B2ND_OPERAND_ARRAY, {NULL}}
 #define B2ND_OPERAND_V1_SIZE \

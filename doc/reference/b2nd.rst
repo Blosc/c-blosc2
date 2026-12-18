@@ -65,19 +65,12 @@ On error the result pointer is NULL; the context remains reusable. As with
 other storage constructors, a failure after opening persistent storage can leave
 a partial file, which the caller may remove.
 
-These constructors work in ordinary builds without extra dependencies. To use
-miniexpr's ahead-of-time SIMD ramp kernels, configure with
-``-DBLOSC2_MINIEXPR_ROOT=/path/to/miniexpr``. This optional dependency must already
-be built; the path may be a source tree with
-libraries under ``build/``, or an installation with headers/libraries under
-``include/`` and ``lib/``. No miniexpr types appear in the public API.
-
-For the billion-element creation/sum benchmark, build the ``sum_linspace``
-target and run ``build/bench/sum_linspace``. It inherits
-``BLOSC2_MINIEXPR_ROOT`` and uses ``b2nd_linspace`` for creation and miniexpr's
-pairwise reduction API for the sum. To benchmark the native C constructors
-instead, leave ``BLOSC2_MINIEXPR_ROOT`` empty and set only
-``-DBENCH_MINIEXPR_ROOT=/path/to/miniexpr``.
+Configure with ``-DBLOSC2_BUILD_COMPUTE=ON`` to enable numerical constructors.
+MiniExpr evaluates the regular sequences directly in compressed array blocks.
+C-Blosc2 handles endpoints, extreme ranges, byte order and padding. To use
+a prebuilt MiniExpr, set ``BLOSC2_MINIEXPR_ROOT`` to its installation prefix.
+With plugins and benchmarks enabled, ``sum_linspace`` measures construction
+and a pairwise sum of the resulting compressed array.
 
 From/To buffer
 ~~~~~~~~~~~~~~
@@ -156,6 +149,12 @@ These functions may be used for working with plain C buffers representing multid
 
 Execution plans
 ---------------
+
+The standalone default includes array storage and the executor availability
+check. Enable numerical operations with ``-DBLOSC2_BUILD_COMPUTE=ON``.
+The installed ``b2nd.h`` defines ``BLOSC2_HAVE_COMPUTE`` as 0 or 1.
+In compression-only builds ``b2nd_exec_available()`` returns false and
+planning returns ``B2ND_EXEC_ERR_UNSUPPORTED``.
 
 Applications can include `b2nd_exec.h` and prepare, schedule and run a mean or
 ordered scan with `b2nd_plan_from_graph`, `b2nd_schedule_create` and

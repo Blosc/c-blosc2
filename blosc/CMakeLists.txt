@@ -210,11 +210,6 @@ list(APPEND SOURCES
     blosc/directories.c
     blosc/blosc2-stdio.c
     blosc/b2nd.c
-    blosc/b2nd-constructors.c
-    blosc/b2nd-matmul.c
-    blosc/b2nd-matmul-float.c
-    blosc/b2nd-blas.c
-    blosc/b2nd-group.c
     blosc/b2nd_utils.c
     blosc/b2nd-exec-api.c
     blosc/embed-store/embed-store.c
@@ -389,111 +384,33 @@ if(COMPILER_SUPPORT_ALTIVEC)
             APPEND PROPERTY COMPILE_DEFINITIONS SHUFFLE_ALTIVEC_ENABLED)
 endif()
 
-# add libraries for dependencies that are not CMake targets
-set(BLOSC2_MINIEXPR_ROOT "" CACHE PATH
-    "Optional prebuilt miniexpr source/install root for b2nd ramp constructors")
-option(BLOSC2_USE_PARENT_MINIEXPR "Use an existing miniexpr::core target supplied by the parent build" OFF)
-function(_blosc2_check_miniexpr_reduce_api)
-    set(_inc_candidates)
-    if(TARGET miniexpr::core)
-        get_target_property(_raw_inc miniexpr::core INTERFACE_INCLUDE_DIRECTORIES)
-        if(_raw_inc)
-            foreach(_entry IN LISTS _raw_inc)
-                string(REGEX REPLACE "^\\$<BUILD_INTERFACE:(.*)>$" "\\1" _clean "${_entry}")
-                string(REGEX REPLACE "^\\$<INSTALL_INTERFACE:(.*)>$" "\\1" _clean "${_clean}")
-                if(EXISTS "${_clean}/miniexpr_reduce.h")
-                    list(APPEND _inc_candidates "${_clean}/miniexpr_reduce.h")
-                endif()
-            endforeach()
-        endif()
+foreach(_target blosc2_shared blosc2_static blosc_testing)
+    if(TARGET ${_target})
+        target_include_directories(${_target} PUBLIC "$<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>")
     endif()
-    if(BLOSC2_MINIEXPR_INCLUDE_DIR AND EXISTS "${BLOSC2_MINIEXPR_INCLUDE_DIR}/miniexpr_reduce.h")
-        list(APPEND _inc_candidates "${BLOSC2_MINIEXPR_INCLUDE_DIR}/miniexpr_reduce.h")
-    endif()
-    if(_inc_candidates)
-        list(GET _inc_candidates 0 _reduce_hdr)
-        file(READ "${_reduce_hdr}" _reduce_src)
-        if(NOT _reduce_src MATCHES "ME_ARGSORT_REFINE_API")
-            message(FATAL_ERROR
-                "MiniExpr at ${_reduce_hdr} is too old: me_argsort_refine is required by C-Blosc2's executor. Update MiniExpr.")
-        endif()
-    endif()
-endfunction()
+endforeach()
 
-if(BLOSC2_USE_PARENT_MINIEXPR AND BLOSC2_MINIEXPR_ROOT)
-    message(FATAL_ERROR "Select either BLOSC2_USE_PARENT_MINIEXPR or BLOSC2_MINIEXPR_ROOT, not both")
-endif()
-if(BLOSC2_USE_PARENT_MINIEXPR)
-    if(NOT TARGET miniexpr::core)
-        message(FATAL_ERROR "BLOSC2_USE_PARENT_MINIEXPR requires the parent to define miniexpr::core first")
+if(BLOSC2_BUILD_COMPUTE)
+    list(APPEND SOURCES
+        blosc/b2nd-constructors.c
+        blosc/b2nd-matmul.c
+        blosc/b2nd-matmul-float.c
+        blosc/b2nd-blas.c
+        blosc/b2nd-group.c
+        blosc/b2nd-exec.c
+        blosc/b2nd-exec-storage.c
+        blosc/b2nd-exec-launch.c
+        blosc/b2nd-exec-stages.c)
+    add_compile_definitions(BLOSC2_HAVE_MINIEXPR)
+    list(APPEND LIBS "${BLOSC2_MINIEXPR_TARGET}")
+    if(APPLE)
+        list(APPEND LIBS "-framework Accelerate")
     endif()
-    list(APPEND SOURCES blosc/b2nd-exec.c blosc/b2nd-exec-storage.c
-        blosc/b2nd-exec-launch.c blosc/b2nd-exec-stages.c)
-    if(BUILD_STATIC)
-        set(BLOSC2_MINIEXPR_CONFIG_DEPENDENCY ON PARENT_SCOPE)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        set_property(SOURCE b2nd-constructors.c APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
+    elseif(MSVC)
+        set_property(SOURCE b2nd-constructors.c APPEND PROPERTY COMPILE_OPTIONS "/fp:precise")
     endif()
-    set(BLOSC2_HAVE_MINIEXPR_INSTALL ON PARENT_SCOPE)
-    foreach(_target blosc2_shared blosc2_static blosc_testing)
-        if(TARGET ${_target})
-            target_compile_definitions(${_target} PRIVATE BLOSC2_HAVE_MINIEXPR)
-            target_link_libraries(${_target} PRIVATE
-                "$<BUILD_INTERFACE:miniexpr::core>"
-                "$<INSTALL_INTERFACE:miniexpr::core>"
-                ${CMAKE_DL_LIBS})
-        endif()
-    endforeach()
-    _blosc2_check_miniexpr_reduce_api()
-    message(STATUS "b2nd ramp constructors: parent miniexpr backend")
-elseif(BLOSC2_MINIEXPR_ROOT)
-    list(APPEND SOURCES blosc/b2nd-exec.c blosc/b2nd-exec-storage.c
-        blosc/b2nd-exec-launch.c blosc/b2nd-exec-stages.c)
-    get_filename_component(_miniexpr_root "${BLOSC2_MINIEXPR_ROOT}"
-        ABSOLUTE BASE_DIR "${PROJECT_SOURCE_DIR}")
-    find_package(miniexpr CONFIG QUIET HINTS "${_miniexpr_root}")
-    if(miniexpr_FOUND)
-        # A private dependency of a static library is still needed when a
-        # consumer links the installed target.
-        if(BUILD_STATIC)
-            set(BLOSC2_MINIEXPR_CONFIG_DEPENDENCY ON PARENT_SCOPE)
-        endif()
-        set(BLOSC2_HAVE_MINIEXPR_INSTALL ON PARENT_SCOPE)
-        foreach(_target blosc2_shared blosc2_static blosc_testing)
-            if(TARGET ${_target})
-                target_compile_definitions(${_target} PRIVATE BLOSC2_HAVE_MINIEXPR)
-                target_link_libraries(${_target} PRIVATE
-                    miniexpr::core
-                    ${CMAKE_DL_LIBS})
-            endif()
-        endforeach()
-    else()
-        find_path(BLOSC2_MINIEXPR_INCLUDE_DIR miniexpr_kernel.h
-            HINTS "${_miniexpr_root}/src" "${_miniexpr_root}/include" REQUIRED)
-        find_library(BLOSC2_MINIEXPR_LIBRARY NAMES miniexpr
-            HINTS "${_miniexpr_root}/build" "${_miniexpr_root}/lib" REQUIRED)
-        set(BLOSC2_HAVE_MINIEXPR_INSTALL ON PARENT_SCOPE)
-        foreach(_target blosc2_shared blosc2_static blosc_testing)
-            if(TARGET ${_target})
-                target_compile_definitions(${_target} PRIVATE BLOSC2_HAVE_MINIEXPR)
-                target_include_directories(${_target} PRIVATE "${BLOSC2_MINIEXPR_INCLUDE_DIR}")
-                target_link_libraries(${_target} PRIVATE
-                    "${BLOSC2_MINIEXPR_LIBRARY}"
-                    ${CMAKE_DL_LIBS})
-            endif()
-        endforeach()
-    endif()
-    _blosc2_check_miniexpr_reduce_api()
-    message(STATUS "b2nd ramp constructors: miniexpr backend")
-else()
-    message(STATUS "b2nd ramp constructors: native C backend")
-endif()
-if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-    set_property(SOURCE b2nd-constructors.c APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
-elseif(MSVC)
-    set_property(SOURCE b2nd-constructors.c APPEND PROPERTY COMPILE_OPTIONS "/fp:precise")
-endif()
-
-if(APPLE)
-    list(APPEND LIBS "-framework Accelerate")
 endif()
 
 if(BUILD_SHARED)

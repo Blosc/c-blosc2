@@ -21,7 +21,7 @@ jobs:
         cmake --install build-me
         cmake -S . -B build-blosc \
           -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/blosc-install" \
-          -DBLOSC2_MINIEXPR_ROOT="$RUNNER_TEMP/me-install" -DBUILD_SHARED=OFF \
+          -DBLOSC2_BUILD_COMPUTE=ON -DBLOSC2_MINIEXPR_ROOT="$RUNNER_TEMP/me-install" -DBUILD_SHARED=OFF \
           -DBUILD_TESTS=OFF -DBUILD_FUZZERS=OFF -DBUILD_BENCHMARKS=OFF -DBUILD_EXAMPLES=OFF
         cmake --build build-blosc --parallel
         cmake --install build-blosc
@@ -76,7 +76,7 @@ jobs:
         cmake --build build-me --parallel
         cmake --install build-me
         cmake -S . -B build-blosc "${WASM_FLAGS[@]}" \
-          -DBLOSC2_MINIEXPR_ROOT="$RUNNER_TEMP/wasm-prefix" \
+          -DBLOSC2_BUILD_COMPUTE=ON -DBLOSC2_MINIEXPR_ROOT="$RUNNER_TEMP/wasm-prefix" \
           -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/wasm-prefix" \
           -DBUILD_SHARED=OFF -DBUILD_TESTS=ON \
           -DBUILD_BENCHMARKS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_FUZZERS=OFF \
@@ -100,6 +100,7 @@ jobs:
             os: ubuntu-latest
             compiler: gcc
             packages: libopenblas-dev
+            cmake-args: -DBLOSC2_BUILD_COMPUTE=ON
 
           - name: Ubuntu GCC No Plugins
             os: ubuntu-latest
@@ -210,6 +211,7 @@ jobs:
           - name: macOS Clang
             os: macOS-latest
             compiler: clang
+            cmake-args: -DBLOSC2_BUILD_COMPUTE=ON
 
           - name: macOS GCC
             os: macOS-latest
@@ -251,7 +253,7 @@ jobs:
       if: matrix.name == 'Ubuntu GCC'
       env:
         B2ND_TEST_BLAS_LIBRARY: libopenblas.so.0
-      run: ctest -C Release -R '^test_b2nd_blas_threads$' --output-on-failure
+      run: ctest -C Release --no-tests=error -R '^test_b2nd_blas_threads$' --output-on-failure
       working-directory: ${{ matrix.build-dir || '.' }}
 
   ci-cygwin:

@@ -9,6 +9,10 @@
 # sources
 file(GLOB SOURCES test_*.c b2nd/test_*.c fuzz/generate_inputs_corpus.c fuzz/gen_b2nd_corpus.c fuzz/gen_plugins_corpus.c fuzz/gen_schunk_corpus.c)
 
+if(NOT BLOSC2_BUILD_COMPUTE)
+    list(FILTER SOURCES EXCLUDE REGEX "/test_b2nd_(bf16|blas_threads|matmul_float|matmul_views)[.]c$")
+endif()
+
 # flags
 link_directories(${PROJECT_BINARY_DIR}/blosc)
 include_directories(${PROJECT_SOURCE_DIR}/blosc)

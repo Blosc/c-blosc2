@@ -27,6 +27,14 @@ extern "C" {
 #endif
 
 #include "blosc2.h"
+#if defined(__has_include)
+#  if __has_include(<blosc2/blosc2-features.h>)
+#    include <blosc2/blosc2-features.h>
+#  endif
+#endif
+#ifndef BLOSC2_HAVE_COMPUTE
+#  define BLOSC2_HAVE_COMPUTE 0
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -227,6 +235,13 @@ BLOSC_EXPORT int b2nd_nans(b2nd_context_t *ctx, b2nd_array_t **array);
  */
 BLOSC_EXPORT int b2nd_full(b2nd_context_t *ctx, b2nd_array_t **array, const void *fill_value);
 
+/** Fill a 1-D uint8 destination with repetitions of a nonempty byte pattern.
+ * The final repetition may end at the logical extent. */
+#define B2ND_REPEAT_BYTES_API 1
+BLOSC_EXPORT int b2nd_repeat_bytes(b2nd_context_t *ctx, b2nd_array_t **out,
+                                  const uint8_t *pattern, size_t length);
+
+#if BLOSC2_HAVE_COMPUTE
 /**
  * @brief Create evenly spaced floating-point values in logical C order.
  *
@@ -329,13 +344,6 @@ BLOSC_EXPORT int b2nd_group_sum_mean(b2nd_array_t *keys, b2nd_array_t *values, b
                                      uint16_t *groups, double *results, size_t capacity,
                                      size_t *ngroups, size_t decode_budget);
 
-/** Fill a 1-D uint8 destination with repetitions of a nonempty byte pattern.
- * The final repetition may end at the logical extent. */
-#define B2ND_REPEAT_BYTES_API 1
-BLOSC_EXPORT int b2nd_repeat_bytes(b2nd_context_t *ctx, b2nd_array_t **out,
-                                  const uint8_t *pattern, size_t length);
-
-
 /**
  * @brief Create start + i * step values in logical C order, excluding stop.
  *
@@ -346,6 +354,7 @@ BLOSC_EXPORT int b2nd_repeat_bytes(b2nd_context_t *ctx, b2nd_array_t **out,
  */
 BLOSC_EXPORT int b2nd_arange(b2nd_context_t *ctx, b2nd_array_t **array,
                            double start, double stop, double step);
+#endif  /* BLOSC2_HAVE_COMPUTE */
 
 /**
  * @brief Free an array.

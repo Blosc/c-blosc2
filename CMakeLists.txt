@@ -26,7 +26,9 @@
 #   BUILD_PLUGINS: default ON
 #       build the plugins programs
 #   BUILD_LITE: default OFF
-#       build a lite version (only with BloscLZ and LZ4/LZ4HC) of the blosc library
+#       disable Zlib and Zstd (requires BUILD_PLUGINS=OFF)
+#   BLOSC2_BUILD_COMPUTE: default OFF
+#       build the B2ND compute engine with MiniExpr
 #   DEACTIVATE_AVX2: default OFF
 #       do not attempt to build with AVX2 instructions
 #   DEACTIVATE_AVX512: default OFF
@@ -116,7 +118,20 @@ option(BUILD_EXAMPLES
 option(BUILD_PLUGINS
     "Build plugins programs from the blosc compression library" ON)
 option(BUILD_LITE
-    "Build a lite version (only with BloscLZ and LZ4/LZ4HC) of the blosc library." OFF)
+    "Disable Zlib and Zstd (requires BUILD_PLUGINS=OFF)." OFF)
+
+# Existing superbuilds (including Python-Blosc2) already request MiniExpr.
+# An explicit compute setting always takes precedence over these defaults.
+set(BLOSC2_MINIEXPR_ROOT "" CACHE PATH "Prebuilt MiniExpr source tree or installation prefix")
+option(BLOSC2_USE_PARENT_MINIEXPR "Require a parent-provided miniexpr::core target" OFF)
+mark_as_advanced(BLOSC2_USE_PARENT_MINIEXPR)
+set(_compute_default OFF)
+if(BLOSC2_USE_PARENT_MINIEXPR OR BLOSC2_MINIEXPR_ROOT)
+    set(_compute_default ON)
+endif()
+option(BLOSC2_BUILD_COMPUTE "Build the B2ND compute engine with MiniExpr" ${_compute_default})
+unset(_compute_default)
+
 option(DEACTIVATE_AVX2
     "Do not attempt to build with AVX2 instructions" OFF)
 option(DEACTIVATE_AVX512
@@ -215,6 +230,28 @@ if(Threads_FOUND)
     set(HAVE_THREADS ON)
 else()
     set(HAVE_THREADS OFF)
+endif()
+
+if(NOT DEFINED BLOSC_IS_SUBPROJECT)
+    if("^${CMAKE_SOURCE_DIR}$" STREQUAL "^${PROJECT_SOURCE_DIR}$")
+        set(BLOSC_IS_SUBPROJECT FALSE)
+    else()
+        set(BLOSC_IS_SUBPROJECT TRUE)
+        message(STATUS "Detected that BLOSC is used a subproject.")
+    endif()
+endif()
+
+if(NOT DEFINED BLOSC_INSTALL)
+    if(BLOSC_IS_SUBPROJECT)
+        set(BLOSC_INSTALL FALSE)
+    else()
+        set(BLOSC_INSTALL TRUE)
+    endif()
+endif()
+
+set(BLOSC2_MINIEXPR_CONFIG_DEPENDENCY OFF)
+if(BLOSC2_BUILD_COMPUTE)
+    include(cmake/Blosc2MiniExpr.cmake)
 endif()
 
 set(BLOSC_FIND_EXTERNAL_LZ4 FALSE)
@@ -537,7 +574,7 @@ if(BUILD_PLUGINS)
 endif()
 
 # Only the specialized function may require BF16 in a baseline Apple arm64 binary.
-if(APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+if(BLOSC2_BUILD_COMPUTE AND APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
     include(CheckCSourceCompiles)
     check_c_source_compiles([=[
         #ifdef __aarch64__
@@ -731,23 +768,6 @@ if(WIN32)
     include_directories("${CMAKE_CURRENT_SOURCE_DIR}/blosc")
 endif()
 
-if(NOT DEFINED BLOSC_IS_SUBPROJECT)
-    if("^${CMAKE_SOURCE_DIR}$" STREQUAL "^${PROJECT_SOURCE_DIR}$")
-        set(BLOSC_IS_SUBPROJECT FALSE)
-    else()
-        set(BLOSC_IS_SUBPROJECT TRUE)
-        message(STATUS "Detected that BLOSC is used a subproject.")
-    endif()
-endif()
-
-if(NOT DEFINED BLOSC_INSTALL)
-    if(BLOSC_IS_SUBPROJECT)
-        set(BLOSC_INSTALL FALSE)
-    else()
-        set(BLOSC_INSTALL TRUE)
-    endif()
-endif()
-
 # include directories
 include_directories(include)
 
@@ -790,8 +810,9 @@ if(UNIX AND NOT APPLE)
     check_library_exists(rt clock_gettime "" BLOSC_HAVE_LIBRT)
 endif()
 
-set(BLOSC2_MINIEXPR_CONFIG_DEPENDENCY OFF)
-set(BLOSC2_HAVE_MINIEXPR_INSTALL OFF)
+set(BLOSC2_HAVE_COMPUTE ${BLOSC2_BUILD_COMPUTE})
+configure_file(include/blosc2/blosc2-features.h.in include/blosc2/blosc2-features.h)
+include_directories(BEFORE "${PROJECT_BINARY_DIR}/include")
 add_subdirectory(blosc)
 
 if(BUILD_TESTS)
@@ -836,14 +857,15 @@ if(BLOSC_INSTALL)
 
     # C++ files
     install(FILES ${PROJECT_SOURCE_DIR}/include/blosc2.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT DEV)
-    install(FILES ${PROJECT_SOURCE_DIR}/include/b2nd_matmul.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT DEV)
     install(FILES ${PROJECT_SOURCE_DIR}/include/b2nd.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT DEV)
     install(FILES ${PROJECT_SOURCE_DIR}/include/stores.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT DEV)
     install(FILES ${PROJECT_SOURCE_DIR}/include/b2nd_exec.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT DEV)
-    if(BLOSC2_HAVE_MINIEXPR_INSTALL)
+    if(BLOSC2_BUILD_COMPUTE)
+        install(FILES ${PROJECT_SOURCE_DIR}/include/b2nd_matmul.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT DEV)
         install(FILES ${PROJECT_SOURCE_DIR}/include/b2nd_exec_kernel.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT DEV)
     endif()
     install(FILES
+            ${PROJECT_BINARY_DIR}/include/blosc2/blosc2-features.h
             ${PROJECT_SOURCE_DIR}/include/blosc2/blosc2-export.h
             ${PROJECT_SOURCE_DIR}/include/blosc2/blosc2-common.h
             ${PROJECT_SOURCE_DIR}/include/blosc2/blosc2-stdio.h
@@ -938,6 +960,7 @@ if(BLOSC_INSTALL)
     install(
         DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/cmake/
         DESTINATION ${Blosc2_INSTALL_CMAKEDIR}/Modules
+        PATTERN "Blosc2MiniExpr.cmake" EXCLUDE
     )
 
     # pkg-config .pc file

@@ -7415,6 +7415,7 @@ int blosc2_cbuffer_sizes(const void* cbuffer, int32_t* nbytes, int32_t* cbytes, 
   return rc;
 }
 
+#if BLOSC2_HAVE_COMPUTE
 /* Resolve one plain, unsplit BF16 stream in an actual (non-lazy) chunk.
  * Return 1 for representations requiring the normal decoder. */
 int b2nd_nf12_stream(const uint8_t *chunk, int size, int raw, int blocksize, int block,
@@ -7457,6 +7458,7 @@ int b2nd_nf12_stream(const uint8_t *chunk, int size, int raw, int blocksize, int
   *length = bytes;
   return 0;
 }
+#endif
 
 int blosc1_cbuffer_validate(const void* cbuffer, size_t cbytes, size_t* nbytes) {
   int32_t header_cbytes;

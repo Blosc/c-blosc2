@@ -12,10 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef BLOSC2_HAVE_MINIEXPR
 #include "b2nd_exec_kernel.h"
 #include "miniexpr_grid.h"
-#endif
 
 typedef struct {
   b2nd_array_t *array;
@@ -28,10 +26,8 @@ typedef struct {
   uint8_t diagonal_one[16];
   int itemsize;
   int64_t nchunk;
-#ifdef BLOSC2_HAVE_MINIEXPR
   me_kernel *kernel;
   me_grid *grid;
-#endif
 } ramp_state;
 
 /* b2nd storage treats dtype metadata as opaque. Generators need its numeric kind and width. */
@@ -91,7 +87,6 @@ static int ramp_span(ramp_state *s, uint8_t *output, int64_t origin, int64_t cou
     }
     return 0;
   }
-#ifdef BLOSC2_HAVE_MINIEXPR
   if (s->kernel != NULL) {
     me_block d = {
         .struct_size = sizeof(d), .nitems = (size_t)count,
@@ -102,33 +97,11 @@ static int ramp_span(ramp_state *s, uint8_t *output, int64_t origin, int64_t cou
       return BLOSC2_ERROR_FAILURE;
     }
   }
-  else
-#endif
-  {
+  else {
+    /* Extreme endpoints can overflow stop-start or underflow the step. */
     for (int64_t j = 0; j < count; ++j) {
-      int64_t i = origin + j;
-      if (s->integer || s->diagonal) {
-        uint64_t bits = s->diagonal ? (uint64_t)(i % a->shape[1] - i / a->shape[1] == s->k) :
-                        (uint64_t)s->istart + (uint64_t)i * (uint64_t)s->istep;
-        uint8_t *dst = output + j * s->itemsize;
-        if (s->kind == 'f') store_value(s, dst, (double)bits);
-        else if (s->itemsize == 1) *dst = s->kind == 'b' ? bits != 0 : (uint8_t)bits;
-        else if (s->itemsize == 2) { uint16_t v = (uint16_t)bits; memcpy(dst, &v, 2); }
-        else if (s->itemsize == 4) { uint32_t v = (uint32_t)bits; memcpy(dst, &v, 4); }
-        else memcpy(dst, &bits, 8);
-        continue;
-      }
-      double value;
-      if (s->interpolate) {
-        double t = (double)i / (double)(a->nitems - (s->endpoint ? 1 : 0));
-        value = (1.0 - t) * s->start + t * s->stop;
-      }
-      else {
-        /* Keep the multiply and add separate, matching miniexpr's strict ramp. */
-        double offset = (double)i * s->step;
-        value = s->start + offset;
-      }
-      store_value(s, output + j * s->itemsize, value);
+      double t = (double)(origin + j) / (double)(a->nitems - (s->endpoint ? 1 : 0));
+      store_value(s, output + j * s->itemsize, (1.0 - t) * s->start + t * s->stop);
     }
   }
   if (!s->affine && origin == 0) store_value(s, output, s->start);
@@ -153,7 +126,6 @@ static int ramp_span(ramp_state *s, uint8_t *output, int64_t origin, int64_t cou
 static int ramp_prefilter(blosc2_prefilter_params *p) {
   ramp_state *s = p->user_data;
   b2nd_array_t *a = s->array;
-#ifdef BLOSC2_HAVE_MINIEXPR
   if (s->grid != NULL) {
     me_grid_block_info info = ME_GRID_BLOCK_INFO_INITIALIZER;
     if (me_grid_describe_block(s->grid, s->nchunk, p->nblock, &info, NULL) != ME_SUCCESS) return BLOSC2_ERROR_FAILURE;
@@ -192,7 +164,6 @@ static int ramp_prefilter(blosc2_prefilter_params *p) {
     }
     return 0;
   }
-#endif
   int ndim = a->ndim;
   int64_t chunk = s->nchunk, block = p->nblock;
   int64_t base[B2ND_MAX_DIM], valid[B2ND_MAX_DIM];
@@ -234,7 +205,6 @@ static int ramp_prefilter(blosc2_prefilter_params *p) {
   return 0;
 }
 
-#ifdef BLOSC2_HAVE_MINIEXPR
 static int ramp_compile(ramp_state *s) {
   if (s->interpolate) return 0;
   /* Binary captures preserve exact values without source/JSON formatting.
@@ -276,11 +246,10 @@ static int ramp_grid(ramp_state *s) {
   }
   return 0;
 }
-#endif
 
 static int ramp_create(b2nd_context_t *ctx, b2nd_array_t **out, double start,
                        double stop, double step, bool endpoint, bool linspace, bool affine,
-                       const int64_t *integer, const int64_t *diagonal, const void *generator) {
+                       const int64_t *integer, const int64_t *diagonal, const me_kernel *generator) {
   if (out == NULL) return BLOSC2_ERROR_NULL_POINTER;
   *out = NULL;
   if (ctx == NULL) return BLOSC2_ERROR_NULL_POINTER;
@@ -292,7 +261,6 @@ static int ramp_create(b2nd_context_t *ctx, b2nd_array_t **out, double start,
     s.k = *diagonal;
   }
   int rc = 0;
-#ifdef BLOSC2_HAVE_MINIEXPR
   if (generator) {
     me_kernel_info info = ME_KERNEL_INFO_INITIALIZER;
     size_t ninputs;
@@ -304,9 +272,9 @@ static int ramp_create(b2nd_context_t *ctx, b2nd_array_t **out, double start,
         ctx->b2_storage->cparams->prefilter) return BLOSC2_ERROR_INVALID_PARAM;
     s.kernel = (me_kernel *)generator;
     s.itemsize = (int)info.output_itemsize;
-  } else
-#endif
+  } else {
     rc = ramp_dtype(ctx, &s);
+  }
   if (rc < 0) return rc;
   if (!isfinite(start) || !isfinite(stop) || (!linspace && (!isfinite(step) || (!affine && step == 0)))) {
     return BLOSC2_ERROR_INVALID_PARAM;
@@ -351,11 +319,9 @@ static int ramp_create(b2nd_context_t *ctx, b2nd_array_t **out, double start,
   blosc2_context *compressor = NULL;
   uint8_t *dummy = NULL, *chunk = NULL;
   if (n == 0 || (s.diagonal && (s.k <= -ctx->shape[0] || s.k >= ctx->shape[1]))) goto success;
-#ifdef BLOSC2_HAVE_MINIEXPR
   if (!generator && !s.diagonal_component) rc = ramp_compile(&s);
   if (rc >= 0 && s.kernel) rc = ramp_grid(&s);
   if (rc < 0) goto cleanup;
-#endif
   blosc2_cparams cp = *ctx->b2_storage->cparams;
   blosc2_prefilter_params pre = {.user_data = &s};
   cp.prefilter = ramp_prefilter;
@@ -395,10 +361,8 @@ success:
   rc = 0;
 cleanup:
   if (compressor != NULL) blosc2_free_ctx(compressor);
-#ifdef BLOSC2_HAVE_MINIEXPR
   if (!generator) me_kernel_free(s.kernel);
   me_grid_free(s.grid);
-#endif
   free(dummy);
   free(chunk);
   if (s.array != NULL) b2nd_free(s.array);
@@ -428,7 +392,6 @@ int b2nd_eye(b2nd_context_t *ctx, b2nd_array_t **array, int64_t k) {
   return ramp_create(ctx, array, 0, 0, 0, false, false, true, NULL, &k, NULL);
 }
 
-#ifdef BLOSC2_HAVE_MINIEXPR
 int b2nd_generate(b2nd_context_t *ctx, b2nd_array_t **out,
                   const me_kernel *kernel, const int64_t *diagonal) {
   if (!kernel) {
@@ -436,48 +399,6 @@ int b2nd_generate(b2nd_context_t *ctx, b2nd_array_t **out,
     return BLOSC2_ERROR_NULL_POINTER;
   }
   return ramp_create(ctx, out, 0, 0, 0, false, false, true, NULL, diagonal, kernel);
-}
-#endif
-
-int b2nd_repeat_bytes(b2nd_context_t *ctx, b2nd_array_t **out,
-                      const uint8_t *pattern, size_t length) {
-  if (!out) return BLOSC2_ERROR_NULL_POINTER;
-  *out = NULL;
-  if (!ctx || !pattern || !length || ctx->ndim != 1 || ctx->shape[0] < 0 ||
-      ctx->chunkshape[0] <= 0 || !ctx->b2_storage || !ctx->b2_storage->cparams ||
-      ctx->b2_storage->cparams->typesize != 1) return BLOSC2_ERROR_INVALID_PARAM;
-  if (length == 1) return b2nd_full(ctx, out, pattern);
-  int64_t total = ctx->shape[0];
-  size_t capacity = (size_t)(total < ctx->chunkshape[0] ? total : ctx->chunkshape[0]);
-  uint8_t *buffer = capacity ? malloc(capacity) : NULL;
-  if (capacity && !buffer) return BLOSC2_ERROR_MEMORY_ALLOC;
-  int rc = b2nd_uninit(ctx, out);
-  if (rc >= 0) {
-    for (int64_t start = 0; start < total;) {
-      int64_t n = total-start < (int64_t)capacity ? total-start : (int64_t)capacity;
-      size_t phase = (size_t)((uint64_t)start % length);
-      size_t used = length-phase < (size_t)n ? length-phase : (size_t)n;
-      memcpy(buffer, pattern+phase, used);
-      size_t tail = phase < (size_t)n-used ? phase : (size_t)n-used;
-      memcpy(buffer+used, pattern, tail);
-      used += tail;
-      while (used < (size_t)n) {
-        size_t copy = used < (size_t)n-used ? used : (size_t)n-used;
-        memcpy(buffer+used, buffer, copy);
-        used += copy;
-      }
-      int64_t end = start+n;
-      rc = b2nd_set_slice_cbuffer(buffer, &n, n, &start, &end, *out);
-      if (rc < 0) {
-        b2nd_free(*out);
-        *out = NULL;
-        break;
-      }
-      start = end;
-    }
-  }
-  free(buffer);
-  return rc;
 }
 
 /* PCG XSL RR 128/64, with the 128-bit state kept as two portable words. */

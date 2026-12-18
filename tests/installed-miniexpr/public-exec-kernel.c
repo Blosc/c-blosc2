@@ -47,14 +47,12 @@ int main(void) {
 
   b2nd_operand_t in_op = B2ND_OPERAND_INITIALIZER;
   in_op.kind = B2ND_OPERAND_VIEW;
-  in_op.as.view.base = x;
-  in_op.as.view.capacity = sizeof(x);
+  in_op.as.view = (b2nd_view_t){.base = x, .capacity = sizeof(x)};
   in_op.as.view.strides[0] = sizeof(double);
 
   b2nd_output_t out_op = B2ND_OUTPUT_INITIALIZER;
   out_op.kind = B2ND_OUTPUT_VIEW;
-  out_op.as.view.base = out;
-  out_op.as.view.capacity = sizeof(out);
+  out_op.as.view = (b2nd_output_view_t){.base = out, .capacity = sizeof(out)};
   out_op.as.view.strides[0] = sizeof(double);
 
   assert(b2nd_execute(sched, &in_op, 1, &out_op, NULL, NULL, &err) == B2ND_EXEC_SUCCESS);
@@ -84,8 +82,7 @@ int main(void) {
   uint8_t mask[4] = {1, 0, 1, 0};
   b2nd_operand_t ops[2] = {in_op, B2ND_OPERAND_INITIALIZER};
   ops[1].kind = B2ND_OPERAND_VIEW;
-  ops[1].as.view.base = mask;
-  ops[1].as.view.capacity = sizeof(mask);
+  ops[1].as.view = (b2nd_view_t){.base = mask, .capacity = sizeof(mask)};
   ops[1].as.view.strides[0] = 1;
 
   double total = 0.0;

@@ -6,10 +6,8 @@
  *   a = blosc2.linspace(0, 1, 10**9)   # float64, materialized/compressed
  *   a.sum()
  *
- * Build (miniexpr must already be built):
- *   cmake --build ../miniexpr/build --target miniexpr -j8
- *   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
- *     -DBLOSC2_MINIEXPR_ROOT=../miniexpr
+ * Build:
+ *   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBLOSC2_BUILD_COMPUTE=ON
  *   cmake --build build --target sum_linspace -j8
  *   ./build/bench/sum_linspace [nitems [nthreads [repeats [loops [chunk_items [block_items]]]]]]
  *
@@ -21,9 +19,6 @@
  * compression. Sum timings include decompression, per-block miniexpr pairwise
  * reduction and ordered merging of leaves; one warmup is excluded. Like
  * IPython timeit, report mean/stdev of repeat averages (not the best sample).
- * Creation uses the library's b2nd_linspace() constructor. Configure
- * BLOSC2_MINIEXPR_ROOT to use miniexpr for creation as well as reduction;
- * otherwise the constructor uses its native C backend.
  */
 
 #include <errno.h>
@@ -42,9 +37,6 @@
 #include "miniexpr_reduce.h"
 
 #define LEAF ME_PAIRWISE_SUM_LEAF_ITEMS
-#ifndef B2ND_RAMP_BACKEND
-#define B2ND_RAMP_BACKEND "library configured"
-#endif
 
 typedef struct {
   int64_t nitems;
@@ -199,8 +191,8 @@ int main(int argc, char **argv) {
          chunk_items, block_items);
   printf("Storage: %.3f MB -> %.3f MB (%.1fx)\n",
          sc->nbytes / 1e6, sc->cbytes / 1e6, (double)sc->nbytes / sc->cbytes);
-  printf("b2nd_linspace (%s): %.3f ms wall; %.3f ms CPU\n",
-         B2ND_RAMP_BACKEND, creation * 1e3, creation_cpu * 1e3);
+  printf("b2nd_linspace (miniexpr): %.3f ms wall; %.3f ms CPU\n",
+         creation * 1e3, creation_cpu * 1e3);
 
   /* Use Blosc's worker pool to schedule block-local decode+reduce, just like
    * Python's identity-map sum fast path. This is not a second stored array. */
