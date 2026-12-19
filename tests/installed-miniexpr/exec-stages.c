@@ -1,3 +1,4 @@
+#undef NDEBUG
 #include "b2nd-exec-stages.h"
 #include <assert.h>
 #include <math.h>
