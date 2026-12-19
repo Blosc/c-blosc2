@@ -255,11 +255,13 @@ static int check_extremes(void) {
   return 0;
 }
 
-static int check_integer_and_diagonal(void) {
+static int check_integer_and_diagonal(uint8_t codec, uint8_t filter) {
   int64_t shape[] = {7, 9}, values[63];
   int32_t chunks[] = {4, 5}, blocks[] = {3, 2};
   blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
   cp.typesize = sizeof(int64_t);
+  cp.compcode = codec;
+  cp.filters[BLOSC2_MAX_FILTERS - 1] = filter;
   blosc2_storage storage = {.cparams = &cp};
   b2nd_context_t *ctx = b2nd_create_ctx(&storage, 2, shape, chunks, blocks, "=i8", 0, NULL, 0);
   CHECK(ctx != NULL);
@@ -272,6 +274,11 @@ static int check_integer_and_diagonal(void) {
   CHECK(b2nd_eye(ctx, &array, -2) == 0);
   CHECK(b2nd_to_cbuffer(array, values, sizeof(values)) == 0);
   for (int i = 0; i < 63; i++) CHECK(values[i] == (i % 9 - i / 9 == -2));
+  CHECK(b2nd_free(array) == 0);
+  CHECK(b2nd_diagonal(ctx, &array, 1, &start, 4) < 0 && !array);
+  CHECK(b2nd_diagonal(ctx, &array, 1, &start, sizeof(start)) == 0);
+  CHECK(b2nd_to_cbuffer(array, values, sizeof(values)) == 0);
+  for (int i = 0; i < 63; i++) CHECK(values[i] == (i % 9 - i / 9 == 1 ? start : 0));
   CHECK(b2nd_free(array) == 0);
   CHECK(b2nd_free_ctx(ctx) == 0);
   return 0;
@@ -354,7 +361,9 @@ int main(void) {
   }
   CHECK(check_errors() == 0);
   CHECK(check_extremes() == 0);
-  CHECK(check_integer_and_diagonal() == 0);
+  CHECK(check_integer_and_diagonal(BLOSC_BLOSCLZ, BLOSC_SHUFFLE) == 0);
+  CHECK(check_integer_and_diagonal(BLOSC_BLIZZ, BLOSC_NOFILTER) == 0);
+  CHECK(check_integer_and_diagonal(BLOSC_LZ4, BLOSC_DELTA) == 0);
   CHECK(check_eye_storage_bytes() == 0);
   CHECK(check_pcg64() == 0);
 #endif

@@ -1,6 +1,8 @@
 /* Native storage is a binding adapter, not another numerical scheduler. */
 #include "b2nd-exec-storage.h"
 #include "b2nd-exec-private.h"
+#include "b2nd-private.h"
+#include "context.h"
 #include "frame.h"
 #include "threading.h"
 #include <limits.h>
@@ -104,57 +106,58 @@ static bool storage_product(size_t *product, size_t factor) {
     return true;
 }
 
-static bool storage_dtype_matches(const char *dtype, me_dtype expected, size_t width) {
-    if (!dtype || !dtype[0] || !dtype[1]) return false;
+/* Datetimes and timedeltas store signed counts. The expression supplies
+ * conversion between units and the missing-value policy. */
+static bool time_suffix(const char *s) {
+    if (!*s) return true;
+    if (*s++ != '[') return false;
+    s += strspn(s, "0123456789");
+    if (!*s) return false;
+    if (strchr("munpfa", *s) && s[1] == 's') s++;
+    return strchr("YMWDhms", s[0]) && s[1] == ']' && !s[2];
+}
+
+bool b2nd_storage_dtype(const char *dtype, size_t width, me_dtype *parsed, bool *native) {
+    if (!dtype || !dtype[0] || !dtype[1] || !dtype[2] || !width) return false;
     uint16_t endian = 1;
     char host = *(const unsigned char *)&endian ? '<' : '>';
-    if (expected == ME_STRING) {
-        if (dtype[1] == 'S') {
-            if (dtype[0] != '=' && dtype[0] != '|' && dtype[0] != host) return false;
-        } else if (dtype[1] == 'U') {
-            if (dtype[0] != '=' && dtype[0] != host) return false;
-        } else {
-            return false;
-        }
-        if (!dtype[2]) return false;
-        char *endp = NULL;
-        unsigned long long count = strtoull(dtype + 2, &endp, 10);
-        if (!endp || *endp != '\0') return false;
+    *native = dtype[0] == '=' || dtype[0] == host ||
+              (dtype[0] == '|' && (width == 1 || dtype[1] == 'S'));
+    if (dtype[1] == 'S' || dtype[1] == 'U') {
+        char *end = NULL;
+        unsigned long long count = strtoull(dtype + 2, &end, 10);
         size_t unit = dtype[1] == 'U' ? 4 : 1;
-        return count <= SIZE_MAX / unit && (size_t)count * unit == width;
+        *parsed = dtype[1] == 'U' ? ME_STRING : ME_BYTES;
+        return end && !*end && count <= SIZE_MAX / unit && (size_t)count * unit == width;
     }
-    if (!dtype[2]) return false;
-    if (expected == ME_COMPLEX128) {
-        return (dtype[0] == '=' || dtype[0] == host) &&
-            strcmp(dtype + 1, "c16") == 0 && width == 16;
+    if ((dtype[1] == 'M' || dtype[1] == 'm') && dtype[2] == '8' && width == 8) {
+        *parsed = ME_INT64;
+        return time_suffix(dtype + 3);
     }
-    if (dtype[3] != '\0') return false;
-    if (width == 1) {
-        if (dtype[0] != '=' && dtype[0] != '|' && dtype[0] != host) return false;
-    } else if (dtype[0] != '=' && dtype[0] != host) {
-        return false;
+    static const struct { const char *name; me_dtype type; size_t width; } types[] = {
+        {"b1", ME_BOOL, 1}, {"i1", ME_INT8, 1}, {"u1", ME_UINT8, 1},
+        {"i2", ME_INT16, 2}, {"u2", ME_UINT16, 2}, {"i4", ME_INT32, 4},
+        {"u4", ME_UINT32, 4}, {"i8", ME_INT64, 8}, {"u8", ME_UINT64, 8},
+        {"f4", ME_FLOAT32, 4}, {"f8", ME_FLOAT64, 8}, {"c8", ME_COMPLEX64, 8},
+        {"c16", ME_COMPLEX128, 16}
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
+        if (width == types[i].width && !strcmp(dtype + 1, types[i].name)) {
+            *parsed = types[i].type;
+            return true;
+        }
     }
-    const char *suffix = NULL;
-    switch (expected) {
-        case ME_BOOL: suffix = "b1"; break;
-        case ME_INT8: suffix = "i1"; break;
-        case ME_UINT8: suffix = "u1"; break;
-        case ME_INT16: suffix = "i2"; break;
-        case ME_UINT16: suffix = "u2"; break;
-        case ME_INT32: suffix = "i4"; break;
-        case ME_UINT32: suffix = "u4"; break;
-        case ME_INT64: suffix = "i8"; break;
-        case ME_UINT64: suffix = "u8"; break;
-        case ME_FLOAT32: suffix = "f4"; break;
-        case ME_FLOAT64: suffix = "f8"; break;
-        case ME_COMPLEX64: suffix = width == 8 ? "c8" : NULL; break;
-        default: return false;
-    }
-    return suffix && strcmp(dtype + 1, suffix) == 0;
+    return false;
+}
+
+static bool storage_dtype_matches(const char *dtype, me_dtype expected, size_t width) {
+    me_dtype parsed;
+    bool native;
+    return b2nd_storage_dtype(dtype, width, &parsed, &native) && native && parsed == expected;
 }
 
 static size_t storage_required_align(me_dtype dtype, size_t width) {
-    if (dtype == ME_STRING) return 1;
+    if (dtype == ME_STRING || dtype == ME_BYTES) return 1;
     if (dtype == ME_COMPLEX64) return sizeof(float);
     if (dtype == ME_COMPLEX128) return sizeof(double);
     return width ? width : 1;
@@ -214,7 +217,7 @@ static me_status storage_validate_chunks(const storage_input *state,
         }
         uint8_t expected_ts = width <= 255 ? (uint8_t)width : 1u;
         if (chunk[BLOSC2_CHUNK_TYPESIZE] != expected_ts ||
-            (chunk[BLOSC2_CHUNK_FLAGS] >> 5) > BLOSC_ZSTD_LIB) {
+            (chunk[BLOSC2_CHUNK_FLAGS] >> 5) >= BLOSC_UDCODEC_LIB) {
             if (needs_free) free((void *)chunk);
             return storage_error(error, ME_ERR_UNSUPPORTED, "Unsupported storage chunk codec");
         }
@@ -241,13 +244,13 @@ static me_status storage_validate(storage_input *state, const b2nd_exec_input_me
     size_t width = meta->itemsize;
     if (!a || !a->sc || a->ndim < 0 || a->ndim > B2ND_EXEC_MAX_RANK ||
         (size_t)a->ndim != meta->ndim || !width ||
-        (width > 8 && meta->dtype != ME_COMPLEX128 && meta->dtype != ME_STRING) ||
+        (width > 8 && meta->dtype != ME_COMPLEX128 && meta->dtype != ME_STRING && meta->dtype != ME_BYTES) ||
         a->dtype_format != DTYPE_NUMPY_FORMAT ||
         !storage_dtype_matches(a->dtype, meta->dtype, width) ||
         a->sc->typesize != (int32_t)width ||
         (!a->sc->frame && a->sc->nchunks && !a->sc->data) ||
         (a->sc->frame && ((const blosc2_frame_s *)a->sc->frame)->schunk != a->sc) ||
-        a->sc->compcode > BLOSC_ZSTD) {
+        a->sc->compcode >= BLOSC_LAST_CODEC) {
         return storage_error(error, ME_ERR_UNSUPPORTED, "Unsupported native storage binding");
     }
     blosc2_dparams params;
@@ -335,6 +338,16 @@ static me_status storage_decode_chunk(storage_input *state, size_t chunk,
     return ME_SUCCESS;
 }
 
+/* Wide records are byte-addressed in the chunk header, even though the
+ * super-chunk retains the logical element width. */
+static int storage_getblock(blosc2_context *ctx, const uint8_t *chunk, int32_t cbytes,
+                            size_t block, size_t bytes, void *dest) {
+    size_t unit = chunk[BLOSC2_CHUNK_TYPESIZE];
+    if (!unit || !bytes || bytes > INT32_MAX || bytes % unit || block > INT_MAX / (bytes / unit)) return -1;
+    return blosc2_getitem_ctx(ctx, chunk, cbytes, (int)(block * (bytes / unit)), (int)(bytes / unit),
+                             dest, (int32_t)bytes);
+}
+
 static me_status storage_decode_block_linear(storage_input *state, size_t chunk, size_t block,
                                              me_error *error, bool *was_miss) {
     if (state->cached_block_chunk == (int64_t)chunk && state->cached_block_id == (int64_t)block) {
@@ -370,16 +383,8 @@ static me_status storage_decode_block_linear(storage_input *state, size_t chunk,
         state->cached_cchunk_id = (int64_t)chunk;
         state->cached_cchunk_owned = needs_free;
     }
-    size_t ts = state->cached_cchunk[BLOSC2_CHUNK_TYPESIZE];
-    size_t start_units = ts ? (block * state->block_bytes) / ts : 0;
-    size_t nunits = ts ? state->block_bytes / ts : 0;
-    int got = -1;
-    if (ts && state->block_bytes % ts == 0 &&
-        start_units <= (size_t)INT_MAX && nunits <= (size_t)INT_MAX) {
-        got = blosc2_getitem_ctx(state->dctx, state->cached_cchunk, state->cached_cbytes,
-                                 (int)start_units, (int)nunits, state->decoded,
-                                 (int32_t)state->block_bytes);
-    }
+    int got = storage_getblock(state->dctx, state->cached_cchunk, state->cached_cbytes,
+                                block, state->block_bytes, state->decoded);
     if (got != (int)state->block_bytes) {
         return storage_error(error, ME_ERR_EVAL, "Storage block decode failed");
     }
@@ -466,7 +471,7 @@ static me_status storage_read_strided_axis(storage_input *state, const size_t *c
         me_status st = storage_decode_chunk(state, chunk + coord / cdim * chunk_stride, error, &miss);
         if (st != ME_SUCCESS) return st;
         size_t slot = (block + local / bdim * block_stride) * state->block_items + item + inside * item_stride;
-        b2nd_exec_copy_strided(dst + lane * width, width, state->decoded + slot * width,
+        b2nd_copy_strided(dst + lane * width, width, state->decoded + slot * width,
                               item_stride * width, run, width);
         state->cache_hits += run - (miss ? 1 : 0);
         lane += run;
@@ -475,7 +480,7 @@ static me_status storage_read_strided_axis(storage_input *state, const size_t *c
 }
 
 static me_status storage_read_masked(void *context, size_t group, size_t pos, size_t count,
-                                     const uint8_t *mask, me_mut_buffer output, me_error *error);
+                                     uint8_t *mask, me_mut_buffer output, me_error *error);
 
 static me_status storage_read(void *context, size_t group, size_t pos, size_t count,
                               me_mut_buffer output, me_error *error) {
@@ -483,7 +488,7 @@ static me_status storage_read(void *context, size_t group, size_t pos, size_t co
 }
 
 static me_status storage_read_masked(void *context, size_t group, size_t pos, size_t count,
-                                     const uint8_t *mask, me_mut_buffer output, me_error *error) {
+                                     uint8_t *mask, me_mut_buffer output, me_error *error) {
     storage_input *state = context;
     const b2nd_array_t *a = state->array;
     size_t width = state->itemsize;
@@ -972,14 +977,7 @@ static me_status storage_decode_block(storage_block_cache *cache, int64_t chunk,
     int got = -1;
     if (fetch_rc >= 0 && encoded &&
         blosc2_cbuffer_sizes(encoded, &nbytes, &cbytes, &blocksize) == 0) {
-        size_t ts = encoded[BLOSC2_CHUNK_TYPESIZE];
-        size_t start_units = ts ? (block * cache->block_bytes) / ts : 0;
-        size_t nunits = ts ? cache->block_bytes / ts : 0;
-        if (ts && cache->block_bytes % ts == 0 &&
-            start_units <= (size_t)INT_MAX && nunits <= (size_t)INT_MAX) {
-            got = blosc2_getitem_ctx(cache->dctx, encoded, cbytes, (int)start_units,
-                                     (int)nunits, cache->blocks[slot], (int32_t)cache->block_bytes);
-        }
+        got = storage_getblock(cache->dctx, encoded, cbytes, block, cache->block_bytes, cache->blocks[slot]);
     }
     if (needs_free) free((void *)encoded);
     if (got != (int)cache->block_bytes) {
@@ -1145,6 +1143,7 @@ typedef struct {
     blosc2_context *dctx[B2ND_EXEC_MAX_INPUTS];
     unsigned char *in_buf[B2ND_EXEC_MAX_INPUTS];
     unsigned char *map_buf;
+    uint64_t complex_flags;
     size_t tiles, map_calls, direct_tiles, gathered_bytes;
     size_t decodes, decoded_bytes, cache_hits, read_spans;
     size_t interpreter_calls, jit_calls;
@@ -1170,13 +1169,54 @@ typedef struct {
     bool needed[B2ND_EXEC_MAX_INPUTS];
     blosc2_pthread_mutex_t *frame_mutex[B2ND_EXEC_MAX_INPUTS];
     b2nd_array_t *output;
+    const b2nd_exec_source *sources;
+    size_t *indices;
     size_t out_block_items;
     size_t out_chunk_grid[B2ND_EXEC_MAX_RANK];
     size_t out_block_grid[B2ND_EXEC_MAX_RANK];
     int64_t current_chunk;
+    const uint8_t *candidates;
+    uint8_t *filled;
+    size_t nblocks;
     sink_worker *workers;
     size_t nworkers;
 } sink_context;
+
+static me_status partition_read_source_box(const b2nd_exec_source *src, size_t dom_ndim,
+                                           const size_t *origin, const size_t *extent,
+                                           size_t total, size_t *idx_buf,
+                                           unsigned char *dst, me_error *error) {
+    if (!total) return ME_SUCCESS;
+    size_t eff_stride[B2ND_EXEC_MAX_RANK] = {0};
+    if (src->ndim > 0) {
+        size_t in_strides[B2ND_EXEC_MAX_RANK] = {0};
+        size_t stride = 1;
+        for (size_t a = src->ndim; a-- > 0;) {
+            in_strides[a] = src->shape[a] == 1 ? 0 : stride;
+            stride *= (size_t)src->shape[a];
+        }
+        size_t shift = dom_ndim - src->ndim;
+        for (size_t d = shift; d < dom_ndim; d++) {
+            eff_stride[d] = in_strides[d - shift];
+        }
+    }
+    size_t local_c[B2ND_EXEC_MAX_RANK] = {0};
+    for (size_t lane = 0; lane < total; lane++) {
+        size_t flat = 0;
+        for (size_t d = 0; d < dom_ndim; d++) {
+            flat += (origin[d] + local_c[d]) * eff_stride[d];
+        }
+        idx_buf[lane] = flat;
+        if (lane + 1 < total) {
+            for (size_t d = dom_ndim; d-- > 0;) {
+                if (++local_c[d] < extent[d]) break;
+                local_c[d] = 0;
+            }
+        }
+    }
+    return src->read(src->context, idx_buf, total,
+                     (me_mut_buffer){dst, total * src->itemsize}, error);
+}
 
 static int sink_prefilter(blosc2_prefilter_params *p) {
     sink_context *sink = p ? p->user_data : NULL;
@@ -1186,6 +1226,16 @@ static int sink_prefilter(blosc2_prefilter_params *p) {
     if (w->status != ME_SUCCESS) return -1;
 
     const b2nd_array_t *out = sink->output;
+    if ((size_t)p->nblock >= sink->nblocks ||
+        (size_t)p->output_size != sink->out_block_items * sink->plan_info.itemsize) return -1;
+    if (sink->filled && sink->filled[p->nblock]) {
+        if (p->output != p->input) memcpy(p->output, p->input, (size_t)p->output_size);
+        return 0;
+    }
+    if (sink->candidates && !sink->candidates[p->nblock]) {
+        memset(p->output, 0, (size_t)p->output_size);
+        return 0;
+    }
     size_t ndim = (size_t)out->ndim;
     size_t out_width = sink->plan_info.itemsize;
     size_t origin[B2ND_EXEC_MAX_RANK] = {0};
@@ -1227,7 +1277,13 @@ static int sink_prefilter(blosc2_prefilter_params *p) {
         if (!sink->needed[i]) continue;
         size_t in_width = sink->input_widths[i];
         size_t live_bytes = valid_nitems * in_width;
-        if (sink->is_reader[i] && sink->matched_layout[i]) {
+        if (sink->sources && sink->sources[i].read) {
+            w->status = partition_read_source_box(&sink->sources[i], ndim, origin, valid,
+                                                   valid_nitems, sink->indices, w->in_buf[i], &w->error);
+            if (w->status != ME_SUCCESS) return -1;
+            w->gathered_bytes += live_bytes;
+            w->read_spans++;
+        } else if (sink->is_reader[i] && sink->matched_layout[i]) {
             const uint8_t *encoded = NULL;
             bool needs_free = false;
             int fetch_rc = storage_fetch_chunk(sink->arrays[i], sink->frame_mutex[i],
@@ -1236,10 +1292,8 @@ static int sink_prefilter(blosc2_prefilter_params *p) {
             int got = -1;
             if (fetch_rc >= 0 && encoded &&
                 blosc2_cbuffer_sizes(encoded, &nbytes, &cbytes, &blocksize) == 0) {
-                got = blosc2_getitem_ctx(w->dctx[i], encoded, cbytes,
-                                         (int)(p->nblock * (int32_t)sink->out_block_items),
-                                         (int)sink->out_block_items, w->in_buf[i],
-                                         (int32_t)(sink->out_block_items * in_width));
+                got = storage_getblock(w->dctx[i], encoded, cbytes, (size_t)p->nblock,
+                                       sink->out_block_items * in_width, w->in_buf[i]);
             }
             if (needs_free) free((void *)encoded);
             w->read_spans++;
@@ -1273,21 +1327,42 @@ static int sink_prefilter(blosc2_prefilter_params *p) {
     if (sink->plan_info.identity) {
         memcpy(eval_dst, spans[sink->direct_slot].data, valid_nitems * out_width);
         w->direct_tiles++;
+    } else if (sink->plan_info.ncomplex_steps) {
+        if (padded) eval_dst = w->map_buf + (sink->plan_info.ncomplex_steps - 1) * valid_nitems * out_width;
+        if (!b2nd_exec_complex_map(sink->schedule, spans, valid_nitems, w->map_buf, eval_dst, &w->complex_flags)) {
+            w->status = storage_error(&w->error, ME_ERR_EVAL, "Complex map evaluation failed");
+            return -1;
+        }
+        w->interpreter_calls++;
+        w->map_calls++;
     } else {
         me_block block = ME_BLOCK_INITIALIZER;
         block.nitems = valid_nitems;
+        int64_t start[B2ND_EXEC_MAX_RANK], extent[B2ND_EXEC_MAX_RANK];
+        if (sink->plan_info.context_ndim) {
+            for (size_t d = 0; d < ndim; ++d) {
+                start[d] = (int64_t)origin[d];
+                extent[d] = (int64_t)valid[d];
+            }
+            block.ndim = sink->plan_info.context_ndim;
+            size_t skip = ndim - block.ndim;
+            block.logical_shape = out->shape + skip;
+            block.origin = start + skip;
+            block.extent = extent + skip;
+        }
         me_fp_status fp = {0};
         me_run_options options = ME_RUN_OPTIONS_INITIALIZER;
         options.fp_status = &fp;
         options.raise_mask = 0;
         me_execution_backend backend = ME_BACKEND_NONE;
-        me_status st = me_eval_block_backend(
-            sink->kernel, spans, sink->ninputs,
+        me_status st = b2nd_exec_map_block(
+            sink->schedule, sink->kernel, spans, sink->ninputs,
             (me_mut_buffer){eval_dst, valid_nitems * out_width}, &block, &options,
             &backend, &w->error);
         w->interpreter_calls += backend == ME_BACKEND_INTERPRETER;
         w->jit_calls += backend == ME_BACKEND_JIT;
-        w->fp.flags |= fp.flags;
+        if (sink->plan_info.complex_map_ops == 9) w->complex_flags |= fp.flags;
+        else w->fp.flags |= fp.flags;
         w->fp.supported = w->fp_seen ? (w->fp.supported && fp.supported) : fp.supported;
         w->fp_seen = true;
         if (st != ME_SUCCESS) {
@@ -1301,13 +1376,30 @@ static int sink_prefilter(blosc2_prefilter_params *p) {
         block_compact_or_scatter(ndim, out->blockshape, valid, out_width,
                                  p->output, eval_dst, false);
     }
+    if (sink->filled) sink->filled[p->nblock] = 1;
     w->tiles++;
     return 0;
 }
 
-me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
+/* An authored block kernel may run in a compression worker only if every
+ * physical block is one complete logical group, including the final tail. */
+bool b2nd_exec_matches_partitions(const b2nd_exec_schedule *schedule, const b2nd_array_t *out) {
+    b2nd_exec_partition_layout part;
+    if (!out || b2nd_exec_schedule_partitions(schedule, &part) || !part.is_partition_schedule ||
+        !part.ndim || (size_t)out->ndim != part.ndim) return false;
+    for (size_t d = 0; d < part.ndim; ++d) {
+        if (part.domain[d] != out->shape[d] || part.sel_start[d] || part.sel_stop[d] != part.domain[d] ||
+            part.sel_step[d] != 1 || part.partitions[d] != out->blockshape[d] ||
+            (part.chunk_shape[d] ? part.chunk_shape[d] != out->chunkshape[d] :
+             out->chunkshape[d] % part.partitions[d] != 0)) return false;
+    }
+    return true;
+}
+
+me_status b2nd_exec_sink_array(const b2nd_exec_schedule *schedule,
                                    const b2nd_array_t *const *arrays,
-                                   const b2nd_exec_view *views, size_t ninputs,
+                                   const b2nd_exec_view *views, const b2nd_exec_source *sources,
+                                   size_t ninputs,
                                    b2nd_array_t *output, unsigned raise_mask,
                                    size_t max_decode_bytes, size_t max_gather_bytes,
                                    const b2nd_exec_jobs *jobs,
@@ -1319,21 +1411,24 @@ me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
     uint32_t direct_slot = 0;
     const me_kernel *kernel = b2nd_exec_schedule_kernel(
         schedule, &plan_info, &sched_info, &direct_slot);
-    if (!schedule || !plan_info.ninputs || (!arrays && !views) || !output || !report ||
+    bool grouped = b2nd_exec_matches_partitions(schedule, output);
+    if (!schedule || (!grouped && !plan_info.ninputs) || (ninputs && !arrays && !views && !sources) || !output || !report ||
         ninputs != plan_info.ninputs || ninputs > B2ND_EXEC_MAX_INPUTS ||
         (raise_mask & ~(ME_FP_INVALID | ME_FP_DIVIDE | ME_FP_OVERFLOW | ME_FP_UNDERFLOW)) ||
         (jobs && (jobs->struct_size != sizeof(*jobs) || !jobs->workers))) {
         return storage_error(error, ME_ERR_INVALID_ARG, "Invalid compressed sink bindings");
     }
-    if (plan_info.reduction) {
+    if (plan_info.reduction || plan_info.cardinality == ME_BLOCK_SCALAR) {
         return storage_error(error, ME_ERR_UNSUPPORTED, "Compressed sinks require an elementwise map");
     }
-    if (jobs && jobs->workers > 1 && !plan_info.partitionable) {
+    if (jobs && jobs->workers > 1 && !plan_info.partitionable && !grouped) {
         return storage_error(error, ME_ERR_UNSUPPORTED, "Unproven kernels require serial execution");
     }
     size_t out_width = plan_info.itemsize;
     if (!output->sc || output->ndim < 1 || output->ndim > B2ND_EXEC_MAX_RANK ||
-        (size_t)output->ndim != sched_info.output_ndim || !out_width || out_width > 8 ||
+        (size_t)output->ndim != sched_info.output_ndim || !out_width ||
+        (out_width > 8 && plan_info.dtype != ME_COMPLEX128 &&
+         plan_info.dtype != ME_STRING && plan_info.dtype != ME_BYTES) ||
         output->dtype_format != DTYPE_NUMPY_FORMAT ||
         !storage_dtype_matches(output->dtype, plan_info.dtype, out_width) ||
         output->sc->typesize != (int32_t)out_width ||
@@ -1343,11 +1438,11 @@ me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
     }
     blosc2_cparams cparams;
     if (blosc2_ctx_get_cparams(output->sc->cctx, &cparams) < 0 || cparams.prefilter != NULL ||
-        cparams.use_dict != 0 || cparams.compcode > BLOSC_ZSTD) {
+        cparams.use_dict != 0 || cparams.compcode >= BLOSC_LAST_CODEC) {
         return storage_error(error, ME_ERR_UNSUPPORTED, "Unsupported compressed sink compression parameters");
     }
     for (size_t f = 0; f < BLOSC2_MAX_FILTERS; f++) {
-        if (cparams.filters[f] > BLOSC_DELTA) {
+        if (!b2nd_compute_filter(cparams.filters[f])) {
             return storage_error(error, ME_ERR_UNSUPPORTED, "Sink plugin filters are not admitted");
         }
     }
@@ -1388,7 +1483,14 @@ me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
         return storage_error(error, ME_ERR_INVALID_ARG, "Inconsistent sink storage geometry");
     }
 
+    /* Source callbacks run on the calling thread. Blizz also needs a real
+     * source buffer because it owns its block transforms. */
+    bool buffered = sources || b2nd_buffer_output(&cparams);
+    size_t index_bytes = sources ? out_block_items * sizeof(size_t) : 0;
+    if (index_bytes > max_gather_bytes || (sources && index_bytes / sizeof(size_t) != out_block_items))
+        return storage_error(error, ME_ERR_INVALID_ARG, "Source indices exceed gather budget");
     sink_context sink = {
+        .sources = sources,
         .schedule = schedule, .kernel = kernel, .plan_info = plan_info, .sched_info = sched_info,
         .direct_slot = direct_slot, .ninputs = ninputs, .arrays = arrays, .output = output,
         .out_block_items = out_block_items};
@@ -1397,7 +1499,7 @@ me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
 
     storage_input base_states[B2ND_EXEC_MAX_INPUTS] = {0};
     me_status status = ME_SUCCESS;
-    size_t per_worker_decode = 0, per_worker_gather = 0;
+    size_t per_worker_decode = 0, per_worker_gather = index_bytes;
     for (size_t i = 0; i < ninputs; i++) {
         b2nd_exec_input_meta meta;
         if (b2nd_exec_schedule_input(schedule, i, &meta) != ME_SUCCESS) {
@@ -1446,6 +1548,16 @@ me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
                     per_worker_gather += g_need;
                 }
             }
+        } else if (sources && sources[i].read) {
+            const b2nd_exec_source *src = &sources[i];
+            if (src->dtype != meta.dtype || src->itemsize != meta.itemsize || src->ndim != meta.ndim ||
+                memcmp(src->shape, meta.shape, meta.ndim * sizeof(int64_t)) != 0)
+                return storage_error(error, ME_ERR_INVALID_ARG, "Sink source metadata mismatch");
+            if (sink.needed[i] && out_chunks) {
+                if (out_block_items > (max_gather_bytes - per_worker_gather) / meta.itemsize)
+                    return storage_error(error, ME_ERR_INVALID_ARG, "Source tile exceeds gather budget");
+                per_worker_gather += out_block_items * meta.itemsize;
+            }
         } else if (views) {
             status = b2nd_exec_validate_view(schedule, i, &views[i], error);
             if (status != ME_SUCCESS) return status;
@@ -1484,7 +1596,13 @@ me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
         }
     }
 
-    size_t per_worker_mapped = (out_chunks && has_padding) ? out_block_items * out_width : 0;
+    size_t tiles = plan_info.ncomplex_steps ? plan_info.ncomplex_steps - 1 : 0;
+    if (has_padding) tiles++;
+    size_t per_worker_mapped = out_chunks ? out_block_items * out_width : 0;
+    if (tiles && per_worker_mapped > (SIZE_MAX - per_worker_gather) / tiles) {
+        return storage_error(error, ME_ERR_INVALID_ARG, "Sink map workspace overflow");
+    }
+    per_worker_mapped *= tiles;
     size_t per_worker_scratch = per_worker_mapped + per_worker_gather;
     if (per_worker_decode > max_decode_bytes) {
         return storage_error(error, ME_ERR_INVALID_ARG, "Storage decode budget exceeded");
@@ -1516,11 +1634,16 @@ me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
         return ME_SUCCESS;
     }
 
-    size_t nworkers = jobs ? jobs->workers : 1;
+    size_t nworkers = jobs && !buffered ? jobs->workers : 1;
 #ifdef _WIN32
     nworkers = 1;
 #endif
     size_t out_nblocks = out_physical / out_block_items;
+    sink.nblocks = out_nblocks;
+    if (jobs && jobs->candidate_blocks && (!out_nblocks || output->ndim != 1 ||
+        out_chunks > jobs->candidate_count / out_nblocks)) {
+        return storage_error(error, ME_ERR_INVALID_ARG, "Candidate mask is shorter than the block grid");
+    }
     if (nworkers > B2ND_EXEC_MAX_TASKS) nworkers = B2ND_EXEC_MAX_TASKS;
     if (out_nblocks && nworkers > out_nblocks) nworkers = out_nblocks;
     if (per_worker_decode) {
@@ -1582,7 +1705,7 @@ me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
 
     for (size_t w = 0; status == ME_SUCCESS && w < nworkers; w++) {
         sink_worker *sw = &sink.workers[w];
-        if (has_padding) {
+        if (per_worker_mapped) {
             sw->map_buf = malloc(per_worker_mapped);
             if (!sw->map_buf) {
                 status = storage_error(error, ME_ERR_OOM, "Cannot allocate sink map workspace");
@@ -1618,26 +1741,47 @@ me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
     uint8_t *dummy = NULL, *chunk_buf = NULL;
     blosc2_context *compressor = NULL;
     if (status == ME_SUCCESS) {
-        dummy = calloc(1, chunk_bytes);
+        if (index_bytes) sink.indices = malloc(index_bytes);
+        dummy = malloc(chunk_bytes + (buffered ? 0 : out_nblocks));
         chunk_buf = malloc(chunk_bytes + BLOSC2_MAX_OVERHEAD);
-        if (!dummy || !chunk_buf) {
+        if (!dummy || !chunk_buf || (index_bytes && !sink.indices)) {
             status = storage_error(error, ME_ERR_OOM, "Cannot allocate sink chunk buffer");
         }
     }
     if (status == ME_SUCCESS) {
         blosc2_cparams cp = cparams;
         blosc2_prefilter_params pre = {.user_data = &sink};
-        cp.prefilter = sink_prefilter;
-        cp.preparams = &pre;
+        if (!buffered) {
+            cp.prefilter = sink_prefilter;
+            cp.preparams = &pre;
+        }
         cp.schunk = NULL;
         cp.nthreads = (int16_t)nworkers;
         compressor = blosc2_create_cctx(cp);
-        if (!compressor || blosc2_set_prefilter_full_write(compressor, true) < 0) {
+        if (!compressor || (!buffered && blosc2_set_prefilter_full_write(compressor, true) < 0)) {
             status = storage_error(error, ME_ERR_OOM, "Cannot create sink compression context");
+        } else if (!buffered) {
+            compressor->prefilter_source = dummy;
+            sink.filled = dummy + chunk_bytes;
         }
     }
     for (int64_t c = 0; status == ME_SUCCESS && c < output->sc->nchunks; c++) {
         sink.current_chunk = c;
+        if (sink.filled) memset(sink.filled, 0, out_nblocks);
+        if (jobs && jobs->candidate_blocks) {
+            sink.candidates = jobs->candidate_blocks + (size_t)c * out_nblocks;
+            if (jobs->prune_chunks) {
+                size_t block = 0;
+                while (block < out_nblocks && !sink.candidates[block]) ++block;
+                if (block == out_nblocks) continue;
+            }
+        }
+        if (buffered && b2nd_fill_blocks(sink_prefilter, &sink, dummy, chunk_bytes, out_block_items * out_width)) {
+            status = sink.workers[0].status;
+            if (error) *error = sink.workers[0].error;
+            if (status == ME_SUCCESS) status = storage_error(error, ME_ERR_EVAL, "Invalid sink block");
+            break;
+        }
         int cbytes = blosc2_compress_ctx(compressor, dummy, (int32_t)chunk_bytes,
                                          chunk_buf, (int32_t)(chunk_bytes + BLOSC2_MAX_OVERHEAD));
         if (cbytes <= 0) {
@@ -1657,8 +1801,10 @@ me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
             status = storage_error(error, ME_ERR_EVAL, "Compressed sink chunk update failed");
             break;
         }
+        report->write_calls++;
     }
     if (compressor) blosc2_free_ctx(compressor);
+    free(sink.indices);
     free(dummy);
     free(chunk_buf);
 
@@ -1670,6 +1816,9 @@ me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
         report->execution.map_calls += sw->map_calls;
         report->execution.direct_tiles += sw->direct_tiles;
         report->execution.gathered_bytes += sw->gathered_bytes;
+        report->execution.complex_map_ops = plan_info.complex_map_ops;
+        report->execution.complex_map_flags |= sw->complex_flags;
+        for (uint64_t f = sw->complex_flags; f; f >>= 4) report->execution.fp.flags |= f & 15;
         report->execution.jit_calls += sw->jit_calls;
         report->execution.interpreter_calls += sw->interpreter_calls;
         report->execution.tasks += sw->entered;
@@ -1691,6 +1840,12 @@ me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
     }
     free(sink.workers);
     storage_mutexes_destroy(frame_mutexes, has_frame_mutex, ninputs);
+    if (grouped) {
+        report->evaluated_groups = report->execution.tiles;
+        report->max_group_items = sched_info.tile_items;
+        report->output_buffer_bytes = chunk_bytes;
+        if (status == ME_SUCCESS) report->written_bytes = out_items * out_width;
+    }
     if (any_fp) {
         report->execution.fp_observed = true;
         report->execution.fp.supported = all_supported;
@@ -1710,7 +1865,7 @@ typedef struct {
     size_t itemsize, dom_ndim, reduction_lanes;
     int64_t dom_shape[B2ND_EXEC_MAX_RANK];
     size_t eff_stride[B2ND_EXEC_MAX_RANK];
-    bool is_reduction, fast_linear, reduced_axis[B2ND_EXEC_MAX_RANK];
+    bool is_reduction, fast_linear, compact, reduced_axis[B2ND_EXEC_MAX_RANK];
     size_t read_calls, read_items, max_read_items, read_bytes;
 } source_callback_state;
 
@@ -1726,6 +1881,8 @@ static void source_state_init(source_callback_state *state, const b2nd_exec_sour
     state->dom_ndim = sched_info->ndim;
     state->reduction_lanes = sched_info->reduction_lanes;
     state->is_reduction = plan_info->reduction;
+    state->compact = plan_info->identity &&
+        (plan_info->reducer == ME_REDUCTION_MIN || plan_info->reducer == ME_REDUCTION_MAX);
     memcpy(state->dom_shape, sched_info->shape, sizeof(state->dom_shape));
     bool matches = false, suffix = false;
     b2nd_exec_schedule_layout(schedule, slot, &matches, &suffix, state->reduced_axis);
@@ -1744,8 +1901,8 @@ static void source_state_init(source_callback_state *state, const b2nd_exec_sour
     }
 }
 
-static me_status source_read_trampoline(void *context, size_t group, size_t pos, size_t count,
-                                        me_mut_buffer output, me_error *error) {
+static me_status source_read_masked(void *context, size_t group, size_t pos, size_t count,
+                                    uint8_t *mask, me_mut_buffer output, me_error *error) {
     source_callback_state *state = context;
     if (output.capacity < count * state->itemsize) {
         return storage_error(error, ME_ERR_INVALID_ARG, "Invalid source callback buffer");
@@ -1780,13 +1937,46 @@ static me_status source_read_trampoline(void *context, size_t group, size_t pos,
             }
         }
     }
+    /* One ordered callback per tile. The reader never sees discarded positions. */
+    size_t items = count, width = state->itemsize;
+    if (mask) {
+        items = 0;
+        for (size_t i = 0; i < count; ++i) {
+            idx[items] = idx[i];
+            items += mask[i] != 0;
+        }
+        if (!items) {
+            memset(output.data, 0, count * width);
+            return ME_SUCCESS;
+        }
+        output.capacity = items * width;
+    }
     state->read_calls++;
-    me_status st = state->source.read(state->source.context, idx, count, output, error);
+    me_status st = state->source.read(state->source.context, idx, items, output, error);
     if (st != ME_SUCCESS) return st;
-    state->read_items += count;
-    if (count > state->max_read_items) state->max_read_items = count;
-    state->read_bytes += count * state->itemsize;
+    state->read_items += items;
+    if (items > state->max_read_items) state->max_read_items = items;
+    state->read_bytes += items * width;
+    uint8_t *dst = output.data;
+    if (items == count) return ME_SUCCESS;
+    if (state->compact) {
+        /* The identity reduction owns the tile mask and only needs the selected order. */
+        memset(mask, 1, items);
+        memset(mask + items, 0, count - items);
+        memset(dst + items*width, 0, (count - items)*width);
+        return ME_SUCCESS;
+    }
+    for (size_t i = count; i > items;) {
+        --i;
+        if (mask[i]) b2nd_copy_value(dst + i*width, dst + --items*width, width);
+        else memset(dst + i*width, 0, width);
+    }
     return ME_SUCCESS;
+}
+
+static me_status source_read_trampoline(void *context, size_t group, size_t pos, size_t count,
+                                        me_mut_buffer output, me_error *error) {
+    return source_read_masked(context, group, pos, count, NULL, output, error);
 }
 
 static me_status source_stream_map(const b2nd_exec_schedule *schedule,
@@ -1835,12 +2025,11 @@ static me_status source_stream_map(const b2nd_exec_schedule *schedule,
             direct[i] = true;
             continue;
         }
-        size_t slot_bytes = tile_items * src_states[i].source.itemsize;
-        if (gather_bytes > SIZE_MAX - slot_bytes) {
+        size_t width = src_states[i].source.itemsize;
+        if (!width || tile_items > SIZE_MAX / width ||
+            !b2nd_exec_gather_reserve(&gather_bytes, &gather_offsets[i], tile_items * width, width)) {
             return storage_error(error, ME_ERR_INVALID_ARG, "Source gather buffer overflow");
         }
-        gather_offsets[i] = gather_bytes;
-        gather_bytes += slot_bytes;
     }
     if (gather_bytes > max_gather_bytes) {
         return storage_error(error, ME_ERR_INVALID_ARG, "Execution gather buffer budget exceeded");
@@ -1924,7 +2113,7 @@ static me_status source_stream_map(const b2nd_exec_schedule *schedule,
             me_run_options run_opts = ME_RUN_OPTIONS_INITIALIZER;
             run_opts.fp_status = &tile_fp;
             me_execution_backend backend = ME_BACKEND_NONE;
-            status = me_eval_block_backend(kernel, spans, ninputs,
+            status = b2nd_exec_map_block(schedule, kernel, spans, ninputs,
                                            (me_mut_buffer){out_buf, count * out_width},
                                            &block, &run_opts, &backend, error);
             report->execution.interpreter_calls += backend == ME_BACKEND_INTERPRETER;
@@ -2056,7 +2245,8 @@ static me_status exec_execute_sources_impl(const b2nd_exec_schedule *schedule,
         b2nd_exec_reader readers[B2ND_EXEC_MAX_INPUTS] = {0};
         for (size_t i = 0; i < ninputs; i++) {
             if (is_cb[i]) {
-                readers[i] = (b2nd_exec_reader){.context = &src_states[i], .read = source_read_trampoline};
+                readers[i] = (b2nd_exec_reader){.context = &src_states[i], .read = source_read_trampoline,
+                                               .read_masked = source_read_masked};
             }
         }
         local_rep.index_buffer_bytes = idx_bytes;
@@ -2164,88 +2354,37 @@ me_status b2nd_exec_execute_sources_into(const b2nd_exec_schedule *schedule,
                                      raise_mask, max_gather_bytes, 0, report, error);
 }
 
-static me_status partition_read_source_box(const b2nd_exec_source *src, size_t dom_ndim,
-                                           const size_t *origin, const size_t *extent,
-                                           size_t total, size_t *idx_buf,
-                                           unsigned char *dst, me_error *error) {
-    if (!total) return ME_SUCCESS;
-    size_t eff_stride[B2ND_EXEC_MAX_RANK] = {0};
-    if (src->ndim > 0) {
-        size_t in_strides[B2ND_EXEC_MAX_RANK] = {0};
-        size_t stride = 1;
-        for (size_t a = src->ndim; a-- > 0;) {
-            in_strides[a] = src->shape[a] == 1 ? 0 : stride;
-            stride *= (size_t)src->shape[a];
-        }
-        size_t shift = dom_ndim - src->ndim;
-        for (size_t d = shift; d < dom_ndim; d++) {
-            eff_stride[d] = in_strides[d - shift];
-        }
-    }
-    size_t local_c[B2ND_EXEC_MAX_RANK] = {0};
-    for (size_t lane = 0; lane < total; lane++) {
-        size_t flat = 0;
-        for (size_t d = 0; d < dom_ndim; d++) {
-            flat += (origin[d] + local_c[d]) * eff_stride[d];
-        }
-        idx_buf[lane] = flat;
-        if (lane + 1 < total) {
-            for (size_t d = dom_ndim; d-- > 0;) {
-                if (++local_c[d] < extent[d]) break;
-                local_c[d] = 0;
-            }
-        }
-    }
-    return src->read(src->context, idx_buf, total,
-                     (me_mut_buffer){dst, total * src->itemsize}, error);
-}
+/* Each run is an intersection of one output tile with one authored
+ * partition. Only the intersection is copied, never the input group. */
+typedef struct {
+    size_t size, start, pos, take, first, step;
+    bool reverse;
+} partition_axis;
 
-static void partition_commit_elementwise(const b2nd_exec_partition_layout *part,
-                                         const size_t *origin, const size_t *extent,
-                                         const unsigned char *group_buf,
-                                         unsigned char *output_base, size_t itemsize) {
-    if (part->ndim == 0) {
-        memcpy(output_base, group_buf, itemsize);
-        return;
-    }
-    size_t ndim = part->ndim;
-    size_t out_strides[B2ND_EXEC_MAX_RANK] = {0};
-    size_t grp_strides[B2ND_EXEC_MAX_RANK] = {0};
-    size_t o_stride = 1, g_stride = 1;
-    for (size_t d = ndim; d-- > 0;) {
-        out_strides[d] = o_stride;
-        grp_strides[d] = g_stride;
-        o_stride *= (size_t)(part->sel_stop[d] - part->sel_start[d]);
-        g_stride *= extent[d];
-    }
-    size_t i_start[B2ND_EXEC_MAX_RANK] = {0};
-    size_t i_len[B2ND_EXEC_MAX_RANK] = {0};
-    size_t outer_rows = 1;
-    for (size_t d = 0; d < ndim; d++) {
-        size_t s0 = (size_t)part->sel_start[d] > origin[d] ? (size_t)part->sel_start[d] : origin[d];
-        size_t o1 = origin[d] + extent[d];
-        size_t s1 = (size_t)part->sel_stop[d] < o1 ? (size_t)part->sel_stop[d] : o1;
-        i_start[d] = s0;
-        i_len[d] = s1 - s0;
-        if (d + 1 < ndim) outer_rows *= i_len[d];
-    }
-    size_t d_last = ndim - 1;
-    size_t run_bytes = i_len[d_last] * itemsize;
-    size_t coords[B2ND_EXEC_MAX_RANK] = {0};
-    for (size_t row = 0; row < outer_rows; row++) {
-        size_t o_off = (i_start[d_last] - (size_t)part->sel_start[d_last]) * out_strides[d_last];
-        size_t g_off = (i_start[d_last] - origin[d_last]) * grp_strides[d_last];
-        for (size_t d = 0; d < d_last; d++) {
-            size_t c = i_start[d] + coords[d];
-            o_off += (c - (size_t)part->sel_start[d]) * out_strides[d];
-            g_off += (c - origin[d]) * grp_strides[d];
+static void partition_commit(const partition_axis *axes, const size_t *extent, size_t rank,
+                             const unsigned char *src, unsigned char *dst, size_t width) {
+    if (!rank) { memcpy(dst, src, width); return; }
+    size_t last = rank - 1, rows = 1;
+    for (size_t d = 0; d < last; ++d) rows *= axes[d].take;
+    const partition_axis *inner = &axes[last];
+    for (size_t row = 0; row < rows; ++row) {
+        size_t in = 0, out = 0, rem = row, in_stride = 1, out_stride = 1;
+        for (size_t d = rank; d-- > 0;) {
+            const partition_axis *a = &axes[d];
+            size_t j = d == last ? 0 : rem % a->take;
+            if (d != last) rem /= a->take;
+            size_t pos = a->pos + j;
+            in += (a->first + j * a->step) * in_stride;
+            out += (a->reverse ? a->size - 1 - pos : pos) * out_stride;
+            in_stride *= extent[d];
+            out_stride *= a->size;
         }
-        memcpy(output_base + o_off * itemsize, group_buf + g_off * itemsize, run_bytes);
-        if (row + 1 < outer_rows) {
-            for (size_t d = d_last; d-- > 0;) {
-                if (++coords[d] < i_len[d]) break;
-                coords[d] = 0;
-            }
+        if (inner->step == 1 && !inner->reverse) {
+            memcpy(dst + out*width, src + in*width, inner->take*width);
+        } else {
+            for (size_t j = 0; j < inner->take; ++j)
+                memcpy(dst + (inner->reverse ? out-j : out+j)*width,
+                       src + (in + j*inner->step)*width, width);
         }
     }
 }
@@ -2306,6 +2445,7 @@ me_status b2nd_exec_execute_partitions(const b2nd_exec_schedule *schedule,
                                        const b2nd_exec_source *sources,
                                        size_t ninputs,
                                        me_mut_buffer output,
+                                       b2nd_array_t *destination, size_t max_output_bytes,
                                        unsigned raise_mask,
                                        size_t max_decode_bytes,
                                        size_t max_gather_bytes,
@@ -2333,9 +2473,41 @@ me_status b2nd_exec_execute_partitions(const b2nd_exec_schedule *schedule,
     size_t output_items = sched_info.output_items;
     size_t output_bytes = output_items * out_width;
     size_t out_align = storage_required_align(plan_info.dtype, out_width);
-    if (output.capacity > UINTPTR_MAX - (uintptr_t)output.data ||
-        output.capacity < output_bytes ||
-        (output_bytes && (!output.data || (uintptr_t)output.data % out_align != 0))) {
+    size_t chunks = 1, chunk_items = 1, grid[B2ND_EXEC_MAX_RANK] = {0};
+    int target_axes[B2ND_EXEC_MAX_RANK];
+    if (destination) {
+        if (output.data || output.capacity || !destination->sc || destination->ndim < 0 ||
+            destination->ndim > B2ND_EXEC_MAX_RANK || (size_t)destination->sc->typesize != out_width ||
+            (uint64_t)destination->nitems != output_items || raise_mask) {
+            return storage_error(error, ME_ERR_INVALID_ARG, "Invalid partition destination");
+        }
+        size_t next = 0;
+        for (size_t d = 0; d < part.ndim; ++d) {
+            target_axes[d] = -1;
+            if (sched_info.output_shape[d] == 1) continue;
+            while (next < (size_t)destination->ndim && destination->shape[next] == 1) ++next;
+            if (next == (size_t)destination->ndim || destination->shape[next] != sched_info.output_shape[d])
+                return storage_error(error, ME_ERR_INVALID_ARG, "Mismatched partition destination");
+            target_axes[d] = (int)next++;
+        }
+        while (next < (size_t)destination->ndim) {
+            if (destination->shape[next++] != 1)
+                return storage_error(error, ME_ERR_INVALID_ARG, "Mismatched partition destination rank");
+        }
+        for (int d = 0; output_items && d < destination->ndim; ++d) {
+            size_t size = (size_t)destination->shape[d], ch = (size_t)destination->chunkshape[d];
+            if (destination->chunkshape[d] <= 0 || !size)
+                return storage_error(error, ME_ERR_INVALID_ARG, "Invalid partition chunk shape");
+            grid[d] = 1 + (size - 1) / ch;
+            if (!storage_product(&chunks, grid[d]) || !storage_product(&chunk_items, size < ch ? size : ch))
+                return storage_error(error, ME_ERR_INVALID_ARG, "Partition chunk size overflow");
+        }
+        if (output_items && (chunks != (uint64_t)destination->sc->nchunks ||
+            chunk_items > max_output_bytes / out_width || chunk_items > BLOSC2_MAX_BUFFERSIZE / out_width))
+            return storage_error(error, ME_ERR_INVALID_ARG, "Partition output chunk exceeds budget");
+    } else if (output.capacity > UINTPTR_MAX - (uintptr_t)output.data ||
+               output.capacity < output_bytes ||
+               (output_bytes && (!output.data || (uintptr_t)output.data % out_align != 0))) {
         return storage_error(error, ME_ERR_INVALID_ARG, "Invalid partition output extent or alignment");
     }
 
@@ -2399,6 +2571,8 @@ me_status b2nd_exec_execute_partitions(const b2nd_exec_schedule *schedule,
             return storage_error(error, ME_ERR_INVALID_ARG, "Missing partition input binding");
         }
         if (output_items) {
+            if (max_group_items > SIZE_MAX / in_metas[i].itemsize)
+                return storage_error(error, ME_ERR_INVALID_ARG, "Partition input buffer overflow");
             size_t in_bytes = max_group_items * in_metas[i].itemsize;
             if (per_group_gather > SIZE_MAX - in_bytes) {
                 return storage_error(error, ME_ERR_INVALID_ARG, "Partition gather size overflow");
@@ -2406,7 +2580,7 @@ me_status b2nd_exec_execute_partitions(const b2nd_exec_schedule *schedule,
             per_group_gather += in_bytes;
         }
     }
-    if (per_group_gather > max_gather_bytes) {
+    if (per_group_gather > max_gather_bytes || (has_source && max_group_items > SIZE_MAX/sizeof(size_t))) {
         return storage_error(error, ME_ERR_INVALID_ARG, "Partition gather buffer budget exceeded");
     }
 
@@ -2487,28 +2661,19 @@ me_status b2nd_exec_execute_partitions(const b2nd_exec_schedule *schedule,
         }
     }
 
-    size_t g_start[B2ND_EXEC_MAX_RANK] = {0};
-    size_t g_stop[B2ND_EXEC_MAX_RANK] = {0};
-    size_t ngroups = 1;
     bool scalar_blocks = plan_info.cardinality == ME_BLOCK_SCALAR;
-    for (size_t d = 0; d < part.ndim; d++) {
-        if (scalar_blocks) {
-            g_start[d] = (size_t)part.sel_start[d];
-            g_stop[d] = (size_t)part.sel_stop[d];
-        } else {
-            size_t p = (size_t)part.partitions[d];
-            g_start[d] = (size_t)part.sel_start[d] / p;
-            g_stop[d] = ((size_t)part.sel_stop[d] + p - 1) / p;
-        }
-        ngroups *= g_stop[d] - g_start[d];
+    if (destination && status == ME_SUCCESS) {
+        local_rep.output_buffer_bytes = chunk_items * out_width;
+        output.data = malloc(local_rep.output_buffer_bytes);
+        if (!output.data) status = storage_error(error, ME_ERR_OOM, "Cannot allocate partition chunk");
     }
-
-    bool scoped = (plan_info.dtype != ME_STRING) || raise_mask != 0;
+    bool scoped = false;
     me_fp_scope scope;
     me_fp_status fp = {0};
-    if (status == ME_SUCCESS && scoped) {
+    if (status == ME_SUCCESS && ((plan_info.dtype != ME_STRING && plan_info.dtype != ME_BYTES) || raise_mask)) {
         local_rep.execution.fp_observed = true;
         status = me_fp_scope_begin(&scope, &fp, error);
+        scoped = status == ME_SUCCESS;
         if (status == ME_SUCCESS && raise_mask && !fp.supported) {
             me_fp_scope_end(&scope, NULL);
             status = storage_error(error, ME_ERR_UNSUPPORTED,
@@ -2517,78 +2682,122 @@ me_status b2nd_exec_execute_partitions(const b2nd_exec_schedule *schedule,
         }
     }
 
-    size_t g_coord[B2ND_EXEC_MAX_RANK];
-    memcpy(g_coord, g_start, sizeof(g_coord));
     me_buffer spans[B2ND_EXEC_MAX_INPUTS] = {0};
-    for (size_t g_idx = 0; status == ME_SUCCESS && g_idx < ngroups; g_idx++) {
-        size_t origin[B2ND_EXEC_MAX_RANK] = {0}, extent[B2ND_EXEC_MAX_RANK] = {0};
-        int64_t origin_i64[B2ND_EXEC_MAX_RANK] = {0}, extent_i64[B2ND_EXEC_MAX_RANK] = {0};
-        size_t group_items = 1;
-        for (size_t d = 0; d < part.ndim; d++) {
-            size_t o = g_coord[d] * (size_t)part.partitions[d];
-            size_t rem = (size_t)part.domain[d] - o;
-            size_t ext = (size_t)part.partitions[d] < rem ? (size_t)part.partitions[d] : rem;
-            origin[d] = o;
-            extent[d] = ext;
-            origin_i64[d] = (int64_t)o;
-            extent_i64[d] = (int64_t)ext;
-            group_items *= ext;
+    for (size_t chunk = 0; status == ME_SUCCESS && chunk < chunks; ++chunk) {
+        int64_t start[B2ND_EXEC_MAX_RANK] = {0}, stop[B2ND_EXEC_MAX_RANK] = {0};
+        int64_t shape[B2ND_EXEC_MAX_RANK] = {0};
+        size_t tile_items = 1, rem = chunk;
+        if (destination) {
+            for (size_t d = (size_t)destination->ndim; d-- > 0;) {
+                int64_t width = destination->chunkshape[d];
+                start[d] = (int64_t)(rem % grid[d]) * width;
+                rem /= grid[d];
+                int64_t left = destination->shape[d] - start[d];
+                shape[d] = left < width ? left : width;
+                stop[d] = start[d] + shape[d];
+                tile_items *= (size_t)shape[d];
+            }
         }
-        for (size_t i = 0; status == ME_SUCCESS && i < ninputs; i++) {
-            size_t bytes = group_items * in_metas[i].itemsize;
-            if (kinds[i] == KIND_ARRAY) {
-                status = storage_read_box_cached(&bcaches[i], part.ndim, origin, extent,
-                                                 in_bufs[i], error);
-            } else if (kinds[i] == KIND_SOURCE) {
-                status = partition_read_source_box(&bound_srcs[i], part.ndim, origin, extent,
-                                                   group_items, idx_buf, in_bufs[i], error);
-            } else {
-                b2nd_exec_gather_box(schedule, i, &bound_views[i], origin, extent, in_bufs[i]);
+        partition_axis axes[B2ND_EXEC_MAX_RANK] = {0};
+        for (size_t d = 0; d < part.ndim; ++d) {
+            partition_axis *a = &axes[d];
+            size_t total = (size_t)sched_info.output_shape[d];
+            int dim = destination ? target_axes[d] : -1;
+            a->size = dim < 0 ? total : (size_t)shape[dim];
+            a->start = dim < 0 ? 0 : (size_t)start[dim];
+            a->reverse = part.sel_step[d] < 0;
+            uint64_t step = (uint64_t)(a->reverse ? -part.sel_step[d] : part.sel_step[d]);
+            a->step = total <= 1 ? 1 : (size_t)step;
+            if (a->reverse) a->start = total - a->start - a->size;
+        }
+        bool more = true;
+        while (more && status == ME_SUCCESS) {
+            size_t origin[B2ND_EXEC_MAX_RANK] = {0}, extent[B2ND_EXEC_MAX_RANK] = {0};
+            int64_t origin_i64[B2ND_EXEC_MAX_RANK] = {0}, extent_i64[B2ND_EXEC_MAX_RANK] = {0};
+            size_t group_items = 1;
+            for (size_t d = 0; d < part.ndim; ++d) {
+                partition_axis *a = &axes[d];
+                size_t base = a->reverse ? (size_t)part.sel_stop[d] - 1 -
+                              ((size_t)sched_info.output_shape[d]-1)*a->step : (size_t)part.sel_start[d];
+                size_t index = base + (a->start + a->pos)*a->step;
+                size_t p = (size_t)part.partitions[d];
+                size_t boundary = (size_t)part.chunk_shape[d];
+                size_t anchor = boundary ? index / boundary * boundary : 0;
+                size_t o = scalar_blocks ? index*p : anchor + (index-anchor)/p*p;
+                size_t left = (size_t)part.domain[d] - o;
+                size_t ext = p < left ? p : left;
+                if (boundary && boundary - (o-anchor) < ext) ext = boundary - (o-anchor);
+                origin[d] = o;
+                extent[d] = ext;
+                origin_i64[d] = (int64_t)o;
+                extent_i64[d] = (int64_t)ext;
+                group_items *= ext;
+                a->first = scalar_blocks ? 0 : index - o;
+                a->take = scalar_blocks ? 1 : 1 + (ext - 1 - a->first) / a->step;
+                if (a->take > a->size - a->pos) a->take = a->size - a->pos;
+            }
+            for (size_t i = 0; status == ME_SUCCESS && i < ninputs; i++) {
+                size_t bytes = group_items * in_metas[i].itemsize;
+                if (kinds[i] == KIND_ARRAY) {
+                    status = storage_read_box_cached(&bcaches[i], part.ndim, origin, extent,
+                                                     in_bufs[i], error);
+                } else if (kinds[i] == KIND_SOURCE) {
+                    status = partition_read_source_box(&bound_srcs[i], part.ndim, origin, extent,
+                                                       group_items, idx_buf, in_bufs[i], error);
+                } else {
+                    b2nd_exec_gather_box(schedule, i, &bound_views[i], origin, extent, in_bufs[i]);
+                }
+                if (status != ME_SUCCESS) break;
+                local_rep.execution.gathered_bytes += bytes;
+                spans[i] = (me_buffer){in_bufs[i], bytes};
             }
             if (status != ME_SUCCESS) break;
-            local_rep.execution.gathered_bytes += bytes;
-            spans[i] = (me_buffer){in_bufs[i], bytes};
-        }
-        if (status != ME_SUCCESS) break;
-        me_block block = ME_BLOCK_INITIALIZER;
-        block.nitems = group_items;
-        if (plan_info.context_ndim > 0) {
-            block.ndim = (int)part.ndim;
-            block.logical_shape = part.domain;
-            block.origin = origin_i64;
-            block.extent = extent_i64;
-        }
-        size_t group_out_items = scalar_blocks ? 1 : group_items;
-        size_t group_out_bytes = group_out_items * out_width;
-        me_fp_status tile_fp = {0};
-        me_run_options run_opts = ME_RUN_OPTIONS_INITIALIZER;
-        run_opts.fp_status = &tile_fp;
-        me_execution_backend backend = ME_BACKEND_NONE;
-        status = me_eval_block_backend(kernel, spans, ninputs,
-                                       (me_mut_buffer){out_buf, group_out_bytes},
-                                       &block, &run_opts, &backend, error);
-        local_rep.execution.interpreter_calls += backend == ME_BACKEND_INTERPRETER;
-        local_rep.execution.jit_calls += backend == ME_BACKEND_JIT;
-        fp.flags |= tile_fp.flags;
-        if (status != ME_SUCCESS) break;
-        local_rep.execution.tiles++;
-        local_rep.execution.map_calls++;
-        local_rep.evaluated_groups++;
-        if (group_items > local_rep.max_group_items) local_rep.max_group_items = group_items;
-        if (scalar_blocks) {
-            memcpy((unsigned char *)output.data + g_idx * out_width, out_buf, out_width);
-        } else {
-            partition_commit_elementwise(&part, origin, extent, out_buf, output.data, out_width);
-        }
-        if (g_idx + 1 < ngroups) {
+            me_block block = ME_BLOCK_INITIALIZER;
+            block.nitems = group_items;
+            if (plan_info.context_ndim > 0) {
+                size_t skip = part.independent_rows;
+                block.ndim = (int)(part.ndim - skip);
+                block.logical_shape = part.domain + skip;
+                block.origin = origin_i64 + skip;
+                block.extent = extent_i64 + skip;
+            }
+            size_t group_out_items = scalar_blocks ? 1 : group_items;
+            size_t group_out_bytes = group_out_items * out_width;
+            me_fp_status tile_fp = {0};
+            me_run_options run_opts = ME_RUN_OPTIONS_INITIALIZER;
+            run_opts.fp_status = &tile_fp;
+            me_execution_backend backend = ME_BACKEND_NONE;
+            status = b2nd_exec_map_block(schedule, kernel, spans, ninputs,
+                                           (me_mut_buffer){out_buf, group_out_bytes},
+                                           &block, &run_opts, &backend, error);
+            local_rep.execution.interpreter_calls += backend == ME_BACKEND_INTERPRETER;
+            local_rep.execution.jit_calls += backend == ME_BACKEND_JIT;
+            fp.flags |= tile_fp.flags;
+            if (status != ME_SUCCESS) break;
+            local_rep.execution.tiles++;
+            local_rep.execution.map_calls++;
+            local_rep.evaluated_groups++;
+            if (group_items > local_rep.max_group_items) local_rep.max_group_items = group_items;
+            partition_commit(axes, extent, part.ndim, out_buf, output.data, out_width);
+            more = false;
             for (size_t d = part.ndim; d-- > 0;) {
-                if (++g_coord[d] < g_stop[d]) break;
-                g_coord[d] = g_start[d];
+                axes[d].pos += axes[d].take;
+                if (axes[d].pos < axes[d].size) { more = true; break; }
+                axes[d].pos = 0;
+            }
+        }
+        if (destination && status == ME_SUCCESS) {
+            size_t bytes = tile_items * out_width;
+            if (b2nd_set_slice_cbuffer(output.data, shape, (int64_t)bytes, start, stop, destination) < 0)
+                status = storage_error(error, ME_ERR_EVAL, "Cannot write partition output chunk");
+            else {
+                ++local_rep.write_calls;
+                local_rep.written_bytes += bytes;
             }
         }
     }
 
-    if (scoped && status != ME_ERR_UNSUPPORTED) {
+    if (scoped) {
         me_status end_st = me_fp_scope_end(&scope, status == ME_SUCCESS ? error : NULL);
         local_rep.execution.fp.flags |= fp.flags;
         local_rep.execution.fp.supported = fp.supported;
@@ -2601,6 +2810,7 @@ me_status b2nd_exec_execute_partitions(const b2nd_exec_schedule *schedule,
         storage_block_cache_destroy(&bcaches[i], &local_rep);
         free(in_bufs[i]);
     }
+    if (destination) free(output.data);
     free(out_buf);
     free(idx_buf);
     if (report) *report = local_rep;

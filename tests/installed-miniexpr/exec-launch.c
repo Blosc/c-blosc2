@@ -61,7 +61,7 @@ typedef struct {
 
 static void *outer_exec(void *data) {
     outer_req *req = data;
-    b2nd_exec_jobs jobs = {sizeof(jobs), 4, 256};
+    b2nd_exec_jobs jobs = B2ND_EXEC_JOBS_INITIALIZER(4, 256);
     b2nd_exec_report report;
     me_error error;
     assert(b2nd_exec_execute(req->schedule, &req->input, 1,
@@ -79,7 +79,7 @@ static void reverse_callback(void *data, void (*run)(void *), int count,
         state->nested = true;
         b2nd_exec_report report;
         me_error error;
-        b2nd_exec_jobs request = {sizeof(request), 4, 256};
+        b2nd_exec_jobs request = B2ND_EXEC_JOBS_INITIALIZER(4, 256);
         assert(b2nd_exec_execute(state->schedule, &state->input, 1,
             (me_mut_buffer){&state->nested_result, sizeof(state->nested_result)},
             0, &request, &report, &error) == ME_SUCCESS);
@@ -122,7 +122,7 @@ int main(void) {
     int64_t values[65], result = 99;
     for (size_t i = 0; i < 65; i++) values[i] = (int64_t)i;
     state.input = (me_buffer){values, sizeof(values)};
-    b2nd_exec_jobs jobs = {sizeof(jobs), 4, 256};
+    b2nd_exec_jobs jobs = B2ND_EXEC_JOBS_INITIALIZER(4, 256);
     b2nd_exec_report report;
     assert(b2nd_exec_execute(state.schedule, &state.input, 1,
         (me_mut_buffer){&result, sizeof(result)}, 0, &jobs, &report, &error) == ME_SUCCESS);

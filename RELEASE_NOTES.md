@@ -11,6 +11,13 @@ Changes for 4.0
   to compression and storage. Check `BLOSC2_HAVE_COMPUTE` in `b2nd.h` or
   call `b2nd_exec_available()` at runtime.
 
+* Compute builds also expose bounded readers for sliced arrays and fields,
+  stable ordering, grouped reductions, UTF-8 comparison and membership,
+  PCG64 distributions, norms and general contractions. The installed
+  `b2nd.h`, `b2nd_exec.h` and `b2nd_matmul.h` headers describe the C APIs.
+  The execution API version is 2. Rebuild consumers of the experimental
+  compute headers together with the library.
+
 Changes from 3.9.2 to 3.9.3
 ===========================
 

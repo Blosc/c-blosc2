@@ -927,7 +927,7 @@ struct b2nd_field_reader_s {
 };
 
 static int field_reader_open(b2nd_array_t *array, size_t offset, size_t width, size_t budget,
-                              bool matrix, b2nd_field_reader_t **out) {
+                              bool matrix, bool bulk, b2nd_field_reader_t **out) {
   if (out == NULL) return BLOSC2_ERROR_NULL_POINTER;
   *out = NULL;
   if (array == NULL || array->sc == NULL) return BLOSC2_ERROR_NULL_POINTER;
@@ -976,7 +976,7 @@ static int field_reader_open(b2nd_array_t *array, size_t offset, size_t width, s
   r->width = width;
   r->offset = offset;
   blosc2_dparams dp;
-  if (bytes && bytes <= 1024*1024 && array->sc->dctx &&
+  if (!bulk && bytes && bytes <= 1024*1024 && array->sc->dctx &&
       blosc2_ctx_get_dparams(array->sc->dctx, &dp) == 0 && dp.nthreads > 1 && !dp.postfilter) {
     /* Short bounded reads cost less than submitting a nested block job. */
     dp.nthreads = 1;
@@ -990,12 +990,18 @@ static int field_reader_open(b2nd_array_t *array, size_t offset, size_t width, s
 
 int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width, size_t budget,
                            b2nd_field_reader_t **out) {
-  return field_reader_open(array,offset,width,budget,false,out);
+  return field_reader_open(array,offset,width,budget,false,false,out);
+}
+
+int b2nd_field_reader_open_bulk(b2nd_array_t *array, size_t offset, size_t width, size_t budget,
+                                b2nd_field_reader_t **out) {
+  /* Bulk readers have no enclosing worker pool. Keep the array's decoder threads. */
+  return field_reader_open(array,offset,width,budget,false,true,out);
 }
 
 int b2nd_field_reader_open_matrix(b2nd_array_t *array, size_t width, size_t budget,
                                   b2nd_field_reader_t **out) {
-  return field_reader_open(array,0,width,budget,true,out);
+  return field_reader_open(array,0,width,budget,true,false,out);
 }
 
 int b2nd_field_reader_private_decoder(b2nd_field_reader_t *r) {
@@ -1124,30 +1130,113 @@ int b2nd_field_reader_read_contiguous(b2nd_field_reader_t *r, size_t start, size
   return 0;
 }
 
+#if BLOSC2_HAVE_COMPUTE
+bool b2nd_parallel_fields(const blosc2_schunk *sc) {
+  if (sc->compcode >= BLOSC_LAST_CODEC ||
+      (sc->frame && ((const blosc2_frame_s *)sc->frame)->schunk != sc)) return false;
+  for (size_t i = 0; i < BLOSC2_MAX_FILTERS; ++i)
+    if (!b2nd_compute_filter(sc->filters[i])) return false;
+  return true;
+}
+
+int b2nd_open_span(b2nd_span_reader_t *r, const b2nd_span_input *src, size_t width, size_t *budget) {
+  if (!width || src->count > SIZE_MAX / width || src->count > (size_t)INT64_MAX ||
+      (!!src->array + !!src->read + !!src->data != 1 && (src->count || b2nd_span_bound(src))))
+    return BLOSC2_ERROR_INVALID_PARAM;
+  r->src = src;
+  r->width = width;
+  if (!src->array) return src->offset ? BLOSC2_ERROR_INVALID_PARAM : 0;
+  b2nd_array_t *a = src->array;
+  if (a->ndim != 1 || !a->sc || a->nitems != (int64_t)src->count || a->shape[0] != a->nitems ||
+      a->sc->typesize <= 0 || (size_t)a->sc->typesize < width ||
+      src->offset > (size_t)a->sc->typesize - width) return BLOSC2_ERROR_INVALID_PARAM;
+  if (!src->count) return 0;
+  size_t bytes = (size_t)a->sc->chunksize;
+  if (!bytes || bytes > *budget) return BLOSC2_ERROR_INVALID_PARAM;
+  *budget -= bytes;
+  return b2nd_field_reader_open(a, src->offset, width, bytes, &r->reader);
+}
+
+/* Index probes often touch just one block of a rank-one chunk. Borrow the
+ * reader cache until the next access, avoiding a second chunk-sized buffer. */
+static int borrow_chunk_span(b2nd_field_reader_t *r, size_t start, size_t count, const uint8_t **out) {
+  size_t items = (size_t)r->array->chunkshape[0], local = start % items;
+  int64_t chunk = (int64_t)(start / items);
+  size_t offset = local * r->width, bytes = count * r->width;
+  if (items > (size_t)r->array->extchunknitems) return BLOSC2_ERROR_DATA;
+  if (r->decoder && count < items/2 && r->cached_chunks[0] != chunk) {
+    bool owned = false;
+    uint8_t *encoded = NULL;
+    int size = b2nd_encoded_chunk(r, chunk, &encoded, &owned);
+    int rc = size < 0 ? size : BLOSC2_ERROR_DATA;
+    if (size >= BLOSC_MIN_HEADER_LENGTH) {
+      size_t unit = encoded[BLOSC2_CHUNK_TYPESIZE];
+      if (unit && !(offset % unit) && !(bytes % unit)) {
+        r->cached_chunks[0] = -1;
+        rc = blosc2_getitem_ctx(r->decoder, encoded, size, (int)(offset/unit), (int)(bytes/unit),
+                               r->cache, (int32_t)bytes);
+      }
+    }
+    if (owned) free(encoded);
+    if (rc != (int)bytes) return rc < 0 ? rc : BLOSC2_ERROR_DATA;
+    r->decodes++;
+    *out = r->cache;
+    return 0;
+  }
+  int rc = b2nd_field_reader_chunk_data(r, chunk, out);
+  if (!rc) *out += offset;
+  return rc;
+}
+
+int b2nd_read_span(b2nd_span_reader_t *r, size_t start, size_t count, const uint8_t **out) {
+  const b2nd_span_input *src = r->src;
+  if (start > src->count || count > src->count - start) return BLOSC2_ERROR_INVALID_PARAM;
+  if (!count) { *out = (const uint8_t *)""; return 0; }
+  if (src->data) { *out = (const uint8_t *)src->data + start * r->width; return 0; }
+  if (src->array && (size_t)src->array->sc->typesize == r->width) {
+    size_t items = (size_t)src->array->chunkshape[0];
+    if (count <= items - start % items) return borrow_chunk_span(r->reader, start, count, out);
+  }
+  if (count > r->capacity) {
+    uint8_t *buffer = realloc(r->buffer, count * r->width);
+    if (!buffer) return BLOSC2_ERROR_MEMORY_ALLOC;
+    r->buffer = buffer;
+    r->capacity = count;
+  }
+  *out = r->buffer;
+  size_t bytes = count * r->width;
+  if (src->read) {
+    int rc = src->read(src->ctx, start, count, r->buffer, bytes);
+    return rc > 0 ? BLOSC2_ERROR_DATA : rc;
+  }
+  return b2nd_field_reader_read_contiguous(r->reader, start, count, r->buffer, bytes);
+}
+
+void b2nd_close_span(b2nd_span_reader_t *r) {
+  free(r->buffer);
+  b2nd_field_reader_free(r->reader);
+}
+#endif
+
 static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t count,
-                           void *dst, size_t capacity, size_t start) {
+                           void *dst, size_t capacity, size_t start, size_t step) {
   if (!r || (count && !dst) || count > capacity / r->width) {
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   const b2nd_array_t *a = r->array;
-  if (!indices && (start > (uint64_t)a->nitems || count > (uint64_t)a->nitems-start))
+  if (!indices && (start > (uint64_t)a->nitems || (count &&
+      (start == (uint64_t)a->nitems || (step && count - 1 > ((uint64_t)a->nitems-start-1)/step)))))
     return BLOSC2_ERROR_INVALID_INDEX;
   const size_t stride = (size_t)a->sc->typesize;
-  if (!indices && (a->ndim == 1 || (a->ndim == 2 && a->shape[1] == 1 &&
+  if (!indices && step == 1 && (a->ndim == 1 || (a->ndim == 2 && a->shape[1] == 1 &&
       a->chunkshape[1] == 1 && a->blockshape[1] == 1)))
     return b2nd_field_reader_read_contiguous(r, start, count, dst, capacity);
   if (count && r->linear) {
     if (a->nitems > a->extchunknitems) return BLOSC2_ERROR_INVALID_PARAM;
-    if (!indices) {
-      int rc = field_reader_chunk(r, 0);
-      if (rc < 0) return rc;
-      if (r->width == stride) { memcpy(dst, r->decoded+start*stride, count*stride); return 0; }
-    }
     int rc = field_reader_chunk(r, 0);
     if (rc < 0) return rc;
     if (!indices) {
-      for (size_t i = 0; i < count; ++i)
-        memcpy((uint8_t *)dst+i*r->width, r->decoded+(start+i)*stride+r->offset, r->width);
+      b2nd_copy_strided(dst, r->width, r->decoded+start*stride+r->offset, step*stride, count, r->width);
       return 0;
     }
     if (r->width == stride && indices[0] < (uint64_t)a->nitems &&
@@ -1161,15 +1250,21 @@ static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t
     }
     for (size_t i = 0; i < count; i++) {
       if (indices[i] >= (uint64_t)a->nitems) return BLOSC2_ERROR_INVALID_INDEX;
-      memcpy((uint8_t *)dst + i * r->width, r->decoded + indices[i] * stride + r->offset, r->width);
+      b2nd_copy_value((uint8_t *)dst + i * r->width, r->decoded + indices[i] * stride + r->offset, r->width);
     }
     return BLOSC2_ERROR_SUCCESS;
   }
+  /* A permuted view can traverse any logical axis within a decoded block. */
+  int axis = a->ndim - 1;
+  if (!indices && step != 1) {
+    while (axis >= 0 && (uint64_t)a->item_array_strides[axis] != step) axis--;
+  }
+  size_t pitch = axis >= 0 ? (size_t)a->item_block_strides[axis] * stride : stride;
   for (size_t i = 0; i < count;) {
-    uint64_t flat = indices ? indices[i] : start+i;
+    uint64_t flat = indices ? indices[i] : start+i*step;
     if (flat >= (uint64_t)a->nitems) return BLOSC2_ERROR_INVALID_INDEX;
     int64_t chunk = 0, block = 0, item = 0;
-    size_t run = 1;
+    size_t run = 1, remaining = 1, span = 1;
     for (int d = a->ndim; d-- > 0;) {
       int64_t coord = (int64_t)(flat % (uint64_t)a->shape[d]);
       flat /= (uint64_t)a->shape[d];
@@ -1178,10 +1273,12 @@ static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t
       chunk += (coord / a->chunkshape[d]) * r->chunk_strides[d];
       block += (local / a->blockshape[d]) * a->block_chunk_strides[d];
       item += within * a->item_block_strides[d];
-      if (d == a->ndim - 1) {
+      if (d == axis) {
         size_t limit = (size_t)(a->shape[d] - coord);
         if (limit > (size_t)(a->chunkshape[d] - local)) limit = (size_t)(a->chunkshape[d] - local);
+        if (!indices) span = limit < count - i ? limit : count - i;
         if (limit > (size_t)(a->blockshape[d] - within)) limit = (size_t)(a->blockshape[d] - within);
+        remaining = limit;
         if (limit > count - i) limit = count - i;
         if (!indices) run = limit;
         else while (run < limit && indices[i + run] == indices[i] + run) run++;
@@ -1190,13 +1287,27 @@ static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t
     int rc = field_reader_chunk(r, chunk);
     if (rc < 0) return rc;
     size_t byte = (size_t)(block * a->blocknitems + item) * stride + r->offset;
-    if (byte > (size_t)a->sc->chunksize || r->width > (size_t)a->sc->chunksize - byte ||
-        run - 1 > ((size_t)a->sc->chunksize - byte - r->width) / stride) return BLOSC2_ERROR_INVALID_PARAM;
-    if (r->width == stride) {
-      memcpy((uint8_t *)dst + i * stride, r->decoded + byte, run * stride);
-    } else {
-      for (size_t j = 0; j < run; j++) {
-        memcpy((uint8_t *)dst + (i + j) * r->width, r->decoded + byte + j * stride, r->width);
+    for (;;) {
+      if (!pitch || byte > (size_t)a->sc->chunksize || r->width > (size_t)a->sc->chunksize - byte ||
+          run - 1 > ((size_t)a->sc->chunksize - byte - r->width) / pitch) return BLOSC2_ERROR_INVALID_PARAM;
+      b2nd_copy_strided((uint8_t *)dst + i * r->width, r->width, r->decoded + byte, pitch, run, r->width);
+      if (run >= span) break;
+      /* Advance within the decoded chunk. The first run may start mid-block. */
+      size_t width = (size_t)a->blockshape[axis];
+      size_t block_pitch = (size_t)a->block_chunk_strides[axis] * (size_t)a->blocknitems * stride;
+      byte += block_pitch - (width - run) * pitch;
+      i += run;
+      span -= run;
+      run = span < width ? span : width;
+    }
+    /* A sparse mask may have several short runs in the same physical row. */
+    if (indices && run < remaining) {
+      size_t available = 1 + ((size_t)a->sc->chunksize - byte - r->width) / pitch;
+      if (remaining > available) remaining = available;
+      while (run < count - i && indices[i + run] >= indices[i] && indices[i + run] - indices[i] < remaining) {
+        size_t local = indices[i + run] - indices[i];
+        b2nd_copy_value((uint8_t *)dst + (i + run)*r->width, r->decoded + byte + local*pitch, r->width);
+        ++run;
       }
     }
     i += run;
@@ -1204,10 +1315,15 @@ static int field_read_flat(b2nd_field_reader_t *r, const size_t *indices, size_t
   return BLOSC2_ERROR_SUCCESS;
 }
 
+int b2nd_field_reader_read_span(b2nd_field_reader_t *r, size_t start, size_t step,
+                                 size_t count, void *dst, size_t capacity) {
+  if (!r || r->selected) return BLOSC2_ERROR_INVALID_PARAM;
+  return field_read_flat(r, NULL, count, dst, capacity, start, step);
+}
+
 int b2nd_field_reader_read_range(b2nd_field_reader_t *r, size_t start, size_t count,
                                  void *dst, size_t capacity) {
-  if (!r || r->selected) return BLOSC2_ERROR_INVALID_PARAM;
-  return field_read_flat(r, NULL, count, dst, capacity, start);
+  return b2nd_field_reader_read_span(r, start, 1, count, dst, capacity);
 }
 
 int b2nd_field_reader_select(b2nd_field_reader_t *r, const int64_t *start,
@@ -1237,7 +1353,7 @@ int b2nd_field_reader_read(b2nd_field_reader_t *r, const size_t *indices, size_t
                            void *dst, size_t capacity) {
   if (!r || (count && (!indices || !dst)) || count > capacity / r->width)
     return BLOSC2_ERROR_INVALID_PARAM;
-  if (!r->selected) return field_read_flat(r, indices, count, dst, capacity, 0);
+  if (!r->selected) return field_read_flat(r, indices, count, dst, capacity, 0, 1);
   for (size_t offset = 0; offset < count;) {
     size_t mapped[256], lanes = count - offset;
     if (lanes > 256) lanes = 256;
@@ -1255,7 +1371,7 @@ int b2nd_field_reader_read(b2nd_field_reader_t *r, const size_t *indices, size_t
       if (flat > SIZE_MAX) return BLOSC2_ERROR_INVALID_INDEX;
       mapped[i] = (size_t)flat;
     }
-    int rc = field_read_flat(r, mapped, lanes, (uint8_t *)dst + offset * r->width, lanes * r->width, 0);
+    int rc = field_read_flat(r, mapped, lanes, (uint8_t *)dst + offset * r->width, lanes * r->width, 0, 1);
     if (rc < 0) return rc;
     offset += lanes;
   }
@@ -1297,6 +1413,51 @@ int b2nd_take_rows(b2nd_array_t *src, const int64_t *positions, size_t count,
   return rc;
 }
 
+/* Coalesce adjacent selected blocks, retaining at most one chunk of scratch. */
+static int gather_ordered_rows(const b2nd_array_t *a, int64_t n, const int64_t *pos, uint8_t *dst) {
+  const int64_t chunk = a->chunkshape[0], block = a->blockshape[0], width = a->sc->typesize;
+  uint8_t *scratch = NULL;
+  int64_t capacity = 0;
+  if (block <= 0 || chunk <= 0 || chunk > a->extchunknitems || a->extchunknitems > INT32_MAX / width)
+    return BLOSC2_ERROR_INVALID_PARAM;
+  int rc = 0;
+  for (int64_t first = 0; first < n;) {
+    int64_t start = pos[first], local = start % chunk;
+    int64_t limit = block - local % block;
+    int64_t end = first + 1;
+    bool contiguous = true;
+    while (end < n && pos[end] - start < chunk - local) {
+      if (pos[end] - start >= limit) {
+        if (pos[end] - start >= limit + block) break;
+        limit += block;
+      }
+      contiguous &= pos[end] == pos[end - 1] + 1;
+      end++;
+    }
+    int64_t stop = pos[end - 1] + 1, count = stop - start;
+    if (!contiguous && count > capacity) {
+      free(scratch);
+      capacity = count;
+      scratch = malloc((size_t)(capacity * width));
+      if (!scratch) return BLOSC2_ERROR_MEMORY_ALLOC;
+    }
+    rc = b2nd_get_slice_cbuffer(a, &start, &stop, contiguous ? dst + first * width : scratch,
+                                &count, count * width);
+    if (rc < 0) break;
+    if (!contiguous) {
+      for (int64_t j = first; j < end; j++) {
+        const uint8_t *item = scratch + (pos[j] - start) * width;
+        if (width == 8) memcpy(dst + j * width, item, 8);
+        else if (width == 4) memcpy(dst + j * width, item, 4);
+        else memcpy(dst + j * width, item, (size_t)width);
+      }
+    }
+    first = end;
+  }
+  free(scratch);
+  return rc;
+}
+
 int b2nd_get_sparse_cbuffer(const b2nd_array_t *array, int64_t ncoords,
                             const int64_t *coords, void *buffer, int64_t buffersize) {
   BLOSC_ERROR_NULL(array, BLOSC2_ERROR_NULL_POINTER);
@@ -1310,13 +1471,47 @@ int b2nd_get_sparse_cbuffer(const b2nd_array_t *array, int64_t ncoords,
   }
   BLOSC_ERROR_NULL(coords, BLOSC2_ERROR_NULL_POINTER);
   BLOSC_ERROR_NULL(buffer, BLOSC2_ERROR_NULL_POINTER);
-  if (buffersize < ncoords * array->sc->typesize) {
+  if (array->sc->typesize <= 0 || ncoords > buffersize / array->sc->typesize ||
+      (uint64_t)ncoords > SIZE_MAX / sizeof(int64_t) || (uint64_t)ncoords > SIZE_MAX / array->sc->typesize) {
     BLOSC_TRACE_ERROR("Buffer is smaller than expected");
     BLOSC_ERROR(BLOSC2_ERROR_INVALID_PARAM);
   }
   if (array->ndim == 0) {
     BLOSC_TRACE_ERROR("Sparse indexing is not supported for 0-dimensional arrays");
     BLOSC_ERROR(BLOSC2_ERROR_INVALID_PARAM);
+  }
+
+  if (array->ndim == 1) {
+    bool ordered = true;
+    if (array->chunkshape[0] <= 0 || array->extchunknitems < array->chunkshape[0])
+      return BLOSC2_ERROR_INVALID_PARAM;
+    for (int64_t i = 0; i < ncoords; i++) {
+      if (coords[i] < 0 || coords[i] >= array->nitems) return BLOSC2_ERROR_INVALID_PARAM;
+      if (i && coords[i] < coords[i - 1]) ordered = false;
+    }
+    if (ordered && ncoords > 1 && array->sc->dctx && !array->sc->dctx->postfilter)
+      return gather_ordered_rows(array, ncoords, coords, buffer);
+    /* Bound the sort and block task lists independently of the result length. */
+    const int64_t batch = 65536;
+    for (int64_t start = 0; start < ncoords;) {
+      int64_t count = ncoords - start < batch ? ncoords - start : batch;
+      const int64_t *indices = coords + start;
+      int64_t *padded = NULL;
+      if (array->chunkshape[0] != array->extchunknitems) {
+        padded = malloc((size_t)count * sizeof(*padded));
+        if (!padded) return BLOSC2_ERROR_MEMORY_ALLOC;
+        int64_t chunk = array->chunkshape[0];
+        for (int64_t i = 0; i < count; i++)
+          padded[i] = indices[i] / chunk * array->extchunknitems + indices[i] % chunk;
+        indices = padded;
+      }
+      int rc = blosc2_schunk_get_sparse_buffer(array->sc, count, indices,
+                                               (uint8_t *)buffer + start * array->sc->typesize);
+      free(padded);
+      if (rc < 0) return rc;
+      start += count;
+    }
+    return BLOSC2_ERROR_SUCCESS;
   }
 
   int64_t chunks_in_array[B2ND_MAX_DIM] = {0};

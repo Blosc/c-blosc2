@@ -61,16 +61,27 @@ static int check_1d_non_behaved(void) {
   for (int64_t i = 0; i < 98; ++i) {
     sorted[i] = i + 2;
   }
-  check_pair_selection(array, src, sorted, 98);
+  CUTEST_ASSERT("Ordered gather failed", !check_pair_selection(array, src, sorted, 98));
+  const int64_t ordered[] = {0, 0, 3, 32, 33, 38, 43, 44, 44, 99};
+  CUTEST_ASSERT("Padded gather failed", !check_pair_selection(array, src, ordered, 10));
+  pair_t out = {-1, -1};
+  CUTEST_ASSERT("Invalid count accepted",
+                b2nd_get_sparse_cbuffer(array, INT64_MAX, ordered, &out, sizeof(out)) < 0);
+  CUTEST_ASSERT("Output modified after invalid count", out.a == -1 && out.b == -1);
 
   int64_t reversed[98];
   for (int64_t i = 0; i < 98; ++i) {
     reversed[i] = 99 - i;
   }
-  check_pair_selection(array, src, reversed, 98);
+  CUTEST_ASSERT("Reversed gather failed", !check_pair_selection(array, src, reversed, 98));
 
   const int64_t repeated[] = {5, 1, 5, 99, 0, 44, 43};
-  check_pair_selection(array, src, repeated, 7);
+  CUTEST_ASSERT("Repeated gather failed", !check_pair_selection(array, src, repeated, 7));
+  int64_t *many = malloc(65539 * sizeof(*many));
+  CUTEST_ASSERT("Allocation failed", many != NULL);
+  for (int i = 0; i < 65539; i++) many[i] = (i * 73) % 100;
+  CUTEST_ASSERT("Batched gather failed", !check_pair_selection(array, src, many, 65539));
+  free(many);
 
   b2nd_free(array);
   b2nd_free_ctx(ctx);

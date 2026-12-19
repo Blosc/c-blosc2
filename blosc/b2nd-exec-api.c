@@ -15,12 +15,85 @@
 #include <stdio.h>
 #include <string.h>
 
+int b2nd_cast_view(const b2nd_view_t *v, b2nd_exec_dtype_t type, size_t dest,
+                   void *dst, size_t capacity, unsigned *cast_flags) {
+  (void)v; (void)type; (void)dest; (void)dst; (void)capacity; (void)cast_flags;
+  return BLOSC2_ERROR_NOT_FOUND;
+}
+
+int b2nd_store_view(const b2nd_view_t *view, b2nd_array_t *array, b2nd_gather_fn read,
+                    bool flat_chunks, b2nd_array_t *out, size_t cache_bytes, size_t *decodes,
+                    unsigned *cast_flags) {
+  (void)view; (void)array; (void)read; (void)flat_chunks; (void)out; (void)cache_bytes; (void)decodes;
+  (void)cast_flags;
+  return BLOSC2_ERROR_NOT_FOUND;
+}
+
+b2nd_exec_status_t b2nd_bind_views(const b2nd_view_t *views, b2nd_array_t *const *arrays, size_t count,
+                                    size_t cache_bytes, b2nd_source_t *sources) {
+  (void)views; (void)arrays; (void)count; (void)cache_bytes; (void)sources;
+  return B2ND_EXEC_ERR_UNSUPPORTED;
+}
+b2nd_exec_status_t b2nd_project_rows(b2nd_source_t *source, const int64_t *rows, size_t count) {
+  (void)source; (void)rows; (void)count;
+  return B2ND_EXEC_ERR_UNSUPPORTED;
+}
+b2nd_exec_status_t b2nd_eval_extended(const b2nd_exec_node_t *nodes, size_t count,
+                                      const b2nd_source_t *sources, size_t ninputs,
+                                      b2nd_exec_dtype_t result, const void *initial,
+                                      void *dst, size_t bytes, unsigned *flags) {
+  (void)nodes; (void)count; (void)sources; (void)ninputs; (void)result;
+  (void)initial; (void)dst; (void)bytes; (void)flags;
+  return B2ND_EXEC_ERR_UNSUPPORTED;
+}
+b2nd_exec_status_t b2nd_select_extended(const b2nd_exec_node_t *nodes, size_t count,
+                                        const b2nd_source_t *sources, size_t ninputs,
+                                        const b2nd_source_t *values, b2nd_array_t *out, unsigned *flags) {
+  (void)nodes; (void)count; (void)sources; (void)ninputs;
+  (void)values; (void)out; (void)flags;
+  return B2ND_EXEC_ERR_UNSUPPORTED;
+}
+b2nd_exec_status_t b2nd_norm(const b2nd_source_t *source, const int8_t *axes, size_t naxes,
+                             b2nd_norm_kind_t kind, double p, size_t scratch_bytes,
+                             double *out, size_t count) {
+  (void)source; (void)axes; (void)naxes; (void)kind; (void)p;
+  (void)scratch_bytes; (void)out; (void)count;
+  return B2ND_EXEC_ERR_UNSUPPORTED;
+}
+b2nd_exec_status_t b2nd_bind_text(const b2nd_view_t views[2], b2nd_array_t *const *arrays,
+                                   const b2nd_source_t *readers,
+                                   b2nd_text_op_t op, size_t cache_bytes, b2nd_source_t *source) {
+  (void)views; (void)arrays; (void)readers; (void)op; (void)cache_bytes; (void)source;
+  return B2ND_EXEC_ERR_UNSUPPORTED;
+}
+b2nd_exec_status_t b2nd_bind_partitions(const b2nd_schedule_t *schedule, const b2nd_operand_t *inputs,
+                                         size_t count, size_t cache_bytes, b2nd_source_t *source) {
+  (void)schedule; (void)inputs; (void)count; (void)cache_bytes; (void)source;
+  return B2ND_EXEC_ERR_UNSUPPORTED;
+}
+void b2nd_release_views(b2nd_source_t *sources, size_t count, size_t *decodes) {
+  (void)sources; (void)count; (void)decodes;
+}
+b2nd_exec_status_t b2nd_pack_float16(const float *src, size_t count, uint16_t *dst, size_t capacity,
+                                     unsigned *flags) {
+  (void)src; (void)count; (void)dst; (void)capacity; (void)flags;
+  return B2ND_EXEC_ERR_UNSUPPORTED;
+}
 b2nd_exec_status_t b2nd_select(const b2nd_schedule_t *predicate, b2nd_array_t *source,
                                size_t offset, b2nd_exec_dtype_t dtype, b2nd_array_t *values,
                                bool positions, b2nd_array_t *out, int64_t *matched, size_t matched_capacity, size_t budget,
                                b2nd_exec_report_t *report, b2nd_exec_error_t *error) {
   (void)predicate; (void)source; (void)offset; (void)dtype; (void)values; (void)positions;
   (void)out; (void)matched; (void)matched_capacity; (void)budget; (void)report; (void)error;
+  return B2ND_EXEC_ERR_UNSUPPORTED;
+}
+b2nd_exec_status_t b2nd_select_views(const b2nd_schedule_t *predicate, b2nd_array_t *const *arrays,
+                                      const b2nd_view_t *views, const b2nd_source_t *readers,
+                                      size_t ninputs, const b2nd_segments_t *segments, bool positions,
+                                      b2nd_array_t *out, int64_t *matched, size_t matched_capacity,
+                                      size_t budget, b2nd_exec_report_t *report, b2nd_exec_error_t *error) {
+  (void)predicate; (void)arrays; (void)views; (void)readers; (void)ninputs; (void)segments; (void)positions; (void)out;
+  (void)matched; (void)matched_capacity; (void)budget; (void)report; (void)error;
   return B2ND_EXEC_ERR_UNSUPPORTED;
 }
 b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_array_t *const *sources,
@@ -32,12 +105,99 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
   (void)positions; (void)out; (void)matched; (void)matched_capacity; (void)budget; (void)report; (void)error;
   return B2ND_EXEC_ERR_UNSUPPORTED;
 }
+int b2nd_argsort_rows_by(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
+                         size_t nkeys, b2nd_array_t *out, size_t budget) {
+  (void)array; (void)offsets; (void)types; (void)nkeys; (void)out; (void)budget;
+  return BLOSC2_ERROR_FAILURE;
+}
+
 int b2nd_argsort_rows(b2nd_array_t *array, b2nd_exec_dtype_t dtype, b2nd_array_t *out, size_t budget) {
   (void)array; (void)dtype; (void)out; (void)budget;
   return BLOSC2_ERROR_FAILURE;
 }
 
 bool b2nd_argsort_extended_available(void) { return false; }
+
+int b2nd_compare_utf8(const b2nd_group_column inputs[2], size_t start, size_t count,
+                      b2nd_text_op_t op, uint8_t *out, size_t capacity) {
+  (void)inputs; (void)start; (void)count; (void)op; (void)out; (void)capacity;
+  return BLOSC2_ERROR_NOT_FOUND;
+}
+
+int b2nd_eval_utf8(const b2nd_utf8_eval_t *request, size_t *tiles) {
+  (void)request;
+  if (tiles) *tiles = 0;
+  return BLOSC2_ERROR_NOT_FOUND;
+}
+
+int b2nd_index_quantize(void *keys, size_t count, b2nd_exec_dtype_t type, unsigned bits) {
+  (void)keys; (void)count; (void)type; (void)bits;
+  return BLOSC2_ERROR_NOT_FOUND;
+}
+
+int b2nd_mask_positions(const b2nd_span_input *mask, size_t chunks, b2nd_index_result_t *result) {
+  (void)mask; (void)chunks;
+  if (result) memset(result, 0, sizeof(*result));
+  return BLOSC2_ERROR_NOT_FOUND;
+}
+
+int b2nd_mark_rows(b2nd_array_t *mask, const int64_t *positions, size_t count) {
+  (void)mask; (void)positions; (void)count;
+  return BLOSC2_ERROR_NOT_FOUND;
+}
+
+int b2nd_index_lookup(const b2nd_index_query_t *query, b2nd_index_result_t *result) {
+  (void)query;
+  if (result) memset(result, 0, sizeof(*result));
+  return BLOSC2_ERROR_NOT_FOUND;
+}
+
+void b2nd_index_free(b2nd_index_result_t *result) { (void)result; }
+
+int b2nd_summarize(const b2nd_summary_request_t *request, const b2nd_summary_level_t *levels, size_t nlevels) {
+  (void)request; (void)levels; (void)nlevels;
+  return BLOSC2_ERROR_NOT_FOUND;
+}
+
+int b2nd_summary_candidates(const b2nd_span_input *summaries, b2nd_exec_dtype_t dtype, size_t width,
+                            const b2nd_index_range_t *range, uint8_t *mask, size_t capacity) {
+  (void)summaries; (void)dtype; (void)width; (void)range; (void)mask; (void)capacity;
+  return BLOSC2_ERROR_NOT_FOUND;
+}
+
+int b2nd_merge_index_runs(b2nd_array_t *left, b2nd_array_t *left_ids,
+                          b2nd_array_t *right, b2nd_array_t *right_ids,
+                          b2nd_exec_dtype_t dtype, b2nd_array_t *out, b2nd_array_t *positions) {
+  (void)left; (void)left_ids; (void)right; (void)right_ids; (void)dtype; (void)out; (void)positions;
+  return BLOSC2_ERROR_NOT_FOUND;
+}
+
+int b2nd_order_run(const b2nd_index_run_t *input, int64_t first, int16_t workers,
+                   void *keys, int64_t *positions, size_t count) {
+  (void)input; (void)first; (void)workers; (void)keys; (void)positions; (void)count;
+  return BLOSC2_ERROR_NOT_FOUND;
+}
+
+int b2nd_argsort_records(const b2nd_view_t *v, const size_t *offsets, const b2nd_exec_dtype_t *types,
+                         size_t nkeys, int64_t *positions, size_t capacity, size_t budget) {
+  (void)v; (void)offsets; (void)types; (void)nkeys; (void)positions; (void)capacity; (void)budget;
+  return BLOSC2_ERROR_NOT_FOUND;
+}
+
+int b2nd_argsort_views(const b2nd_view_t *keys, const uint8_t *descending, size_t nkeys,
+                       int64_t *positions, size_t capacity, size_t budget) {
+  (void)keys; (void)descending; (void)nkeys; (void)positions; (void)capacity; (void)budget;
+  return BLOSC2_ERROR_FAILURE;
+}
+
+int b2nd_argsort_indexed(b2nd_array_t *array, b2nd_array_t *const *values, b2nd_array_t *const *indices,
+                         size_t nruns, b2nd_exec_dtype_t primary, const size_t *offsets,
+                         const b2nd_exec_dtype_t *types, size_t nkeys, const int64_t *subset,
+                         size_t count, int64_t *out, size_t capacity, size_t *written, size_t budget) {
+  (void)array; (void)values; (void)indices; (void)nruns; (void)primary; (void)offsets;
+  (void)types; (void)nkeys; (void)subset; (void)count; (void)out; (void)capacity; (void)written; (void)budget;
+  return B2ND_EXEC_ERR_UNSUPPORTED;
+}
 
 int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
                         size_t nkeys, const int64_t *subset, size_t count, int64_t *positions,
@@ -241,15 +401,20 @@ b2nd_exec_status_t b2nd_eval_into(const char *source, const char *const *names,
 
 #include "b2nd-exec-stages.h"
 #include "b2nd-exec-private.h"
+#include "b2nd-private.h"
 #include "context.h"
 #include "frame.h"
 #include "blosc-checked.h"
+#include "blosc-parallel.h"
 #include "miniexpr.h"
 #include "miniexpr_reduce.h"
 
 #undef B2ND_EXEC_OPTIONS_INITIALIZER
-#include "b2nd_exec.h"
+#include "b2nd-extended.h"
+#include "b2nd-sort.h"
 #include "b2nd_exec_kernel.h"
+#include "b2nd-f16.h"
+#include "b2nd-cast.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -374,33 +539,601 @@ static b2nd_exec_dtype_t me_to_api_dtype(me_dtype dtype) {
   return (b2nd_exec_dtype_t)dtype;
 }
 
-static size_t api_dtype_width(b2nd_exec_dtype_t dtype) {
-  switch (dtype) {
-    case B2ND_DTYPE_BOOL:
-    case B2ND_DTYPE_INT8:
-    case B2ND_DTYPE_UINT8:
-      return 1;
-    case B2ND_DTYPE_INT16:
-    case B2ND_DTYPE_UINT16:
-      return 2;
-    case B2ND_DTYPE_INT32:
-    case B2ND_DTYPE_UINT32:
-    case B2ND_DTYPE_FLOAT32:
-      return 4;
-    case B2ND_DTYPE_INT64:
-    case B2ND_DTYPE_UINT64:
-    case B2ND_DTYPE_FLOAT64:
-    case B2ND_DTYPE_COMPLEX64:
-      return 8;
-    case B2ND_DTYPE_COMPLEX128:
-      return 16;
-    default:
-      return 0;
+typedef struct {
+  b2nd_view_t view;
+  b2nd_field_reader_t *reader;
+  size_t items, record, unit, chunk_bytes;
+  b2nd_array_t *sparse;
+  uint8_t *block;
+  size_t first, end, decodes;
+  bool swap, half, linear;
+} bound_view;
+
+/* Candidate rows are visited in order. Retain the last partial block across tiles. */
+static int read_records(bound_view *b, const size_t *indices, size_t count, uint8_t *dst, size_t bytes) {
+  if (!b->sparse) return b2nd_field_reader_read(b->reader, indices, count, dst, bytes);
+  b2nd_array_t *a = b->sparse;
+  size_t chunk = (size_t)a->chunkshape[0], block = (size_t)a->blockshape[0], width = b->view.itemsize;
+  for (size_t i = 0; i < count; i++) {
+    size_t pos = indices[i];
+    if (pos >= (uint64_t)a->nitems) return BLOSC2_ERROR_INVALID_INDEX;
+    if (pos < b->first || pos >= b->end) {
+      size_t first = pos - pos % chunk % block;
+      size_t n = chunk - first % chunk;
+      if (n > block) n = block;
+      if (n > (size_t)a->nitems - first) n = (size_t)a->nitems - first;
+      int64_t lo = (int64_t)first, stop = (int64_t)(first + n), length = (int64_t)n;
+      int rc = b2nd_get_slice_cbuffer(a, &lo, &stop, b->block, &length, (int64_t)b->chunk_bytes);
+      if (rc < 0) return rc;
+      b->first = first;
+      b->end = first + n;
+      b->decodes++;
+    }
+    memcpy(dst + i*width, b->block + (pos - b->first)*b->record + b->view.offset % b->record, width);
   }
+  return 0;
+}
+
+static b2nd_exec_status_t read_bound_view(void *context, const size_t *indices, size_t count,
+                                          void *dst, size_t capacity, b2nd_exec_error_t *error) {
+  (void)error;
+  bound_view *b = context;
+  const b2nd_view_t *v = &b->view;
+  size_t w = v->itemsize;
+  if ((count && (!indices || !dst)) || count > capacity / (b->half ? sizeof(float) : w))
+    return B2ND_EXEC_ERR_INVALID_ARG;
+  uint8_t *bytes = dst;
+  bool stored = b->reader || b->sparse;
+  if (stored && b->linear) {
+    if (read_records(b, indices, count, bytes, capacity) < 0) return B2ND_EXEC_ERR_SOURCE;
+  } else {
+    for (size_t start = 0; start < count;) {
+      size_t mapped[256], n = count - start;
+      if (n > 256) n = 256;
+      for (size_t i = 0; i < n; i++) {
+        size_t pos = indices[start+i];
+        uint64_t off = v->offset;
+        if (pos >= b->items) return B2ND_EXEC_ERR_INVALID_ARG;
+        for (size_t d = v->ndim; d-- > 0;) {
+          size_t coord = d ? pos % (size_t)v->shape[d] : pos;
+          if (d) pos /= (size_t)v->shape[d];
+          /* Both endpoints were checked when binding the view. */
+          off += coord * (uint64_t)v->strides[d];
+        }
+        if (stored) mapped[i] = (size_t)(off / b->record);
+        else memcpy(bytes + (start+i)*w, (const uint8_t *)v->base + (size_t)off, w);
+      }
+      if (stored && read_records(b, mapped, n, bytes + start*w, n*w) < 0)
+        return B2ND_EXEC_ERR_SOURCE;
+      start += n;
+    }
+  }
+  if (b->swap) {
+    for (size_t i = 0; i < count*w; i += b->unit) {
+      for (size_t j = 0; j < b->unit/2; j++) {
+        uint8_t tmp = bytes[i+j];
+        bytes[i+j] = bytes[i+b->unit-1-j];
+        bytes[i+b->unit-1-j] = tmp;
+      }
+    }
+  }
+  if (b->half) {
+    /* Expand backwards in the destination tile. */
+    for (size_t i = count; i-- > 0;) {
+      uint16_t bits;
+      memcpy(&bits, bytes + 2*i, sizeof(bits));
+      float f = b2nd_widen_half(bits);
+      memcpy(bytes + 4*i, &f, sizeof(f));
+    }
+  }
+  return B2ND_EXEC_SUCCESS;
 }
 
 typedef struct {
-  b2nd_field_reader_t *source, *values;
+  b2nd_source_t inputs[2];
+  bool borrowed[2];
+  b2nd_text_op_t op;
+  size_t unit;
+} text_source;
+
+static size_t text_size(const uint8_t *s, size_t n, size_t unit) {
+  static const uint8_t zero[4] = {0};
+  while (n && !memcmp(s + n - unit, zero, unit)) n -= unit;
+  return n;
+}
+
+bool b2nd_text_matches(int op, size_t unit, const uint8_t *a, size_t na, const uint8_t *b, size_t nb) {
+  if (op == B2ND_TEXT_STARTSWITH) return na >= nb && !memcmp(a, b, nb);
+  if (op == B2ND_TEXT_ENDSWITH) return na >= nb && !memcmp(a + na - nb, b, nb);
+  if (op == B2ND_TEXT_CONTAINS) {
+    if (na < nb) return false;
+    for (size_t i = 0; i <= na - nb; i += unit) if (!memcmp(a + i, b, nb)) return true;
+    return false;
+  }
+  size_t n = na < nb ? na : nb;
+  int cmp = memcmp(a, b, n);
+  if (cmp && unit == 4 && op != B2ND_TEXT_EQ && op != B2ND_TEXT_NE) {
+    /* Compare code points, even when the record field is unaligned. */
+    for (size_t i = 0; i < n; i += 4) {
+      uint32_t x, y;
+      memcpy(&x, a+i, 4);
+      memcpy(&y, b+i, 4);
+      if (x != y) { cmp = x < y ? -1 : 1; break; }
+    }
+  }
+  if (!cmp) cmp = (na > nb) - (na < nb);
+  switch (op) {
+    case B2ND_TEXT_EQ: return cmp == 0;
+    case B2ND_TEXT_NE: return cmp != 0;
+    case B2ND_TEXT_LT: return cmp < 0;
+    case B2ND_TEXT_LE: return cmp <= 0;
+    case B2ND_TEXT_GT: return cmp > 0;
+    default: return cmp >= 0;
+  }
+}
+
+static b2nd_exec_status_t read_text(void *context, const size_t *indices, size_t count,
+                                    void *dst, size_t capacity, b2nd_exec_error_t *error) {
+  if ((count && (!indices || !dst)) || count > capacity) return B2ND_EXEC_ERR_INVALID_ARG;
+  const text_source *src = context;
+  const b2nd_source_t *a = src->inputs, *b = a+1;
+  size_t width = a->itemsize + b->itemsize;
+  /* A predicate tile of booleans can refer to very wide records. */
+  uint8_t local[8192], *buf = width <= sizeof(local) ? local : malloc(width);
+  if (!buf) return B2ND_EXEC_ERR_OOM;
+  size_t batch = width <= sizeof(local) ? sizeof(local) / width : 1;
+  b2nd_exec_status_t rc = B2ND_EXEC_SUCCESS;
+  for (size_t i = 0; i < count;) {
+    size_t n = count - i < batch ? count - i : batch;
+    uint8_t *right = buf + n*a->itemsize;
+    rc = a->read(a->context, indices+i, n, buf, n*a->itemsize, error);
+    if (rc) break;
+    rc = b->read(b->context, indices+i, n, right, n*b->itemsize, error);
+    if (rc) break;
+    for (size_t j = 0; j < n; j++) {
+      const uint8_t *x = buf + j*a->itemsize, *y = right + j*b->itemsize;
+      ((uint8_t *)dst)[i+j] = b2nd_text_matches(src->op, src->unit, x, text_size(x, a->itemsize, src->unit),
+                                                 y, text_size(y, b->itemsize, src->unit));
+    }
+    i += n;
+  }
+  if (buf != local) free(buf);
+  return rc;
+}
+
+static b2nd_exec_status_t bind_views(const b2nd_view_t *views, b2nd_array_t *const *arrays, size_t count,
+                                     size_t cache_bytes, b2nd_source_t *sources,
+                                     const b2nd_source_t *borrowed, size_t nborrowed, bool sparse);
+
+b2nd_exec_status_t b2nd_bind_text(const b2nd_view_t views[2], b2nd_array_t *const *arrays,
+                                   const b2nd_source_t *readers,
+                                   b2nd_text_op_t op, size_t cache_bytes, b2nd_source_t *source) {
+  if (!views || !source || (unsigned)op > B2ND_TEXT_CONTAINS) return B2ND_EXEC_ERR_INVALID_ARG;
+  b2nd_view_t v[2] = {views[0], views[1]};
+  for (size_t i = 0; readers && i < 2; i++) {
+    if (!readers[i].read) continue;
+    v[i] = (b2nd_view_t){.dtype=readers[i].dtype, .itemsize=readers[i].itemsize, .ndim=readers[i].ndim};
+    memcpy(v[i].shape, readers[i].shape, sizeof(v[i].shape));
+  }
+  if (v[0].dtype != v[1].dtype ||
+      (v[0].dtype != B2ND_DTYPE_BYTES && v[0].dtype != B2ND_DTYPE_STRING) ||
+      v[0].itemsize > SIZE_MAX - v[1].itemsize) return B2ND_EXEC_ERR_INVALID_ARG;
+  size_t unit = v[0].dtype == B2ND_DTYPE_STRING ? 4 : 1;
+  size_t rank = v[0].ndim > v[1].ndim ? v[0].ndim : v[1].ndim;
+  if (rank > B2ND_EXEC_MAX_RANK) return B2ND_EXEC_ERR_INVALID_ARG;
+  for (size_t i = 0; i < 2; i++) {
+    if (!v[i].itemsize || v[i].itemsize % unit || v[i].byte_order) return B2ND_EXEC_ERR_INVALID_ARG;
+    v[i].dtype = B2ND_DTYPE_BYTES;
+    size_t shift = rank - v[i].ndim;
+    for (size_t d = rank; d-- > 0;) {
+      v[i].shape[d] = d < shift ? 1 : v[i].shape[d - shift];
+      v[i].strides[d] = v[i].shape[d] == 1 ? 0 : v[i].strides[d - shift];
+    }
+    v[i].ndim = rank;
+  }
+  for (size_t d = 0; d < rank; ++d) {
+    if (v[0].shape[d] == 1) v[0].shape[d] = v[1].shape[d];
+    if (v[1].shape[d] == 1) v[1].shape[d] = v[0].shape[d];
+    if (v[0].shape[d] < 0 || v[0].shape[d] != v[1].shape[d]) return B2ND_EXEC_ERR_INVALID_ARG;
+  }
+  for (size_t i = 0; readers && i < 2; i++) {
+    if (readers[i].read && (readers[i].ndim != rank ||
+        memcmp(readers[i].shape, v[i].shape, rank * sizeof(int64_t)))) return B2ND_EXEC_ERR_INVALID_ARG;
+  }
+  text_source *src = calloc(1, sizeof(*src));
+  if (!src) return B2ND_EXEC_ERR_OOM;
+  src->op = op;
+  src->unit = unit;
+  size_t nreaders = readers ? 2 : 0;
+  b2nd_exec_status_t rc = bind_views(v, arrays, 2, cache_bytes, src->inputs, readers, nreaders, false);
+  if (rc == B2ND_EXEC_ERR_UNSUPPORTED)
+    rc = bind_views(v, arrays, 2, cache_bytes, src->inputs, readers, nreaders, true);
+  if (rc) { free(src); return rc; }
+  for (size_t i = 0; i < nreaders; i++) {
+    if (!readers[i].read) continue;
+    src->inputs[i] = readers[i];
+    src->borrowed[i] = true;
+  }
+  *source = (b2nd_source_t){.dtype=B2ND_DTYPE_BOOL, .itemsize=1, .ndim=rank, .context=src, .read=read_text};
+  memcpy(source->shape, v[0].shape, rank * sizeof(int64_t));
+  return B2ND_EXEC_SUCCESS;
+}
+
+typedef struct {
+  b2nd_schedule_t schedule;
+  b2nd_exec_partition_layout part;
+  b2nd_schedule_info_t info;
+  size_t tile[B2ND_EXEC_MAX_RANK];
+  size_t start, count, decodes;
+  uint8_t *buffer;
+  b2nd_operand_t inputs[];
+} partition_source;
+
+/* A full suffix of trailing axes makes each window contiguous in C order.
+ * Only the selection changes. The kernel still sees its authored groups. */
+static b2nd_exec_status_t fill_partition_window(partition_source *src, size_t index,
+                                               b2nd_exec_error_t *error) {
+  b2nd_exec_partition_spec spec = {.struct_size=sizeof(spec), .ndim=src->part.ndim, .has_selection=true};
+  spec.independent_rows = src->part.independent_rows;
+  b2nd_output_t out = B2ND_OUTPUT_INITIALIZER;
+  out.kind = B2ND_OUTPUT_VIEW;
+  out.as.view = (b2nd_output_view_t){.base=src->buffer};
+  size_t start = 0, stride = 1, items = 1, width = src->info.output_itemsize;
+  for (size_t d = spec.ndim; d-- > 0;) {
+    size_t size = (size_t)src->info.output_shape[d];
+    size_t base = (index / stride % size) / src->tile[d] * src->tile[d];
+    size_t n = src->tile[d] < size - base ? src->tile[d] : size - base;
+    int64_t step = src->part.sel_step[d];
+    int64_t first = step > 0 ? src->part.sel_start[d] : src->part.sel_stop[d] - 1;
+    first += (int64_t)base * step;
+    int64_t last = first + (int64_t)(n - 1) * step;
+    spec.domain[d] = src->part.domain[d];
+    spec.partitions[d] = src->part.partitions[d];
+    spec.chunk_shape[d] = src->part.chunk_shape[d];
+    spec.sel_start[d] = step > 0 ? first : last;
+    spec.sel_stop[d] = 1 + (step > 0 ? last : first);
+    spec.sel_step[d] = step;
+    start += base * stride;
+    stride *= size;
+    out.as.view.strides[d] = (int64_t)(items * width);
+    items *= n;
+  }
+  out.as.view.capacity = items * width;
+  b2nd_schedule_t *s = &src->schedule;
+  me_error err = {0};
+  me_status st = b2nd_exec_specialize_partitions(s->owner->single, s->inputs, s->ninputs, &spec,
+                                                  SIZE_MAX, &s->single, &err);
+  if (st != ME_SUCCESS) return api_from_me_error(error, st, &err, UINT32_MAX, SIZE_MAX);
+  b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
+  src->count = 0;
+  b2nd_exec_status_t rc = b2nd_execute(s, src->inputs, s->ninputs, &out, NULL, &report, error);
+  b2nd_exec_schedule_free(s->single);
+  s->single = NULL;
+  if (rc) return rc;
+  src->decodes += report.decodes;
+  src->start = start;
+  src->count = items;
+  return B2ND_EXEC_SUCCESS;
+}
+
+static b2nd_exec_status_t read_partitions(void *context, const size_t *indices, size_t count,
+                                          void *dst, size_t capacity, b2nd_exec_error_t *error) {
+  partition_source *src = context;
+  size_t width = src->info.output_itemsize;
+  if ((count && (!indices || !dst)) || count > capacity / width) return B2ND_EXEC_ERR_INVALID_ARG;
+  for (size_t i = 0; i < count;) {
+    size_t index = indices[i];
+    if (index >= src->info.output_items) return B2ND_EXEC_ERR_INVALID_ARG;
+    if (index < src->start || index - src->start >= src->count) {
+      b2nd_exec_status_t rc = fill_partition_window(src, index, error);
+      if (rc) return rc;
+    }
+    size_t offset = index - src->start, n = 1;
+    while (n < count - i && n < src->count - offset && indices[i+n] == index+n) ++n;
+    memcpy((uint8_t *)dst + i * width, src->buffer + offset * width, n * width);
+    i += n;
+  }
+  return B2ND_EXEC_SUCCESS;
+}
+
+b2nd_exec_status_t b2nd_bind_partitions(const b2nd_schedule_t *schedule, const b2nd_operand_t *inputs,
+                                         size_t count, size_t cache_bytes, b2nd_source_t *source) {
+  if (!source || !schedule || !schedule->is_partition || count != schedule->ninputs ||
+      (count && !inputs) || cache_bytes > (size_t)INT64_MAX) return B2ND_EXEC_ERR_INVALID_ARG;
+  bool admitted = false;
+  b2nd_exec_status_t rc = b2nd_schedule_admit(schedule, inputs, count, NULL, &admitted, NULL);
+  if (rc) return rc;
+  if (!admitted) return B2ND_EXEC_ERR_UNSUPPORTED;
+  b2nd_schedule_info_t info = B2ND_SCHEDULE_INFO_INITIALIZER;
+  rc = b2nd_schedule_describe(schedule, &info);
+  if (rc) return rc;
+  if (info.output_items && cache_bytes < info.output_itemsize) return B2ND_EXEC_ERR_UNSUPPORTED;
+  partition_source *src = calloc(1, sizeof(*src) + count * sizeof(*inputs));
+  if (!src) return B2ND_EXEC_ERR_OOM;
+  src->info = info;
+  src->schedule = *schedule;
+  src->schedule.single = NULL;
+  if (count) memcpy(src->inputs, inputs, count * sizeof(*inputs));
+  b2nd_exec_schedule_partitions(schedule->single, &src->part);
+  size_t bytes = info.output_items ? info.output_itemsize : 0;
+  bool suffix = true;
+  for (size_t d = info.output_ndim; bytes && d-- > 0;) {
+    size_t n = (size_t)info.output_shape[d], room = cache_bytes / bytes;
+    src->tile[d] = !suffix ? 1 : n < room ? n : room;
+    suffix = suffix && n <= room;
+    bytes *= src->tile[d];
+  }
+  if (bytes && !(src->buffer = malloc(bytes))) { free(src); return B2ND_EXEC_ERR_OOM; }
+  api_plan_retain(schedule->owner);
+  *source = (b2nd_source_t){.dtype=info.output_dtype, .itemsize=info.output_itemsize, .ndim=info.output_ndim,
+                            .context=src, .read=read_partitions};
+  memcpy(source->shape, info.output_shape, sizeof(source->shape));
+  return B2ND_EXEC_SUCCESS;
+}
+
+typedef struct {
+  b2nd_source_t input;
+  const int64_t *rows;
+  size_t items, width;
+} row_projection;
+
+static b2nd_exec_status_t read_rows(void *context, const size_t *indices, size_t count,
+                                    void *dst, size_t capacity, b2nd_exec_error_t *error) {
+  const row_projection *p = context;
+  size_t w = p->input.itemsize;
+  if ((count && (!indices || !dst)) || count > capacity / w) return B2ND_EXEC_ERR_INVALID_ARG;
+  for (size_t start = 0; start < count;) {
+    size_t mapped[256], n = count - start;
+    if (n > 256) n = 256;
+    for (size_t i = 0; i < n; i++) {
+      size_t pos = indices[start+i];
+      if (pos >= p->items) return B2ND_EXEC_ERR_INVALID_ARG;
+      mapped[i] = (size_t)p->rows[pos / p->width] * p->width + pos % p->width;
+    }
+    b2nd_exec_status_t rc = p->input.read(p->input.context, mapped, n, (uint8_t *)dst + start*w, n*w, error);
+    if (rc) return rc;
+    start += n;
+  }
+  return B2ND_EXEC_SUCCESS;
+}
+
+b2nd_exec_status_t b2nd_project_rows(b2nd_source_t *s, const int64_t *rows, size_t count) {
+  if (!s || !s->read || s->read == read_rows || !s->itemsize || !s->ndim ||
+      s->ndim > B2ND_EXEC_MAX_RANK || (count && !rows) || count > SIZE_MAX / sizeof(*rows))
+    return B2ND_EXEC_ERR_INVALID_ARG;
+  size_t width = 1, items;
+  for (size_t i = 1; i < s->ndim; i++) {
+    if (s->shape[i] < 0 || (uint64_t)s->shape[i] > SIZE_MAX ||
+        !blosc2_checked_mul_size(width, (size_t)s->shape[i], &width)) return B2ND_EXEC_ERR_INVALID_ARG;
+  }
+  if (s->shape[0] < 0 || (width && (uint64_t)s->shape[0] > SIZE_MAX / width) ||
+      !blosc2_checked_mul_size(width, count, &items)) return B2ND_EXEC_ERR_INVALID_ARG;
+  for (size_t i = 0; i < count; i++)
+    if (rows[i] < 0 || rows[i] >= s->shape[0]) return B2ND_EXEC_ERR_INVALID_ARG;
+  row_projection *p = malloc(sizeof(*p));
+  if (!p) return B2ND_EXEC_ERR_OOM;
+  *p = (row_projection){*s, rows, items, width};
+  s->shape[0] = (int64_t)count;
+  s->context = p;
+  s->read = read_rows;
+  return B2ND_EXEC_SUCCESS;
+}
+
+void b2nd_release_views(b2nd_source_t *sources, size_t count, size_t *decodes) {
+  if (!sources) return;
+  for (size_t i = 0; i < count; i++) {
+    if (sources[i].read == read_rows) {
+      row_projection *p = sources[i].context;
+      sources[i] = p->input;
+      free(p);
+    }
+    if (sources[i].read == read_partitions) {
+      partition_source *src = sources[i].context;
+      if (decodes) decodes[i] = src->decodes;
+      b2nd_plan_free((b2nd_plan_t *)src->schedule.owner);
+      free(src->buffer);
+      free(src);
+      sources[i] = (b2nd_source_t){0};
+      continue;
+    }
+    if (sources[i].read == read_text) {
+      text_source *text = sources[i].context;
+      size_t stats[2] = {0};
+      for (size_t k = 0; k < 2; k++) if (text->borrowed[k]) text->inputs[k].read = NULL;
+      b2nd_release_views(text->inputs, 2, stats);
+      if (decodes) decodes[i] = stats[0] + stats[1];
+      free(text);
+      sources[i] = (b2nd_source_t){0};
+      continue;
+    }
+    bound_view *b = sources[i].context;
+    if (!b || sources[i].read != read_bound_view) continue;
+    if (decodes) decodes[i] = b->decodes + b2nd_field_reader_decodes(b->reader);
+    free(b->block);
+    b2nd_field_reader_free(b->reader);
+    free(b);
+    sources[i] = (b2nd_source_t){0};
+  }
+}
+
+static bool bound_layout(bound_view *b, b2nd_array_t *array) {
+  const b2nd_view_t *v = &b->view;
+  char kind = 0;
+  size_t width = b2nd_storage_width(v->dtype, &kind);
+  uint64_t capacity = v->capacity;
+  if (v->dtype == B2ND_DTYPE_BYTES && !v->byte_order) width = v->itemsize;
+  b->half = v->dtype == B2ND_DTYPE_FLOAT32 && v->itemsize == 2;
+  if (!width || (!b->half && v->itemsize != width) || v->ndim > B2ND_EXEC_MAX_RANK ||
+      (unsigned)v->byte_order > B2ND_BYTE_ORDER_BIG) return false;
+  uint16_t one = 1;
+  b->swap = v->byte_order && v->byte_order != (*(uint8_t *)&one ? B2ND_BYTE_ORDER_LITTLE : B2ND_BYTE_ORDER_BIG);
+  b->unit = v->itemsize;
+  if (kind == 'c') b->unit /= 2;
+  if (array) {
+    if (!array->sc || array->sc->typesize <= 0 || array->nitems < 0 || (uint64_t)array->nitems > SIZE_MAX)
+      return false;
+    b->record = (size_t)array->sc->typesize;
+    if ((uint64_t)array->nitems > UINT64_MAX / b->record ||
+        v->itemsize > b->record - v->offset % b->record) return false;
+    capacity = (uint64_t)array->nitems * b->record;
+  } else if (capacity && (!v->base || (uintptr_t)v->base > UINTPTR_MAX - capacity)) return false;
+  if (v->offset > capacity) return false;
+  b->items = 1;
+  b->linear = array && v->offset < b->record;
+  for (size_t d = v->ndim; d-- > 0;) {
+    if (v->shape[d] < 0 || (uint64_t)v->shape[d] > SIZE_MAX ||
+        (array && v->strides[d] % (int64_t)b->record)) return false;
+    if (b->linear && v->shape[d] > 1 && (v->strides[d] < 0 || (uint64_t)v->strides[d] % b->record ||
+        (uint64_t)v->strides[d] / b->record != b->items))
+      b->linear = false;
+    if (!blosc2_checked_mul_size(b->items, (size_t)v->shape[d], &b->items)) return false;
+  }
+  if (array) b->linear &= b->items == (size_t)array->nitems;
+  if (!b->items) return true;
+  uint64_t low = v->offset, high = v->offset;
+  for (size_t d = 0; d < v->ndim; d++) {
+    uint64_t *edge = v->strides[d] < 0 ? &low : &high;
+    if (!view_add64(*edge, v->strides[d], (uint64_t)v->shape[d] - 1, edge)) return false;
+  }
+  return high <= capacity && v->itemsize <= capacity - high;
+}
+
+static size_t view_cache_bytes(const b2nd_array_t *a, bool sparse) {
+  if (!a->nitems) return 0;
+  if (!sparse || a->ndim != 1) return (size_t)a->sc->chunksize;
+  if (a->chunkshape[0] <= 0 || a->blockshape[0] <= 0 || a->sc->typesize <= 0 ||
+      a->blockshape[0] > a->sc->chunksize / a->sc->typesize) return SIZE_MAX;
+  return (size_t)a->blockshape[0] * a->sc->typesize;
+}
+
+static b2nd_exec_status_t bind_views(const b2nd_view_t *views, b2nd_array_t *const *arrays, size_t count,
+                                      size_t cache_bytes, b2nd_source_t *sources,
+                                      const b2nd_source_t *borrowed, size_t nborrowed, bool sparse) {
+  if (!views || !sources || !count || count > B2ND_EXEC_MAX_INPUTS + 1) return B2ND_EXEC_ERR_INVALID_ARG;
+  memset(sources, 0, count * sizeof(*sources));
+  size_t stored = 0;
+  for (size_t i = 0; arrays && i < count; i++) {
+    if (i < nborrowed && borrowed[i].read) continue;
+    b2nd_array_t *a = arrays[i];
+    if (!a || !a->nitems) continue;
+    if (!a->sc || a->sc->chunksize <= 0) return B2ND_EXEC_ERR_INVALID_ARG;
+    size_t minimum = view_cache_bytes(a, sparse);
+    if (minimum == SIZE_MAX || minimum > cache_bytes) return B2ND_EXEC_ERR_UNSUPPORTED;
+    cache_bytes -= minimum;
+    if (minimum == (size_t)a->sc->chunksize) stored++;
+  }
+  for (size_t i = 0; i < count; i++) {
+    if (i < nborrowed && borrowed[i].read) continue;
+    b2nd_array_t *a = arrays ? arrays[i] : NULL;
+    bound_view *b = calloc(1, sizeof(*b));
+    b2nd_exec_status_t status = B2ND_EXEC_ERR_OOM;
+    if (b) {
+      b->view = views[i];
+      sources[i] = (b2nd_source_t){.dtype = b->view.dtype, .itemsize = b->view.itemsize,
+                                   .ndim = b->view.ndim, .context = b, .read = read_bound_view};
+      status = B2ND_EXEC_ERR_INVALID_ARG;
+      if (bound_layout(b, a)) {
+        if (b->half) sources[i].itemsize = sizeof(float);
+        memcpy(sources[i].shape, b->view.shape, b->view.ndim * sizeof(int64_t));
+        if (!a) continue;
+        size_t minimum = view_cache_bytes(a, sparse);
+        if (minimum && minimum < (size_t)a->sc->chunksize) {
+          b->sparse = a;
+          b->chunk_bytes = minimum;
+          b->block = malloc(minimum);
+          if (b->block) continue;
+          b2nd_release_views(sources, i+1, NULL);
+          return B2ND_EXEC_ERR_OOM;
+        }
+        size_t share = minimum ? cache_bytes / stored-- : 0;
+        int rc = b2nd_field_reader_open(a, b->view.offset % b->record, b->view.itemsize,
+                                         minimum + share, &b->reader);
+        if (rc == 0) {
+          b->chunk_bytes = minimum;
+          cache_bytes -= b2nd_field_reader_cache_bytes(b->reader) - minimum;
+          continue;
+        }
+        if (rc == BLOSC2_ERROR_MEMORY_ALLOC) status = B2ND_EXEC_ERR_OOM;
+      }
+    }
+    b2nd_release_views(sources, i+1, NULL);
+    return status;
+  }
+  return B2ND_EXEC_SUCCESS;
+}
+
+b2nd_exec_status_t b2nd_bind_views(const b2nd_view_t *views, b2nd_array_t *const *arrays, size_t count,
+                                    size_t cache_bytes, b2nd_source_t *sources) {
+  return bind_views(views, arrays, count, cache_bytes, sources, NULL, 0, false);
+}
+
+static void report_reader(const b2nd_source_t *src, b2nd_exec_report_t *report) {
+  if (src->read == read_rows) {
+    report_reader(&((const row_projection *)src->context)->input, report);
+  } else if (src->read == read_text) {
+    const text_source *text = src->context;
+    report_reader(text->inputs, report);
+    report_reader(text->inputs + 1, report);
+  } else if (src->read == read_bound_view) {
+    const bound_view *b = src->context;
+    if (!b->reader && !b->sparse) return;
+    size_t decodes = b->decodes + b2nd_field_reader_decodes(b->reader);
+    report->decodes += decodes;
+    report->decoded_bytes += decodes * b->chunk_bytes;
+    report->decode_bytes += b->sparse ? b->chunk_bytes : b2nd_field_reader_cache_bytes(b->reader);
+    report->storage_metadata_bytes += b2nd_field_reader_metadata_bytes(b->reader);
+  }
+}
+
+b2nd_exec_status_t b2nd_pack_float16(const float *src, size_t count, uint16_t *dst, size_t capacity,
+                                     unsigned *flags) {
+  if (!flags || (count && (!src || !dst)) || count > capacity/2 || count > SIZE_MAX/4)
+    return B2ND_EXEC_ERR_INVALID_ARG;
+  for (size_t i = 0; i < count; ++i) dst[i] = b2nd_narrow_half(src[i], flags);
+  return B2ND_EXEC_SUCCESS;
+}
+
+static bool valid_segments(const b2nd_segments_t *s, size_t count) {
+  if (!s->length || s->items > (size_t)INT64_MAX || (s->count && !s->ids)) return false;
+  if (!s->count) return count == 0;
+  if (!s->items || s->count - 1 > (s->items - 1) / s->length) return false;
+  for (size_t i = 0; i < s->count; i++) {
+    if (s->ids[i] < 0 || (uint64_t)s->ids[i] > (s->items - 1) / s->length ||
+        (i && s->ids[i] <= s->ids[i-1])) return false;
+  }
+  size_t tail = s->items - (size_t)s->ids[s->count-1] * s->length;
+  return count == (s->count-1) * s->length + (tail < s->length ? tail : s->length);
+}
+
+static size_t original_index(const b2nd_segments_t *s, size_t i) {
+  return (size_t)s->ids[i / s->length] * s->length + i % s->length;
+}
+
+typedef struct {
+  const b2nd_source_t *input;
+  const b2nd_segments_t *segments;
+} segment_reader;
+
+static b2nd_exec_status_t read_segments(void *ctx, const size_t *indices, size_t count,
+                                        void *dst, size_t bytes, b2nd_exec_error_t *error) {
+  const segment_reader *s = ctx;
+  const b2nd_source_t *in = s->input;
+  if (!in->itemsize || count > bytes / in->itemsize) return B2ND_EXEC_ERR_INVALID_ARG;
+  for (size_t start = 0; start < count;) {
+    size_t mapped[256], n = count - start;
+    if (n > 256) n = 256;
+    for (size_t i = 0; i < n; i++) mapped[i] = original_index(s->segments, indices[start+i]);
+    b2nd_exec_status_t rc = in->read(in->context, mapped, n, (uint8_t *)dst + start*in->itemsize,
+                                     n*in->itemsize, error);
+    if (rc) return rc;
+    start += n;
+  }
+  return B2ND_EXEC_SUCCESS;
+}
+
+typedef struct {
+  const b2nd_segments_t *segments;
+  const b2nd_source_t *values;
   b2nd_array_t *output;
   uint8_t *buffer, *tile;
   uint8_t *encoded;
@@ -415,7 +1148,8 @@ static b2nd_exec_status_t select_read(void *ctx, const size_t *indices, size_t c
                                       void *dst, size_t bytes, b2nd_exec_error_t *error) {
   (void)error;
   select_sink *s = ctx;
-  if (b2nd_field_reader_read(s->source, indices, count, dst, bytes) < 0) return B2ND_EXEC_ERR_EVAL;
+  b2nd_exec_status_t status = s->values->read(s->values->context, indices, count, dst, bytes, error);
+  if (status) return status;
   s->tile_length = 0;
   if (s->tile && count && count <= s->tile_capacity) {
     for (size_t j = 1; j < count; j++) if (indices[j] != indices[0] + j) return B2ND_EXEC_SUCCESS;
@@ -481,7 +1215,7 @@ static b2nd_exec_status_t select_write(void *ctx, size_t offset, size_t count, c
   for (size_t t = 0; t < count;) {
     size_t indices[256], n = 0, room = s->capacity - s->used;
     while (t < count && n < 256 && n < room) {
-      if (mask[t]) indices[n++] = offset + t;
+      if (mask[t]) indices[n++] = s->segments ? original_index(s->segments, offset + t) : offset + t;
       t++;
     }
     for (size_t i = 0; i < n && s->nmatched < s->matched_capacity; ++i)
@@ -492,13 +1226,39 @@ static b2nd_exec_status_t select_write(void *ctx, size_t offset, size_t count, c
         int64_t pos = (int64_t)indices[i];
         memcpy(dest + i*sizeof(pos), &pos, sizeof(pos));
       }
-    } else if (b2nd_field_reader_read(s->values, indices, n, dest, n*s->width) < 0) {
-      return B2ND_EXEC_ERR_EVAL;
+    } else if (n) {
+      b2nd_exec_status_t status = s->values->read(s->values->context, indices, n, dest, n*s->width, error);
+      if (status) return status;
     }
     s->used += n;
     if (s->used == s->capacity && select_flush(s) < 0) return B2ND_EXEC_ERR_EVAL;
   }
   return B2ND_EXEC_SUCCESS;
+}
+
+b2nd_exec_status_t b2nd_eval_extended(const b2nd_exec_node_t *nodes, size_t count,
+                                      const b2nd_source_t *sources, size_t ninputs,
+                                      b2nd_exec_dtype_t result, const void *initial,
+                                      void *dst, size_t bytes, unsigned *flags) {
+  return b2nd_extended_run(nodes, count, sources, ninputs, result, initial, dst, bytes, flags, NULL);
+}
+
+b2nd_exec_status_t b2nd_select_extended(const b2nd_exec_node_t *nodes, size_t count,
+                                        const b2nd_source_t *sources, size_t ninputs,
+                                        const b2nd_source_t *values, b2nd_array_t *out, unsigned *flags) {
+  if (!out || !out->sc || out->ndim != 1 || out->shape[0] || out->chunkshape[0] <= 0 ||
+      out->sc->typesize <= 0 || (values && !values->read)) return B2ND_EXEC_ERR_INVALID_ARG;
+  size_t w = (size_t)out->sc->typesize, cap = (size_t)out->chunkshape[0];
+  if (w != (values ? values->itemsize : sizeof(int64_t)) || cap > INT32_MAX/w)
+    return B2ND_EXEC_ERR_INVALID_ARG;
+  select_sink sink = {.values=values, .output=out, .width=w, .capacity=cap, .positions=!values};
+  sink.buffer = malloc(cap*w);
+  if (!sink.buffer) return B2ND_EXEC_ERR_OOM;
+  b2nd_exec_status_t rc = b2nd_extended_run(nodes, count, sources, ninputs, B2ND_DTYPE_BOOL, NULL,
+                                             &sink, 0, flags, select_write);
+  if (!rc && select_flush(&sink) < 0) rc = B2ND_EXEC_ERR_EVAL;
+  free(sink.buffer);
+  return rc;
 }
 
 b2nd_exec_status_t b2nd_select(const b2nd_schedule_t *predicate, b2nd_array_t *source,
@@ -514,11 +1274,48 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
                                       b2nd_array_t *values, bool positions, b2nd_array_t *out, int64_t *matched,
                                       size_t matched_capacity, size_t budget, b2nd_exec_report_t *report,
                                       b2nd_exec_error_t *error) {
-  if ((matched_capacity && !matched) || !predicate || !sources || !offsets || !types ||
-      !ninputs || ninputs > B2ND_EXEC_MAX_INPUTS || !values || !values->sc || !out || !out->sc ||
-      values->ndim < 1 || values->ndim > B2ND_EXEC_MAX_RANK || out->ndim != 1 || out->shape[0] || out->sc == values->sc ||
-      out->sc->typesize != (positions ? (int)sizeof(int64_t) : values->sc->typesize) ||
-      out->chunkshape[0] <= 0) return B2ND_EXEC_ERR_INVALID_ARG;
+  if (!sources || !offsets || !types || !ninputs || ninputs > B2ND_EXEC_MAX_INPUTS || !values ||
+      !values->sc || !out || out->sc == values->sc) return B2ND_EXEC_ERR_INVALID_ARG;
+  b2nd_view_t views[B2ND_EXEC_MAX_INPUTS + 1] = {0};
+  b2nd_array_t *arrays[B2ND_EXEC_MAX_INPUTS + 1];
+  for (size_t i = 0; i <= ninputs; i++) {
+    b2nd_array_t *a = arrays[i] = i == ninputs ? values : sources[i];
+    if (!a || !a->sc || a->ndim < 0 || a->ndim > B2ND_EXEC_MAX_RANK || a->sc->typesize <= 0)
+      return B2ND_EXEC_ERR_INVALID_ARG;
+    int64_t stride = a->sc->typesize;
+    views[i].ndim = a->ndim;
+    views[i].dtype = i == ninputs ? B2ND_DTYPE_BYTES : types[i];
+    views[i].itemsize = i == ninputs ? (size_t)stride : b2nd_numeric_width(types[i]);
+    views[i].offset = i == ninputs ? 0 : offsets[i];
+    for (int d = a->ndim; d-- > 0;) {
+      views[i].shape[d] = a->shape[d];
+      views[i].strides[d] = stride;
+      if (a->shape[d] < 0 || (a->shape[d] && stride > INT64_MAX / a->shape[d]))
+        return B2ND_EXEC_ERR_INVALID_ARG;
+      stride *= a->shape[d];
+    }
+  }
+  return b2nd_select_views(predicate, arrays, views, NULL, ninputs, NULL, positions, out, matched, matched_capacity,
+                            budget, report, error);
+}
+
+b2nd_exec_status_t b2nd_select_views(const b2nd_schedule_t *predicate, b2nd_array_t *const *arrays,
+                                      const b2nd_view_t *views, const b2nd_source_t *readers,
+                                      size_t ninputs, const b2nd_segments_t *segments, bool positions,
+                                      b2nd_array_t *out, int64_t *matched, size_t matched_capacity,
+                                      size_t budget, b2nd_exec_report_t *report, b2nd_exec_error_t *error) {
+  b2nd_schedule_info_t info = B2ND_SCHEDULE_INFO_INITIALIZER;
+  if (!out || !out->sc || out->ndim != 1 || out->shape[0] || out->chunkshape[0] <= 0 ||
+      !predicate || !views || !ninputs || ninputs > B2ND_EXEC_MAX_INPUTS || (matched_capacity && !matched) ||
+      b2nd_schedule_describe(predicate, &info) || !info.output_ndim || info.output_items > (size_t)INT64_MAX ||
+      (positions && out->sc->typesize != (int)sizeof(int64_t))) return B2ND_EXEC_ERR_INVALID_ARG;
+  if (segments && (info.output_ndim != 1 || !valid_segments(segments, info.output_items)))
+    return B2ND_EXEC_ERR_INVALID_ARG;
+  if (!positions && (views[ninputs].dtype != B2ND_DTYPE_BYTES || views[ninputs].ndim != info.output_ndim ||
+      views[ninputs].itemsize != (size_t)out->sc->typesize ||
+      (segments ? views[ninputs].shape[0] != (int64_t)segments->items :
+       memcmp(views[ninputs].shape, info.output_shape, info.output_ndim * sizeof(int64_t)))))
+    return B2ND_EXEC_ERR_INVALID_ARG;
   size_t width = out->sc->typesize, cap = out->chunkshape[0];
   if (!width || cap > budget / width) return B2ND_EXEC_ERR_INVALID_ARG;
   budget -= cap*width;
@@ -526,7 +1323,7 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
   size_t encoded_bytes = 0;
   if (cap*width <= 1024*1024 && out->extchunknitems == (int64_t)cap &&
       blosc2_ctx_get_cparams(out->sc->cctx, &cp) == 0 && !cp.prefilter && !cp.use_dict &&
-      !cp.compcode2 && cp.compcode <= BLOSC_ZSTD && cp.tuner_id == BLOSC_STUNE && !cp.instr_codec &&
+      !cp.compcode2 && cp.compcode < BLOSC_LAST_CODEC && cp.tuner_id == BLOSC_STUNE && !cp.instr_codec &&
       cap*width + BLOSC2_MAX_OVERHEAD <= budget) {
     /* A small compaction chunk does not amortize parallel compression jobs. */
     encoded_bytes = cap*width + BLOSC2_MAX_OVERHEAD;
@@ -534,60 +1331,65 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
     cp.nthreads = 1;
     cp.blocksize = (int32_t)(out->blocknitems * width);
   }
-  select_sink sink = {.matched=matched, .matched_capacity=matched_capacity, .positions=positions,
+  select_sink sink = {.segments=segments, .matched=matched, .matched_capacity=matched_capacity, .positions=positions,
                       .output=out, .width=width, .capacity=cap};
-  select_sink contexts[B2ND_EXEC_MAX_INPUTS] = {0};
   b2nd_operand_t inputs[B2ND_EXEC_MAX_INPUTS];
-  bool borrowed = false;
-  b2nd_exec_status_t status = B2ND_EXEC_ERR_INVALID_ARG;
-  size_t minimum = 0;
-  bool can_borrow = false;
-  for (size_t i = 0; i < ninputs; ++i) {
-    b2nd_array_t *a = sources[i];
-    size_t w = api_dtype_width(types[i]);
-    if (!a || !a->sc || !w || (a->nitems && a->sc->chunksize <= 0)) goto done;
-    size_t cache = a->nitems ? (size_t)a->sc->chunksize : 0;
-    if (cache > budget - minimum) goto done;
-    minimum += cache;
-    can_borrow |= !positions && a == values && !offsets[i] && width == w;
-  }
-  size_t value_cache = !positions && !can_borrow && values->nitems ? (size_t)values->sc->chunksize : 0;
-  if (value_cache > budget - minimum) goto done;
-  minimum += value_cache;
-  size_t tile_bytes = 0;
-  b2nd_schedule_info_t info = B2ND_SCHEDULE_INFO_INITIALIZER;
-  if (can_borrow && b2nd_schedule_describe(predicate, &info) == 0 &&
-      info.tile_items <= (budget - minimum) / width) tile_bytes = info.tile_items * width;
-  size_t share = (budget - minimum - tile_bytes) / (ninputs + (value_cache != 0));
-  for (size_t i = 0; i < ninputs; i++) {
-    b2nd_array_t *a = sources[i];
-    size_t w = api_dtype_width(types[i]);
-    if (!a || !a->sc || a->ndim < 0 || a->ndim > values->ndim || !w || a->sc == out->sc)
-      goto done;
-    for (int d = 0; d < a->ndim; d++)
-      if (a->shape[d] != 1 && a->shape[d] != values->shape[values->ndim - a->ndim + d])
-        goto done;
-    size_t cache = a->nitems ? (size_t)a->sc->chunksize : 0;
-    if (b2nd_field_reader_open(a, offsets[i], w, cache + share, &contexts[i].source) < 0)
-      goto done;
-    select_sink *ctx = &contexts[i];
-    if (!positions && !borrowed && a == values && !offsets[i] && width == w) {
-      sink.values = sink.source = ctx->source;
-      borrowed = true;
-      ctx = &sink;
+  b2nd_source_t bound[B2ND_EXEC_MAX_INPUTS + 1];
+  size_t borrow = ninputs;
+  if (!positions) {
+    const b2nd_view_t *v = &views[ninputs];
+    for (size_t i = 0; i < ninputs; ++i) {
+      if (readers && readers[i].read) continue;
+      if ((!arrays || arrays[i] == arrays[ninputs]) && views[i].base == v->base &&
+          views[i].offset == v->offset && !views[i].byte_order && views[i].itemsize == width &&
+          b2nd_numeric_width(views[i].dtype) == width && views[i].ndim == v->ndim &&
+          !memcmp(views[i].shape, v->shape, v->ndim * sizeof(int64_t)) &&
+          !memcmp(views[i].strides, v->strides, v->ndim * sizeof(int64_t))) {
+        borrow = i;
+        break;
+      }
     }
+  }
+  size_t total = ninputs + (!positions && borrow == ninputs);
+  size_t remaining = budget;
+  for (size_t i = 0; arrays && i < total; ++i) {
+    if (readers && i < ninputs && readers[i].read) continue;
+    b2nd_array_t *a = arrays[i];
+    if (!a) continue;
+    if (!a->sc || a->sc == out->sc) return B2ND_EXEC_ERR_INVALID_ARG;
+    size_t needed = view_cache_bytes(a, segments != NULL);
+    if (needed > remaining) return B2ND_EXEC_ERR_INVALID_ARG;
+    remaining -= needed;
+  }
+  size_t tile_bytes = !segments && borrow < ninputs && info.tile_items <= remaining/width ? info.tile_items*width : 0;
+  b2nd_exec_status_t status = bind_views(views, arrays, total, budget - tile_bytes, bound,
+                                          readers, readers ? ninputs : 0, segments != NULL);
+  if (status) return status;
+  if (!positions) sink.values = &bound[borrow];
+  segment_reader mappings[B2ND_EXEC_MAX_INPUTS];
+  for (size_t i = 0; i < ninputs; i++) {
     inputs[i] = (b2nd_operand_t)B2ND_OPERAND_INITIALIZER;
     inputs[i].kind = B2ND_OPERAND_SOURCE;
-    inputs[i].as.source = (b2nd_source_t){.dtype=types[i], .itemsize=w, .ndim=a->ndim,
-                                          .context=ctx, .read=select_read};
-    memcpy(inputs[i].as.source.shape, a->shape, a->ndim * sizeof(*a->shape));
-  }
-  if (borrowed) {
-    if (tile_bytes) {
-      sink.tile_capacity = info.tile_items;
-      sink.tile = malloc(tile_bytes);
+    const b2nd_source_t *source = readers && readers[i].read ? &readers[i] : &bound[i];
+    inputs[i].as.source = *source;
+    if (segments && source->ndim && (source->ndim != 1 || source->shape[0] != 1)) {
+      if (source->ndim != 1 || source->shape[0] != (int64_t)segments->items) {
+        status = B2ND_EXEC_ERR_INVALID_ARG;
+        goto done;
+      }
+      mappings[i] = (segment_reader){source, segments};
+      inputs[i].as.source.context = &mappings[i];
+      inputs[i].as.source.read = read_segments;
+      inputs[i].as.source.shape[0] = (int64_t)info.output_items;
     }
-  } else if (!positions && b2nd_field_reader_open(values, 0, width, value_cache + share, &sink.values) < 0) goto done;
+    if (i == borrow && tile_bytes) {
+      sink.tile = malloc(tile_bytes);
+      if (!sink.tile) { status = B2ND_EXEC_ERR_OOM; goto done; }
+      sink.tile_capacity = info.tile_items;
+      inputs[i].as.source.context = &sink;
+      inputs[i].as.source.read = select_read;
+    }
+  }
   sink.buffer = malloc(cap*width);
   if (!sink.buffer) { status = B2ND_EXEC_ERR_OOM; goto done; }
   if (encoded_bytes) {
@@ -597,31 +1399,24 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
   }
   b2nd_output_t output = B2ND_OUTPUT_INITIALIZER;
   output.kind = B2ND_OUTPUT_SINK;
-  output.as.sink = (b2nd_sink_t){.dtype=B2ND_DTYPE_BOOL, .itemsize=1, .ndim=values->ndim,
+  output.as.sink = (b2nd_sink_t){.dtype=B2ND_DTYPE_BOOL, .itemsize=1, .ndim=info.output_ndim,
                                  .context=&sink, .write=select_write};
-  memcpy(output.as.sink.shape, values->shape, values->ndim * sizeof(*values->shape));
+  memcpy(output.as.sink.shape, info.output_shape, info.output_ndim * sizeof(int64_t));
   status = b2nd_execute(predicate, inputs, ninputs, &output, NULL, report, error);
-  if (!status && (sink.consumed != (uint64_t)values->nitems || select_flush(&sink) < 0))
+  if (!status && (sink.consumed != info.output_items || select_flush(&sink) < 0))
     status = B2ND_EXEC_ERR_EVAL;
   if (report && report->struct_size >= B2ND_EXEC_REPORT_V1_SIZE) {
     report->output_buffer_bytes += cap*width + encoded_bytes;
     report->staging_bytes += sink.tile ? tile_bytes : 0;
-    for (size_t i = 0; i < ninputs + (!positions && !borrowed); ++i) {
-      b2nd_field_reader_t *reader = i < ninputs ? contexts[i].source : sink.values;
-      b2nd_array_t *a = i < ninputs ? sources[i] : values;
-      report->decodes += b2nd_field_reader_decodes(reader);
-      report->decoded_bytes += b2nd_field_reader_decodes(reader) * (size_t)a->sc->chunksize;
-      report->decode_bytes += b2nd_field_reader_cache_bytes(reader);
-      report->storage_metadata_bytes += b2nd_field_reader_metadata_bytes(reader);
-    }
+    for (size_t i = 0; i < total; ++i)
+      report_reader(readers && i < ninputs && readers[i].read ? &readers[i] : &bound[i], report);
   }
 done:
   free(sink.tile);
   free(sink.buffer);
   free(sink.encoded);
   if (sink.encoder) blosc2_free_ctx(sink.encoder);
-  if (!borrowed) b2nd_field_reader_free(sink.values);
-  for (size_t i = 0; i < ninputs; i++) b2nd_field_reader_free(contexts[i].source);
+  b2nd_release_views(bound, total, NULL);
   return status;
 }
 
@@ -631,7 +1426,7 @@ static bool sort_row_first(const uint64_t *a, const uint64_t *b, size_t nkeys) {
   for (size_t k = 0; k < nkeys; k++) {
     if (a[k] != b[k]) return a[k] < b[k];
   }
-  return a[nkeys] < b[nkeys];
+  return true;  /* Equal keys keep the earlier run, even for an unordered subset. */
 }
 
 bool b2nd_argsort_extended_available(void) {
@@ -642,32 +1437,42 @@ bool b2nd_argsort_extended_available(void) {
 #endif
 }
 
-static size_t sort_width(b2nd_exec_dtype_t key) {
-#if ME_ARGSORT_REFINE_API >= 3
-  return me_order_itemsize((unsigned)key);
-#else
-  return key >= B2ND_DTYPE_BOOL && key <= B2ND_DTYPE_FLOAT64 ? api_dtype_width(key) : 0;
-#endif
-}
-
-static bool refine_key(b2nd_exec_dtype_t key, const void *values, size_t count,
-                       int64_t *order, int64_t *scratch, uint64_t *keys) {
-#if ME_ARGSORT_REFINE_API >= 3
-  return me_argsort_refine_key((unsigned)key, values, count, order, scratch, keys);
-#else
-  return me_argsort_refine((me_dtype)key, values, count, order, scratch, keys);
-#endif
+/* A spilled row writes batches of final positions directly to its output slice. */
+static int write_sorted_positions(b2nd_array_t *out, const int64_t *origin, size_t base, size_t count,
+                                  const int64_t *positions) {
+  int last = out->ndim - 1;
+  int64_t shape[B2ND_MAX_DIM], start[B2ND_MAX_DIM], stop[B2ND_MAX_DIM];
+  for (int d = 0; d < last; ++d) {
+    shape[d] = 1;
+    start[d] = origin[d];
+    stop[d] = start[d] + 1;
+  }
+  shape[last] = (int64_t)count;
+  start[last] = (int64_t)base;
+  stop[last] = (int64_t)(base + count);
+  return b2nd_set_slice_cbuffer((void *)positions, shape, (int64_t)(count * 8), start, stop, out);
 }
 
 static int sort_spilled(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
-                        size_t nkeys, int64_t *positions, size_t count, size_t width, size_t budget, const int64_t *subset) {
-  if (nkeys > (SIZE_MAX - 64) / 24) return BLOSC2_ERROR_INVALID_PARAM;
-  size_t rowbytes = (nkeys + 1) * sizeof(uint64_t);
+                        size_t nkeys, int64_t *positions, size_t count, size_t width, size_t budget,
+                        const int64_t *subset, size_t base, b2nd_array_t *out, const int64_t *origin) {
+  if (nkeys > (SIZE_MAX - 64) / 48) return BLOSC2_ERROR_INVALID_PARAM;
+  size_t words = nkeys;
+  for (size_t k = 0; k < nkeys; ++k) words += extended_order(types[k]);
+  size_t rowbytes = (words + 1) * sizeof(uint64_t);
   size_t per_item = rowbytes + width + 3 * sizeof(uint64_t);
   if (budget < 2 * rowbytes || (budget - 2 * rowbytes) / per_item == 0)
     return BLOSC2_ERROR_INVALID_PARAM;
   size_t run = (budget - 2 * rowbytes) / per_item;
-  if (run > count) run = count;
+  if (!count) return 0;
+  if (count == 1) {
+    int64_t first = 0;
+    if (out) return write_sorted_positions(out, origin, 0, 1, &first);
+    positions[0] = subset ? subset[0] : 0;
+    return 0;
+  }
+  if (run >= count) run = count - 1;
+  size_t batch = run;
   int rc = BLOSC2_ERROR_MEMORY_ALLOC;
   FILE *files[4] = {NULL};
   uint64_t *rows = malloc(run * rowbytes), *heads = malloc(2 * rowbytes);
@@ -681,6 +1486,7 @@ static int sort_spilled(b2nd_array_t *array, const size_t *offsets, const b2nd_e
   for (size_t start = 0; start < count; stream ^= 1) {
     size_t n = count - start < run ? count - start : run;
     for (size_t i = 0; i < n; i++) order[i] = (int64_t)i;
+    size_t pos = words;
     for (size_t k = nkeys; k-- > 0;) {
       b2nd_field_reader_t *reader = NULL;
       size_t w = sort_width(types[k]);
@@ -688,7 +1494,7 @@ static int sort_spilled(b2nd_array_t *array, const size_t *offsets, const b2nd_e
       if (rc < 0) goto done;
       for (size_t j = 0; j < n;) {
         size_t indices[256], lanes = n - j < 256 ? n - j : 256;
-        for (size_t i = 0; i < lanes; i++) indices[i] = subset ? (size_t)subset[start+j+i] : start+j+i;
+        for (size_t i = 0; i < lanes; i++) indices[i] = subset ? (size_t)subset[start+j+i] : base+start+j+i;
         rc = b2nd_field_reader_read(reader, indices, lanes, values + j*w, lanes*w);
         if (rc < 0) break;
         j += lanes;
@@ -698,12 +1504,17 @@ static int sort_spilled(b2nd_array_t *array, const size_t *offsets, const b2nd_e
       if (!refine_key(types[k], values, n, order, scratch, keys)) {
         rc = BLOSC2_ERROR_INVALID_PARAM; goto done;
       }
-      for (size_t i = 0; i < n; i++) rows[i*(nkeys+1)+k] = keys[i];
+      if (extended_order(types[k])) {
+        --pos;
+        for (size_t i = 0; i < n; ++i) rows[i*(words+1)+pos] = extended_key(types[k], values + i*w, true);
+      }
+      --pos;
+      for (size_t i = 0; i < n; ++i) rows[i*(words+1)+pos] = keys[i];
     }
     for (size_t i = 0; i < n; i++) {
       size_t index = (size_t)order[i];
-      uint64_t *row = rows + index*(nkeys+1);
-      row[nkeys] = start + index;
+      uint64_t *row = rows + index*(words+1);
+      row[words] = subset ? (uint64_t)subset[start + index] : start + index;
       if (fwrite(row, rowbytes, 1, files[stream]) != 1) { rc = BLOSC2_ERROR_FILE_WRITE; goto done; }
     }
     start += n;
@@ -723,16 +1534,23 @@ static int sort_spilled(b2nd_array_t *array, const size_t *offsets, const b2nd_e
       while (left[0] || left[1]) {
         for (unsigned f = 0; f < 2; f++) {
           if (left[f] && !ready[f]) {
-            if (fread(heads + f*(nkeys+1), rowbytes, 1, files[bank+f]) != 1) {
+            if (fread(heads + f*(words+1), rowbytes, 1, files[bank+f]) != 1) {
               rc = BLOSC2_ERROR_FILE_READ; goto done;
             }
             ready[f] = true;
           }
         }
-        unsigned f = !ready[0] || (ready[1] && !sort_row_first(heads, heads+nkeys+1, nkeys));
-        uint64_t *row = heads + f*(nkeys+1);
+        unsigned f = !ready[0] || (ready[1] && !sort_row_first(heads, heads+words+1, words));
+        uint64_t *row = heads + f*(words+1);
         if (final_merge) {
-          positions[output++] = (int64_t)row[nkeys];
+          if (out) {
+            size_t used = output % batch;
+            order[used++] = (int64_t)row[words];
+            if (++output == count || used == batch) {
+              rc = write_sorted_positions(out, origin, output - used, used, order);
+              if (rc < 0) goto done;
+            }
+          } else positions[output++] = (int64_t)row[words];
         } else if (fwrite(row, rowbytes, 1, files[(bank^2)+stream]) != 1) {
           rc = BLOSC2_ERROR_FILE_WRITE; goto done;
         }
@@ -756,7 +1574,6 @@ int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_e
       array->nitems < 0 || (uint64_t)array->nitems > SIZE_MAX / sizeof(int64_t) ||
       (count && !positions) || (!subset && count != (size_t)array->nitems) || count > SIZE_MAX / sizeof(int64_t)) return BLOSC2_ERROR_INVALID_PARAM;
   size_t max_width = 0;
-  if (subset && subset == positions) return BLOSC2_ERROR_INVALID_PARAM;
   if (subset) for (size_t i = 0; i < count; i++) {
     if (subset[i] < 0 || subset[i] >= array->nitems) return BLOSC2_ERROR_INVALID_INDEX;
   }
@@ -771,9 +1588,18 @@ int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_e
   if (!count) return 0;
   size_t cache_bytes = (size_t)array->sc->chunksize;
   if (cache_bytes > scratch_budget) return BLOSC2_ERROR_INVALID_PARAM;
-  if (count > (scratch_budget - cache_bytes) / (16 + max_width)) {
-    int rc = sort_spilled(array, offsets, types, nkeys, positions, count, max_width, scratch_budget - cache_bytes, subset);
-    if (!rc && subset) for (size_t i = 0; i < count; i++) positions[i] = subset[positions[i]];
+  if (count > (scratch_budget - cache_bytes) / ((subset == positions ? 24 : 16) + max_width)) {
+    return sort_spilled(array, offsets, types, nkeys, positions, count, max_width, scratch_budget - cache_bytes,
+                        subset, 0, NULL, NULL);
+  }
+  if (subset == positions) {
+    size_t bytes = count * sizeof(*positions);
+    int64_t *copy = malloc(bytes);
+    if (!copy) return BLOSC2_ERROR_MEMORY_ALLOC;
+    memcpy(copy, subset, bytes);
+    int rc = b2nd_argsort_subset(array, offsets, types, nkeys, copy, count, positions, capacity,
+                                  scratch_budget - bytes);
+    free(copy);
     return rc;
   }
   size_t span = max_width;
@@ -850,12 +1676,62 @@ int b2nd_argsort(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dty
 }
 
 int b2nd_argsort_rows(b2nd_array_t *array, b2nd_exec_dtype_t dtype, b2nd_array_t *out, size_t budget) {
+  if (!array || !array->sc || dtype < B2ND_DTYPE_BOOL || dtype > B2ND_DTYPE_FLOAT64 ||
+      (size_t)array->sc->typesize != sort_width(dtype)) return BLOSC2_ERROR_INVALID_PARAM;
+  size_t offset = 0;
+  return b2nd_argsort_rows_by(array, &offset, &dtype, 1, out, budget);
+}
+
+typedef struct {
+  const size_t *offsets;
+  const b2nd_exec_dtype_t *types;
+  size_t nkeys, width, cols, start, stop;
+  const uint8_t *values;
+  int64_t *positions, *scratch;
+  uint8_t *field;
+  int rc;
+  bool reversed;
+} row_sort_job;
+
+static void sort_rows(void *arg) {
+  row_sort_job *j = arg;
+  uint64_t *keys = (uint64_t *)(j->scratch + j->cols);
+  for (size_t r = j->start; r < j->stop; ++r) {
+    int64_t *order = j->positions + r * j->cols;
+    for (size_t c = 0; c < j->cols; ++c) order[c] = (int64_t)c;
+    for (size_t k = j->nkeys; k-- > 0;) {
+      const uint8_t *key = j->values + r * j->cols * j->width + j->offsets[k];
+      if (j->field) {
+        size_t w = sort_width(j->types[k]);
+        if (j->reversed) {
+          for (size_t c = 0; c < j->cols; ++c) memcpy(j->field + c*w, key - c*j->width, w);
+        } else {
+          b2nd_copy_strided(j->field, w, key, j->width, j->cols, w);
+        }
+        key = j->field;
+      }
+      if (!refine_key(j->types[k], key, j->cols, order, j->scratch, keys)) {
+        j->rc = BLOSC2_ERROR_INVALID_PARAM;
+        return;
+      }
+    }
+  }
+}
+
+int b2nd_argsort_rows_by(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
+                         size_t nkeys, b2nd_array_t *out, size_t budget) {
   if (!array || !out || !array->sc || !out->sc || array->sc == out->sc ||
-      array->ndim < 2 || array->ndim > B2ND_MAX_DIM || array->ndim != out->ndim ||
+      array->ndim < 1 || array->ndim > B2ND_MAX_DIM || array->ndim != out->ndim ||
       array->nitems < 0 || array->nitems != out->nitems || (uint64_t)array->nitems > SIZE_MAX ||
       out->sc->typesize != sizeof(int64_t) || out->dtype_format != DTYPE_NUMPY_FORMAT || !out->dtype ||
-      dtype < B2ND_DTYPE_BOOL || dtype > B2ND_DTYPE_FLOAT64 ||
-      (size_t)array->sc->typesize != sort_width(dtype)) return BLOSC2_ERROR_INVALID_PARAM;
+      !offsets || !types || !nkeys || array->sc->typesize <= 0 ||
+      (uint64_t)array->nitems > INT64_MAX/8) return BLOSC2_ERROR_INVALID_PARAM;
+  size_t width = (size_t)array->sc->typesize, widest = 0;
+  for (size_t k = 0; k < nkeys; k++) {
+    size_t w = sort_width(types[k]);
+    if (!w || offsets[k] > width || w > width - offsets[k]) return BLOSC2_ERROR_INVALID_PARAM;
+    if (w > widest) widest = w;
+  }
   const uint16_t one = 1;
   char endian = *(const uint8_t *)&one ? '<' : '>';
   const char *output_type = out->dtype;
@@ -870,20 +1746,55 @@ int b2nd_argsort_rows(b2nd_array_t *array, b2nd_exec_dtype_t dtype, b2nd_array_t
     shape[d] = stop[d] = 1;
   }
   if (!array->nitems) return 0;
-  size_t width = (size_t)array->sc->typesize;
-  size_t cols = (size_t)array->shape[col_axis], rows = (size_t)array->shape[row_axis];
+  size_t cols = (size_t)array->shape[col_axis], rows = row_axis < 0 ? 1 : (size_t)array->shape[row_axis];
   size_t cache = (size_t)array->sc->chunksize;
-  if (cache > budget || !cols || !rows || out->chunkshape[row_axis] <= 0 ||
-      cols > (budget - cache) / (24 + width)) return BLOSC2_ERROR_INVALID_PARAM;
-  size_t slab = (budget - cache - cols * 16) / (cols * (8 + width));
-  if (slab > (size_t)out->chunkshape[row_axis]) slab = (size_t)out->chunkshape[row_axis];
+  if (cache > budget || !cols || !rows || (row_axis >= 0 && out->chunkshape[row_axis] <= 0))
+    return BLOSC2_ERROR_INVALID_PARAM;
+  bool direct = nkeys == 1 && widest == width;
+  size_t per_row_item = 16 + (direct ? 0 : widest);
+  if (cols > (budget - cache) / (per_row_item + 8 + width)) {
+    for (size_t base = 0; base < (size_t)array->nitems; base += cols) {
+      size_t index = base / cols;
+      for (int d = row_axis; d >= 0; --d) {
+        start[d] = (int64_t)(index % (size_t)array->shape[d]);
+        index /= (size_t)array->shape[d];
+      }
+      int rc = sort_spilled(array, offsets, types, nkeys, NULL, cols, widest, budget - cache,
+                            NULL, base, out, start);
+      if (rc < 0) return rc;
+    }
+    return 0;
+  }
+  size_t slab = (budget - cache - cols * per_row_item) / (cols * (8 + width));
+  size_t chunk_rows = row_axis < 0 ? 1 : (size_t)out->chunkshape[row_axis];
+  if (slab > chunk_rows) slab = chunk_rows;
   if (slab > rows) slab = rows;
+  /* Share the decoded slab and give each worker private radix scratch.
+   * Keep small batches serial, and never shrink the slab to add workers. */
+  row_sort_job jobs[8];
+  size_t workers = 1;
+  size_t room = (budget - cache - slab * cols * (8 + width)) / (cols * per_row_item);
+  int limit = array->sc->dctx->nthreads;
+  while (workers < sizeof(jobs)/sizeof(jobs[0]) && (int)workers < limit &&
+         workers < slab && workers < room && (workers + 1) * 8192 <= slab * cols) ++workers;
   int64_t *positions = malloc(slab * cols * sizeof(*positions));
-  int64_t *scratch = malloc(cols * sizeof(*scratch));
-  uint64_t *keys = malloc(cols * sizeof(*keys));
+  int64_t *scratch = malloc(workers * cols * 2 * sizeof(*scratch));
   uint8_t *values = malloc(slab * cols * width);
   int rc = BLOSC2_ERROR_MEMORY_ALLOC;
-  if (!positions || !scratch || !keys || !values) goto done;
+  uint8_t *field = direct ? NULL : malloc(workers * cols * widest);
+  b2nd_field_reader_t *reader = NULL;
+  if (!positions || !scratch || !values || (!direct && !field)) goto done;
+  /* A row revisits a stripe of small chunks. Decode each just once with
+   * the private reader when the entire stripe fits the remaining budget. */
+  size_t room_for_cache = budget - slab * cols * (8 + width) - cols * per_row_item * workers;
+  if (cache && cache <= 64 * 1024 && array->ndim == 2 && array->chunkshape[1] > 0 &&
+      array->sc->dctx->nthreads > 1 && !array->sc->dctx->postfilter) {
+    size_t stripe = 1 + (cols - 1) / (size_t)array->chunkshape[1];
+    if (stripe <= room_for_cache / cache) {
+      rc = b2nd_field_reader_open(array, 0, width, stripe * cache, &reader);
+      if (rc < 0) goto done;
+    }
+  }
   size_t group_size = rows * cols;
   stop[col_axis] = shape[col_axis] = (int64_t)cols;
   for (size_t group = 0; group < (size_t)array->nitems; group += group_size) {
@@ -895,29 +1806,35 @@ int b2nd_argsort_rows(b2nd_array_t *array, b2nd_exec_dtype_t dtype, b2nd_array_t
     }
     for (size_t row = 0, n; row < rows; row += n) {
       size_t remaining = rows - row;
-      size_t chunk_remaining = out->chunkshape[row_axis] - row % (size_t)out->chunkshape[row_axis];
+      size_t chunk_remaining = chunk_rows - row % chunk_rows;
       n = remaining < slab ? remaining : slab;
       if (n > chunk_remaining) n = chunk_remaining;
-      start[row_axis] = (int64_t)row;
-      stop[row_axis] = (int64_t)(row + n);
-      shape[row_axis] = (int64_t)n;
-      rc = b2nd_get_slice_cbuffer(array, start, stop, values, shape, (int64_t)(n * cols * width));
+      if (row_axis >= 0) {
+        start[row_axis] = (int64_t)row;
+        stop[row_axis] = (int64_t)(row + n);
+        shape[row_axis] = (int64_t)n;
+      }
+      rc = reader ? b2nd_field_reader_read_range(reader, row * cols, n * cols, values, n * cols * width)
+                  : b2nd_get_slice_cbuffer(array, start, stop, values, shape, (int64_t)(n * cols * width));
       if (rc < 0) goto done;
-      for (size_t r = 0; r < n; ++r) {
-        int64_t *order = positions + r * cols;
-        for (size_t c = 0; c < cols; ++c) order[c] = (int64_t)c;
-        if (!refine_key(dtype, values + r * cols * width, cols, order, scratch, keys)) {
-          rc = BLOSC2_ERROR_INVALID_PARAM;
-          goto done;
-        }
+      size_t count = n < workers ? n : workers;
+      for (size_t w = 0; w < count; ++w) {
+        jobs[w] = (row_sort_job){offsets, types, nkeys, width, cols, w*n/count, (w+1)*n/count,
+                                 values, positions, scratch + w*cols*2, direct ? NULL : field + w*cols*widest, 0, false};
+      }
+      rc = blosc2_run_parallel((int16_t)count, sort_rows, sizeof(*jobs), jobs);
+      if (rc < 0) goto done;
+      for (size_t w = 0; w < count; ++w) {
+        if (jobs[w].rc < 0) { rc = jobs[w].rc; goto done; }
       }
       rc = b2nd_set_slice_cbuffer(positions, shape, (int64_t)(n * cols * 8), start, stop, out);
       if (rc < 0) goto done;
     }
   }
 done:
+  b2nd_field_reader_free(reader);
+  free(field);
   free(values);
-  free(keys);
   free(scratch);
   free(positions);
   return rc;
@@ -925,7 +1842,7 @@ done:
 
 static b2nd_exec_status_t api_resolve_itemsize(b2nd_exec_dtype_t dtype, size_t supplied,
                                                size_t *out, b2nd_exec_error_t *error) {
-  size_t natural = api_dtype_width(dtype);
+  size_t natural = b2nd_numeric_width(dtype);
   if (natural) {
     if (supplied && supplied != natural) {
       return api_set_error(error, B2ND_EXEC_ERR_SIGNATURE, 0, 0, UINT32_MAX, SIZE_MAX,
@@ -1188,7 +2105,7 @@ static b2nd_exec_status_t api_convert_reduce_opts(const b2nd_reduce_options_t *p
                          "Invalid reduction dtype");
   }
   if (pub->has_initial) {
-    size_t iw = api_dtype_width(pub->initial_dtype);
+    size_t iw = b2nd_numeric_width(pub->initial_dtype);
     if (!iw || iw != pub->initial_size ||
         (pub->initial_category != B2ND_CAPTURE_TYPED &&
          pub->initial_category != B2ND_CAPTURE_WEAK)) {
@@ -1524,6 +2441,8 @@ b2nd_exec_status_t b2nd_plan_from_graph(const b2nd_exec_graph_t *graph,
     memcpy(native[i].axes, n.axes, sizeof(native[i].axes));
     native[i].keepdims = n.keepdims;
     native[i].include_initial = n.include_initial;
+    native[i].binary16_scan = n.binary16_scan;
+    native[i].array_statistics = n.array_statistics;
     native[i].has_initial = n.has_initial;
     native[i].initial_dtype = init_dt;
     native[i].initial_category = n.initial_category == B2ND_CAPTURE_WEAK
@@ -1890,7 +2809,7 @@ b2nd_exec_status_t b2nd_schedule_create(const b2nd_plan_t *plan,
                            "Invalid input metadata dtype");
     }
     meta[i].dtype = dt;
-    meta[i].itemsize = m.itemsize ? m.itemsize : api_dtype_width(m.dtype);
+    meta[i].itemsize = m.itemsize ? m.itemsize : b2nd_numeric_width(m.dtype);
     meta[i].ndim = m.ndim;
     if (m.ndim <= B2ND_EXEC_MAX_RANK) {
       memcpy(meta[i].shape, m.shape, m.ndim * sizeof(int64_t));
@@ -1909,8 +2828,9 @@ b2nd_exec_status_t b2nd_schedule_create(const b2nd_plan_t *plan,
       return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                            "Cannot describe automatic schedule plan");
     }
-    size_t width = info.map_itemsize;
+    size_t width = info.map_itemsize, rank = 0;
     for (size_t i = 0; i < ninputs; i++) {
+      if (meta[i].ndim > rank) rank = meta[i].ndim;
       if (meta[i].itemsize > SIZE_MAX - width) {
         free(sched);
         return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
@@ -1922,9 +2842,10 @@ b2nd_exec_status_t b2nd_schedule_create(const b2nd_plan_t *plan,
     size_t fit = width ? sopts.max_mapped_bytes / 32 / width : target;
     sopts.tile_items = fit < target ? fit : target;
     if (!sopts.tile_items) sopts.tile_items = 1;
-    /* The caller permits pairwise arithmetic; the specialized plan admits it. */
+    /* Explicitly naming every axis still reduces the entire domain. */
     sopts.pairwise_sum = sopts.pairwise_sum && !plan->is_staged && !info.has_where &&
-        !info.has_axes && (info.reducer == B2ND_REDUCTION_SUM || info.reducer == B2ND_REDUCTION_MEAN) &&
+        (!info.has_axes || info.naxes == rank) &&
+        (info.reducer == B2ND_REDUCTION_SUM || info.reducer == B2ND_REDUCTION_MEAN) &&
         (info.dtype == B2ND_DTYPE_FLOAT32 || info.dtype == B2ND_DTYPE_FLOAT64) &&
         info.map_dtype == info.dtype;
     if (sopts.pairwise_sum && sopts.tile_items >= 128) {
@@ -1960,8 +2881,11 @@ b2nd_exec_status_t b2nd_schedule_create(const b2nd_plan_t *plan,
       memcpy(native_spec.partitions, pspec.partitions, sizeof(native_spec.partitions));
       memcpy(native_spec.sel_start, pspec.sel_start, sizeof(native_spec.sel_start));
       memcpy(native_spec.sel_stop, pspec.sel_stop, sizeof(native_spec.sel_stop));
+      memcpy(native_spec.sel_step, pspec.sel_step, sizeof(native_spec.sel_step));
+      memcpy(native_spec.chunk_shape, pspec.chunk_shape, sizeof(native_spec.chunk_shape));
     }
     native_spec.has_selection = pspec.has_selection;
+    native_spec.independent_rows = pspec.independent_rows;
     me_status mst = b2nd_exec_specialize_partitions(
         plan->single, ninputs ? meta : NULL, ninputs, &native_spec,
         sopts.max_mapped_bytes, &sched->single, &me_err);
@@ -2126,84 +3050,16 @@ void b2nd_schedule_free(b2nd_schedule_t *schedule) {
   free(schedule);
 }
 
-static bool api_parse_numpy_dtype(const char *dtype, int8_t dtype_format, int32_t typesize,
-                                  b2nd_exec_dtype_t *out_dt, size_t *out_width,
-                                  bool *out_native_endian) {
-  *out_dt = B2ND_DTYPE_AUTO;
-  *out_width = 0;
-  *out_native_endian = false;
-  if (dtype_format != DTYPE_NUMPY_FORMAT || !dtype || !dtype[0] || !dtype[1] || typesize <= 0) {
-    return false;
-  }
-  uint16_t endian = 1;
-  char host = *(const unsigned char *)&endian ? '<' : '>';
-  if (dtype[1] == 'S' || dtype[1] == 'U') {
-    if (!dtype[2]) {
-      return false;
-    }
-    char *endp = NULL;
-    unsigned long long cnt = strtoull(dtype + 2, &endp, 10);
-    if (!endp || *endp != '\0' || cnt == 0) {
-      return false;
-    }
-    size_t unit = dtype[1] == 'U' ? 4 : 1;
-    if (cnt > SIZE_MAX / unit || (size_t)cnt * unit != (size_t)typesize) {
-      return false;
-    }
-    *out_native_endian = dtype[1] == 'S'
-        ? (dtype[0] == '=' || dtype[0] == '|' || dtype[0] == host)
-        : (dtype[0] == '=' || dtype[0] == host);
-    *out_dt = B2ND_DTYPE_STRING;
-    *out_width = (size_t)typesize;
-    return true;
-  }
-  if (!dtype[2]) {
-    return false;
-  }
-  b2nd_exec_dtype_t dt = B2ND_DTYPE_AUTO;
-  size_t width = 0;
-  if (strcmp(dtype + 1, "c16") == 0) {
-    dt = B2ND_DTYPE_COMPLEX128;
-    width = 16;
-  } else if (dtype[3] == '\0') {
-    const char *s = dtype + 1;
-    if (strcmp(s, "b1") == 0) { dt = B2ND_DTYPE_BOOL; width = 1; }
-    else if (strcmp(s, "i1") == 0) { dt = B2ND_DTYPE_INT8; width = 1; }
-    else if (strcmp(s, "u1") == 0) { dt = B2ND_DTYPE_UINT8; width = 1; }
-    else if (strcmp(s, "i2") == 0) { dt = B2ND_DTYPE_INT16; width = 2; }
-    else if (strcmp(s, "u2") == 0) { dt = B2ND_DTYPE_UINT16; width = 2; }
-    else if (strcmp(s, "i4") == 0) { dt = B2ND_DTYPE_INT32; width = 4; }
-    else if (strcmp(s, "u4") == 0) { dt = B2ND_DTYPE_UINT32; width = 4; }
-    else if (strcmp(s, "i8") == 0) { dt = B2ND_DTYPE_INT64; width = 8; }
-    else if (strcmp(s, "u8") == 0) { dt = B2ND_DTYPE_UINT64; width = 8; }
-    else if (strcmp(s, "f4") == 0) { dt = B2ND_DTYPE_FLOAT32; width = 4; }
-    else if (strcmp(s, "f8") == 0) { dt = B2ND_DTYPE_FLOAT64; width = 8; }
-    else if (strcmp(s, "c8") == 0) { dt = B2ND_DTYPE_COMPLEX64; width = 8; }
-  }
-  if (dt == B2ND_DTYPE_AUTO || width != (size_t)typesize) {
-    return false;
-  }
-  if (width == 1) {
-    *out_native_endian = (dtype[0] == '=' || dtype[0] == '|' || dtype[0] == host);
-  } else {
-    *out_native_endian = (dtype[0] == '=' || dtype[0] == host);
-  }
-  *out_dt = dt;
-  *out_width = width;
-  return true;
-}
-
 static b2nd_exec_status_t api_array_meta(const b2nd_array_t *arr, b2nd_exec_input_meta_t *out,
                                          b2nd_exec_error_t *error) {
   if (!arr || !arr->sc || arr->ndim < 0 || arr->ndim > B2ND_EXEC_MAX_RANK) {
     return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                          "Invalid b2nd_array_t operand");
   }
-  b2nd_exec_dtype_t dt = B2ND_DTYPE_AUTO;
-  size_t width = 0;
-  bool native = false;
-  if (!api_parse_numpy_dtype(arr->dtype, arr->dtype_format, arr->sc->typesize,
-                             &dt, &width, &native)) {
+  me_dtype dt;
+  bool native;
+  if (arr->dtype_format != DTYPE_NUMPY_FORMAT || arr->sc->typesize <= 0 ||
+      !b2nd_storage_dtype(arr->dtype, (size_t)arr->sc->typesize, &dt, &native)) {
     return api_set_error(error, B2ND_EXEC_ERR_UNSUPPORTED, 0, 0, UINT32_MAX, SIZE_MAX,
                          "Unsupported b2nd_array_t dtype metadata");
   }
@@ -2212,8 +3068,8 @@ static b2nd_exec_status_t api_array_meta(const b2nd_array_t *arr, b2nd_exec_inpu
                          "Non-native endian b2nd_array_t is not supported");
   }
   *out = (b2nd_exec_input_meta_t)B2ND_EXEC_INPUT_META_INITIALIZER;
-  out->dtype = dt;
-  out->itemsize = width;
+  out->dtype = me_to_api_dtype(dt);
+  out->itemsize = (size_t)arr->sc->typesize;
   out->ndim = (size_t)arr->ndim;
   for (int d = 0; d < arr->ndim; d++) {
     out->shape[d] = arr->shape[d];
@@ -2278,10 +3134,11 @@ static bool api_admit_array_metadata(const b2nd_array_t *arr, const b2nd_exec_in
   if (api_array_meta(arr, &got, &dummy) != B2ND_EXEC_SUCCESS ||
       got.dtype != me_to_api_dtype(expected->dtype) || got.itemsize != expected->itemsize ||
       got.ndim != expected->ndim || arr->sc->typesize != (int32_t)expected->itemsize ||
-      (expected->itemsize > 8 && expected->dtype != ME_COMPLEX128 && expected->dtype != ME_STRING) ||
+      (expected->itemsize > 8 && expected->dtype != ME_COMPLEX128 &&
+       expected->dtype != ME_STRING && expected->dtype != ME_BYTES) ||
       (!arr->sc->frame && arr->sc->nchunks && !arr->sc->data) ||
       (arr->sc->frame && ((const blosc2_frame_s *)arr->sc->frame)->schunk != arr->sc) ||
-      arr->sc->compcode > BLOSC_ZSTD) {
+      arr->sc->compcode >= BLOSC_LAST_CODEC) {
     *reject_kind = B2ND_EXEC_ERR_UNSUPPORTED;
     return false;
   }
@@ -2310,7 +3167,8 @@ static bool api_admit_sink_array_metadata(const b2nd_array_t *arr, const b2nd_pl
   b2nd_exec_input_meta_t got;
   b2nd_exec_error_t dummy = B2ND_EXEC_ERROR_INITIALIZER;
   if (!arr || !arr->sc || arr->ndim < 1 || (size_t)arr->ndim != sinfo->output_ndim ||
-      !pinfo->itemsize || (pinfo->itemsize > 8 && pinfo->dtype != B2ND_DTYPE_COMPLEX128) ||
+      !pinfo->itemsize || (pinfo->itemsize > 8 && pinfo->dtype != B2ND_DTYPE_COMPLEX128 &&
+                           pinfo->dtype != B2ND_DTYPE_STRING && pinfo->dtype != B2ND_DTYPE_BYTES) ||
       api_array_meta(arr, &got, &dummy) != B2ND_EXEC_SUCCESS ||
       got.dtype != pinfo->dtype || got.itemsize != pinfo->itemsize ||
       (arr->sc->frame && ((const blosc2_frame_s *)arr->sc->frame)->schunk != arr->sc) ||
@@ -2328,21 +3186,181 @@ static bool api_admit_sink_array_metadata(const b2nd_array_t *arr, const b2nd_pl
   }
   blosc2_cparams cparams;
   if (blosc2_ctx_get_cparams(arr->sc->cctx, &cparams) < 0 || cparams.prefilter != NULL ||
-      cparams.use_dict != 0 || cparams.compcode > BLOSC_ZSTD) {
+      cparams.use_dict != 0 || cparams.compcode >= BLOSC_LAST_CODEC) {
     return false;
   }
   for (size_t f = 0; f < BLOSC2_MAX_FILTERS; f++) {
-    if (cparams.filters[f] > BLOSC_DELTA) {
+    if (!b2nd_compute_filter(cparams.filters[f])) {
       return false;
     }
   }
   return true;
 }
 
-static bool api_array_may_alias(const b2nd_array_t *input, const b2nd_array_t *output) {
+bool b2nd_array_may_alias(const b2nd_array_t *input, const b2nd_array_t *output) {
   return input->sc == output->sc ||
          frame_storage_may_alias((const blosc2_frame_s *)input->sc->frame,
                                  (const blosc2_frame_s *)output->sc->frame);
+}
+
+int b2nd_store_view(const b2nd_view_t *v, b2nd_array_t *array, b2nd_gather_fn read,
+                    bool flat_chunks, b2nd_array_t *out, size_t cache_bytes, size_t *decodes,
+                    unsigned *cast_flags) {
+  if (decodes) *decodes = 0;
+  if (cast_flags) *cast_flags = 0;
+  if (!v || !out || !out->sc ||
+      v->ndim != (size_t)out->ndim || v->ndim > B2ND_MAX_DIM || out->sc->typesize <= 0 ||
+      (array && (!array->sc || read || b2nd_array_may_alias(array, out))))
+    return BLOSC2_ERROR_INVALID_PARAM;
+  bound_view bound = {.view = *v};
+  if (!bound_layout(&bound, array) || bound.items != (uint64_t)out->nitems)
+    return BLOSC2_ERROR_INVALID_PARAM;
+  size_t width = v->itemsize, record = array ? bound.record : width;
+  size_t dest = (size_t)out->sc->typesize, widest = width > dest ? width : dest;
+  bool native = true, cast = v->dtype != B2ND_DTYPE_BYTES;
+  char from = 0, to = 0;
+  if (cast) {
+    b2nd_storage_width(v->dtype, &from);
+    const char *dt = out->dtype;
+    if (dt && dt[0] && ((dest == 2 && !strcmp(dt+1, "f2")) ||
+        (sizeof(long double) == 16 && ((dest == 16 && !strcmp(dt+1, "f16")) ||
+                                      (dest == 32 && !strcmp(dt+1, "c32")))))) {
+      uint16_t one = 1;
+      if (dt[0] != '=' && dt[0] != '<' && dt[0] != '>') return BLOSC2_ERROR_INVALID_PARAM;
+      native = dt[0] == '=' || dt[0] == (*(uint8_t *)&one ? '<' : '>');
+      to = dt[1];
+    } else {
+      me_dtype type = ME_AUTO;
+      if (!b2nd_storage_dtype(dt, dest, &type, &native) || !b2nd_numeric_width(type))
+        return BLOSC2_ERROR_INVALID_PARAM;
+      to = b2nd_numeric_kinds[type];
+    }
+  } else if (width != dest || v->byte_order) return BLOSC2_ERROR_INVALID_PARAM;
+  if (read && v->offset % record) return BLOSC2_ERROR_INVALID_PARAM;
+  bool aligned = array && bound.linear && array->ndim == out->ndim && width == record &&
+                 !flat_chunks && !v->offset && !v->byte_order && out->ndim;
+  int64_t grid[B2ND_MAX_DIM], start[B2ND_MAX_DIM], stop[B2ND_MAX_DIM], shape[B2ND_MAX_DIM];
+  size_t chunks = 1, max_items = 1;
+  for (int d = 0; d < out->ndim; ++d) {
+    if (v->shape[d] != out->shape[d] || (read && v->strides[d] % (int64_t)record))
+      return BLOSC2_ERROR_INVALID_PARAM;
+    if (!bound.items) continue;
+    if (out->chunkshape[d] <= 0 || out->blockshape[d] <= 0) return BLOSC2_ERROR_INVALID_PARAM;
+    grid[d] = 1 + (out->shape[d]-1) / out->chunkshape[d];
+    if (aligned && (array->shape[d] != out->shape[d] || array->chunkshape[d] != out->chunkshape[d] ||
+                    array->blockshape[d] != out->blockshape[d] || out->chunkshape[d] % out->blockshape[d]))
+      aligned = false;
+    chunks *= (size_t)grid[d];
+    max_items *= (size_t)(out->shape[d] < out->chunkshape[d] ? out->shape[d] : out->chunkshape[d]);
+  }
+  if (!bound.items) return 0;
+  if (flat_chunks && v->ndim) {
+    /* A flat span can cross row boundaries only in a single-stride view. */
+    int64_t step = v->strides[v->ndim - 1];
+    size_t items = 1;
+    uint64_t last;
+    if (!view_add64(v->offset, step, bound.items - 1, &last)) return BLOSC2_ERROR_INVALID_PARAM;
+    for (size_t d = v->ndim; d-- > 0;) {
+      if (v->shape[d] > 1 &&
+          ((step < 0) != (v->strides[d] < 0) ||
+           (uint64_t)v->strides[d] != items * (uint64_t)step))
+        return BLOSC2_ERROR_INVALID_PARAM;
+      items *= (size_t)v->shape[d];
+    }
+  }
+  if (chunks != (uint64_t)out->sc->nchunks || max_items > BLOSC2_MAX_BUFFERSIZE / widest)
+    return BLOSC2_ERROR_INVALID_PARAM;
+  b2nd_field_reader_t *reader = NULL;
+  if (array) {
+    int rc = b2nd_field_reader_open_bulk(array, v->offset % record, width, cache_bytes, &reader);
+    if (rc < 0) return rc;
+  }
+  uint8_t *buffer = malloc(max_items * widest);
+  size_t direct = 0;
+  int rc = buffer ? 0 : BLOSC2_ERROR_MEMORY_ALLOC;
+  for (size_t chunk = 0; rc >= 0 && chunk < chunks; chunk++) {
+    size_t index = chunk, n = 1, stride = 1, first = 0;
+    bool dense = cast && !array && !read && !flat_chunks && !bound.swap;
+    uint64_t base = v->offset;
+    for (int d = out->ndim; d-- > 0;) {
+      start[d] = (int64_t)(index % grid[d]) * out->chunkshape[d];
+      index /= grid[d];
+      int64_t left = out->shape[d] - start[d];
+      shape[d] = left < out->chunkshape[d] ? left : out->chunkshape[d];
+      stop[d] = start[d] + shape[d];
+      base += (uint64_t)start[d] * (uint64_t)v->strides[d];
+      first += (size_t)start[d] * stride;
+      stride *= (size_t)out->shape[d];
+      if (shape[d] > 1 && (uint64_t)v->strides[d] != n * width) dense = false;
+      n *= (size_t)shape[d];
+    }
+    /* Matching full chunks can stay in physical block order during a cast. */
+    bool packed = aligned && n * width == (size_t)array->sc->chunksize &&
+                  n * dest == (size_t)out->sc->chunksize;
+    if (packed) {
+      int bytes = blosc2_schunk_decompress_chunk(array->sc, (int64_t)chunk, buffer, (int32_t)(n * width));
+      if (bytes != (int)(n * width)) {
+        rc = bytes < 0 ? bytes : BLOSC2_ERROR_DATA;
+        break;
+      }
+      direct++;
+    }
+    /* Each span has constant stride along the innermost axis. */
+    size_t row = flat_chunks ? n : out->ndim ? (size_t)shape[out->ndim - 1] : 1;
+    uint64_t step = out->ndim ? (uint64_t)v->strides[out->ndim - 1] : width;
+    for (size_t i = 0; !dense && !packed && i < n && rc >= 0; i += row) {
+      uint64_t off = flat_chunks ? v->offset + first * step : base;
+      size_t pos = i / row;
+      for (int d = out->ndim - 1; d-- > 0;) {
+        off += (pos % (size_t)shape[d]) * (uint64_t)v->strides[d];
+        pos /= (size_t)shape[d];
+      }
+      if (!read && (!out->ndim || v->strides[out->ndim-1] >= 0)) {
+        if (reader)
+          rc = b2nd_field_reader_read_span(reader, (size_t)(off / record), (size_t)(step / record),
+                                           row, buffer + i*width, row*width);
+        else
+          b2nd_copy_strided(buffer + i*width, width, (const uint8_t *)v->base + (size_t)off, (size_t)step, row, width);
+        continue;
+      }
+      for (size_t j = 0; rc >= 0 && j < row;) {
+        size_t offsets[512], count = row-j > 512 ? 512 : row-j;
+        uint8_t *dst = buffer + (i+j)*width;
+        for (size_t k = 0; k < count; k++, off += step) {
+          if (reader || read) offsets[k] = (size_t)(off / record);
+          else memcpy(dst + k*width, (const uint8_t *)v->base + (size_t)off, width);
+        }
+        if (reader) rc = b2nd_field_reader_read(reader, offsets, count, dst, count*width);
+        if (read && read((void *)v->base, offsets, count, dst, count*width)) rc = BLOSC2_ERROR_FAILURE;
+        j += count;
+      }
+    }
+    if (rc < 0) break;
+    if (cast) {
+      me_fp_scope scope;
+      me_fp_status fp;
+      if (me_fp_scope_begin(&scope, &fp, NULL) != ME_SUCCESS) { rc = BLOSC2_ERROR_FAILURE; break; }
+      unsigned flags = 0;
+      const uint8_t *input = dense ? (const uint8_t *)v->base + base : NULL;
+      if (!input || !b2nd_cast_numeric(input, buffer, n, from, (int)width, to, (int)dest)) {
+        if (input) memcpy(buffer, input, n * width);
+        flags = b2nd_convert_panel(buffer, n, from, (int)width, bound.swap, to, (int)dest, false);
+      }
+      if (me_fp_scope_end(&scope, NULL) != ME_SUCCESS) { rc = BLOSC2_ERROR_FAILURE; break; }
+      if (cast_flags) *cast_flags |= flags | fp.flags;
+      if (!native) b2nd_convert_panel(buffer, n, to, (int)dest, true, to, (int)dest, false);
+    }
+    if (packed) {
+      int64_t result = blosc2_schunk_update_buffer(out->sc, (int64_t)chunk, buffer, (int32_t)(n*dest));
+      if (result < 0) rc = (int)result;
+    } else {
+      rc = b2nd_set_slice_cbuffer(buffer, shape, (int64_t)(n*dest), start, stop, out);
+    }
+  }
+  free(buffer);
+  if (decodes && reader) *decodes = direct + b2nd_field_reader_decodes(reader);
+  b2nd_field_reader_free(reader);
+  return rc;
 }
 
 static int api_stream_scan_axis(const b2nd_array_t *array, const b2nd_plan_info_t *plan) {
@@ -2384,10 +3402,162 @@ static size_t api_stream_output_bytes(const b2nd_array_t *array, const b2nd_plan
   return chunk_workspace + prefixes * sizeof(uint64_t);
 }
 
-static bool api_memory_overlap(const void *a, size_t na, const void *b, size_t nb) {
-  if (!na || !nb) return false;
-  uintptr_t x = (uintptr_t)a, y = (uintptr_t)b;
-  return x <= y ? y - x < na : x - y < nb;
+int b2nd_argsort_records(const b2nd_view_t *v, const size_t *offsets, const b2nd_exec_dtype_t *types,
+                         size_t nkeys, int64_t *positions, size_t capacity, size_t budget) {
+  if (!v || !v->ndim || !nkeys || !offsets || !types || nkeys > SIZE_MAX / sizeof(*offsets) ||
+      nkeys > SIZE_MAX / sizeof(*types)) return BLOSC2_ERROR_INVALID_PARAM;
+  bound_view bound = {.view = *v};
+  bound.view.dtype = B2ND_DTYPE_BYTES;
+  if (!bound_layout(&bound, NULL) || (bound.items && !positions) || bound.items > capacity / 8 ||
+      b2nd_memory_overlap(positions, bound.items * 8, v->base, v->capacity) ||
+      b2nd_memory_overlap(positions, bound.items * 8, v, sizeof(*v)) ||
+      b2nd_memory_overlap(positions, bound.items * 8, offsets, nkeys * sizeof(*offsets)) ||
+      b2nd_memory_overlap(positions, bound.items * 8, types, nkeys * sizeof(*types)))
+    return BLOSC2_ERROR_INVALID_PARAM;
+  size_t widest = 0;
+  for (size_t k = 0; k < nkeys; k++) {
+    size_t width = sort_width(types[k]);
+    if (!width || offsets[k] > v->itemsize || width > v->itemsize - offsets[k])
+      return BLOSC2_ERROR_INVALID_PARAM;
+    if (width > widest) widest = width;
+  }
+  if (!bound.items) return 0;
+  size_t last = v->ndim-1, cols = (size_t)v->shape[last];
+  int64_t stride = v->strides[last];
+  size_t step = (size_t)(stride < 0 ? 0 - (uint64_t)stride : (uint64_t)stride);
+  bool direct = nkeys == 1 && stride >= 0 && step == widest;
+  size_t per = 16 + (direct ? 0 : widest);
+  if (cols > budget / per) return BLOSC2_ERROR_INVALID_PARAM;
+  int64_t *scratch = malloc(cols * per);
+  if (!scratch) return BLOSC2_ERROR_MEMORY_ALLOC;
+  row_sort_job job = {.offsets=offsets, .types=types, .nkeys=nkeys, .width=step, .cols=cols, .stop=1,
+                      .scratch=scratch, .field=direct ? NULL : (uint8_t *)(scratch + 2*cols),
+                      .reversed=stride < 0};
+  for (size_t row = 0; row < bound.items/cols; row++) {
+    uint64_t offset = v->offset;
+    size_t pos = row;
+    for (size_t d = last; d-- > 0;) {
+      offset += pos % (size_t)v->shape[d] * (uint64_t)v->strides[d];
+      pos /= (size_t)v->shape[d];
+    }
+    job.values = (const uint8_t *)v->base + (size_t)offset;
+    job.positions = positions + row*cols;
+    sort_rows(&job);
+    if (job.rc) break;
+  }
+  free(scratch);
+  return job.rc;
+}
+
+static void reverse_positions(int64_t *order, size_t n) {
+  for (size_t i = 0; i < n/2; ++i) {
+    int64_t tmp = order[i];
+    order[i] = order[n-1-i];
+    order[n-1-i] = tmp;
+  }
+}
+
+int b2nd_argsort_views(const b2nd_view_t *keys, const uint8_t *descending, size_t nkeys,
+                       int64_t *positions, size_t capacity, size_t budget) {
+  if (!keys || !nkeys || keys[0].shape[0] < 0 || (uint64_t)keys[0].shape[0] > budget / 16 ||
+      nkeys > SIZE_MAX / sizeof(*keys)) return BLOSC2_ERROR_INVALID_PARAM;
+  size_t n = (size_t)keys[0].shape[0];
+  if ((n && !positions) || capacity < n * 8 ||
+      b2nd_memory_overlap(positions, n * 8, keys, nkeys * sizeof(*keys)) ||
+      (descending && b2nd_memory_overlap(positions, n * 8, descending, nkeys))) return BLOSC2_ERROR_INVALID_PARAM;
+  for (size_t i = 0; i < nkeys; ++i) {
+    const b2nd_view_t *v = keys + i;
+    bound_view bound = {.view = *v};
+    bound.view.dtype = B2ND_DTYPE_BYTES;
+    if (v->ndim != 1 || v->shape[0] != keys[0].shape[0] || v->byte_order ||
+        (n > 1 && (v->strides[0] < 0 || (uint64_t)v->strides[0] != v->itemsize)) ||
+        !bound_layout(&bound, NULL) || b2nd_memory_overlap(positions, n * 8, v->base, v->capacity) ||
+        (v->dtype == B2ND_DTYPE_STRING ? v->itemsize % 4 != 0 :
+         v->dtype != B2ND_DTYPE_BYTES && sort_width(v->dtype) != v->itemsize))
+      return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (!n) return 0;
+  int64_t *scratch = malloc(n * 16);
+  if (!scratch) return BLOSC2_ERROR_MEMORY_ALLOC;
+  uint64_t *codes = (uint64_t *)(scratch + n);
+  for (size_t i = 0; i < n; ++i) positions[i] = (int64_t)i;
+  int rc = 0;
+  for (size_t k = nkeys; k-- > 0;) {
+    const b2nd_view_t *v = keys + k;
+    const void *values = (const uint8_t *)v->base + v->offset;
+    bool desc = descending && descending[k];
+    b2nd_exec_dtype_t type = v->dtype;
+    /* Reversing both before and after a stable pass preserves tie order. */
+    if (desc) reverse_positions(positions, n);
+    if (desc && type == B2ND_SORT_FLOAT16) type = B2ND_SORT_FLOAT16_NAN_FIRST;
+    bool ok;
+    if (type == B2ND_DTYPE_STRING || type == B2ND_DTYPE_BYTES) {
+#if ME_ARGSORT_REFINE_API >= 2
+      ok = me_argsort_refine_text(values, n, v->itemsize, type == B2ND_DTYPE_STRING ? 4 : 1, positions, scratch);
+#else
+      rc = BLOSC2_ERROR_NOT_FOUND;
+      break;
+#endif
+    } else {
+      ok = refine_key(type, values, n, positions, scratch, codes);
+    }
+    if (desc) {
+      reverse_positions(positions, n);
+      if (type == B2ND_SORT_LONGDOUBLE)
+        ok = ok && refine_key(B2ND_SORT_ISNAN_LONGDOUBLE, values, n, positions, scratch, codes);
+      else if (type == B2ND_DTYPE_FLOAT32 || type == B2ND_DTYPE_FLOAT64)
+        ok = ok && refine_key(type == B2ND_DTYPE_FLOAT32 ? B2ND_SORT_ISNAN32 : B2ND_SORT_ISNAN64,
+                              values, n, positions, scratch, codes);
+    }
+    if (!ok) { rc = BLOSC2_ERROR_INVALID_PARAM; break; }
+  }
+  free(scratch);
+  return rc;
+}
+
+int b2nd_cast_view(const b2nd_view_t *v, b2nd_exec_dtype_t type, size_t dest,
+                   void *dst, size_t capacity, unsigned *cast_flags) {
+  if (cast_flags) *cast_flags = 0;
+  char from, to;
+  if (!v || !dest || !b2nd_storage_width(v->dtype, &from) ||
+      (dest != b2nd_storage_width(type, &to) && !(dest == 2 && type == B2ND_DTYPE_FLOAT32)))
+    return BLOSC2_ERROR_INVALID_PARAM;
+  bound_view bound = {.view = *v};
+  if (!bound_layout(&bound, NULL) || bound.items > capacity / dest ||
+      (bound.items && !dst) || b2nd_memory_overlap(dst, capacity, v->base, v->capacity))
+    return BLOSC2_ERROR_INVALID_PARAM;
+  size_t width = bound.half ? 4 : v->itemsize;
+  bool contiguous = !bound.swap && !bound.half;
+  for (size_t d = v->ndim, stride = width; d-- > 0; stride *= (size_t)v->shape[d])
+    if (v->shape[d] > 1 && (uint64_t)v->strides[d] != stride) contiguous = false;
+  unsigned flags = 0;
+  me_fp_scope scope;
+  me_fp_status fp;
+  if (me_fp_scope_begin(&scope, &fp, NULL) != ME_SUCCESS) return BLOSC2_ERROR_FAILURE;
+  int rc = 0;
+  bool converted = bound.items && contiguous && b2nd_cast_numeric((const uint8_t *)v->base + v->offset,
+      dst, bound.items, from, (int)width, to, (int)dest);
+  for (size_t i = 0; !converted && i < bound.items;) {
+    uint8_t panel[256 * 2 * sizeof(long double)];
+    size_t n = bound.items - i > 256 ? 256 : bound.items - i;
+    if (contiguous) {
+      memcpy(panel, (const uint8_t *)v->base + v->offset + i * width, n * width);
+    } else {
+      size_t indices[256];
+      for (size_t j = 0; j < n; j++) indices[j] = i + j;
+      if (read_bound_view(&bound, indices, n, panel, sizeof(panel), NULL)) {
+        rc = BLOSC2_ERROR_FAILURE;
+        break;
+      }
+    }
+    flags |= b2nd_convert_panel(panel, n, from, (int)width, false,
+                                to, (int)dest, false);
+    memcpy((uint8_t *)dst + i * dest, panel, n * dest);
+    i += n;
+  }
+  if (me_fp_scope_end(&scope, NULL) != ME_SUCCESS) return BLOSC2_ERROR_FAILURE;
+  if (cast_flags) *cast_flags = flags | fp.flags;
+  return rc;
 }
 
 static bool api_sink_view_overlap(const b2nd_array_t *array, const void *base, size_t bytes) {
@@ -2396,19 +3566,43 @@ static bool api_sink_view_overlap(const b2nd_array_t *array, const void *base, s
     const blosc2_frame_s *frame = (const blosc2_frame_s *)array->sc->frame;
     return frame->cframe && frame->len > 0 &&
         ((uint64_t)frame->len > SIZE_MAX ||
-         api_memory_overlap(base, bytes, frame->cframe, (size_t)frame->len));
+         b2nd_memory_overlap(base, bytes, frame->cframe, (size_t)frame->len));
   }
   if (!array->sc->data && array->sc->nchunks) return true;
   for (int64_t i = 0; i < array->sc->nchunks; i++) {
     int32_t nbytes, cbytes, blocksize;
     const void *chunk = array->sc->data[i];
     if (!chunk || blosc2_cbuffer_sizes(chunk, &nbytes, &cbytes, &blocksize) < 0 || cbytes <= 0 ||
-        api_memory_overlap(base, bytes, chunk, (size_t)cbytes)) return true;
+        b2nd_memory_overlap(base, bytes, chunk, (size_t)cbytes)) return true;
   }
   return false;
 }
 
+static bool partition_destination(b2nd_array_t *out, const b2nd_plan_info_t *plan,
+                                  const b2nd_schedule_info_t *s, const b2nd_array_t *const *arrays,
+                                  const b2nd_exec_view *views, size_t ninputs) {
+  b2nd_exec_input_meta_t meta;
+  b2nd_exec_error_t error = B2ND_EXEC_ERROR_INITIALIZER;
+  if (api_array_meta(out, &meta, &error) != B2ND_EXEC_SUCCESS ||
+      meta.dtype != plan->dtype || meta.itemsize != plan->itemsize || !out->sc->cctx ||
+      (uint64_t)out->nitems != s->output_items) return false;
+  /* Indexing can drop or insert singleton axes without changing row order. */
+  size_t d = 0;
+  for (size_t j = 0; j < meta.ndim; ++j) {
+    if (meta.shape[j] == 1) continue;
+    while (d < s->output_ndim && s->output_shape[d] == 1) ++d;
+    if (d == s->output_ndim || s->output_shape[d++] != meta.shape[j]) return false;
+  }
+  while (d < s->output_ndim) if (s->output_shape[d++] != 1) return false;
+  for (size_t i = 0; i < ninputs; ++i) {
+    if ((arrays[i] && (!arrays[i]->sc || b2nd_array_may_alias(arrays[i], out))) ||
+        api_sink_view_overlap(out, views[i].base, views[i].capacity)) return false;
+  }
+  return true;
+}
+
 static bool api_view_matches_meta(const b2nd_view_t *v, const b2nd_exec_input_meta *expected) {
+  if (v->offset > v->capacity) return false;
   if (v->dtype != B2ND_DTYPE_AUTO) {
     me_dtype dt = ME_AUTO;
     if (!api_to_me_dtype(v->dtype, &dt) || dt != expected->dtype) {
@@ -2436,7 +3630,7 @@ static void api_fill_native_view(const b2nd_view_t *src, b2nd_exec_view *dst) {
   dst->struct_size = sizeof(*dst);
   dst->base = src->base;
   dst->capacity = src->capacity;
-  dst->offset = src->offset;
+  dst->offset = (size_t)src->offset;
   memcpy(dst->strides, src->strides, sizeof(dst->strides));
   dst->byte_order = (unsigned)src->byte_order;
 }
@@ -2588,7 +3782,9 @@ b2nd_exec_status_t b2nd_schedule_admit(const b2nd_schedule_t *schedule,
     if (mst != ME_SUCCESS) {
       return api_from_me_error(error, mst, &me_err, UINT32_MAX, SIZE_MAX);
     }
-    if (native_adm && output) {
+    if (native_adm && output && out_op.kind == B2ND_OUTPUT_ARRAY) {
+      native_adm = partition_destination(out_op.as.array, &pinfo, &sinfo, arrays, views, ninputs);
+    } else if (native_adm && output) {
       me_mut_buffer unused = {0};
       if (out_op.kind != B2ND_OUTPUT_VIEW || out_op.as.view.allow_alias ||
           !api_view_contiguous_mut_buffer(&out_op.as.view, sinfo.output_ndim,
@@ -2662,7 +3858,7 @@ b2nd_exec_status_t b2nd_schedule_admit(const b2nd_schedule_t *schedule,
   }
   if (output) {
     if (out_op.kind == B2ND_OUTPUT_ARRAY) {
-      if (schedule->is_staged || has_source || !pinfo.ninputs ||
+      if (schedule->is_staged || !pinfo.ninputs ||
           !api_admit_sink_array_metadata(out_op.as.array, &pinfo, &sinfo)) {
         return B2ND_EXEC_SUCCESS;
       }
@@ -2674,7 +3870,7 @@ b2nd_exec_status_t b2nd_schedule_admit(const b2nd_schedule_t *schedule,
       }
       for (size_t i = 0; i < ninputs; i++) {
         if (ops[i].kind == B2ND_OPERAND_ARRAY &&
-            api_array_may_alias(ops[i].as.array, out_op.as.array)) {
+            b2nd_array_may_alias(ops[i].as.array, out_op.as.array)) {
           return B2ND_EXEC_SUCCESS;
         }
         if (streaming && ops[i].kind == B2ND_OPERAND_VIEW &&
@@ -2722,6 +3918,8 @@ static void api_fill_report_exec(b2nd_exec_report_t *dst, const b2nd_exec_report
   dst->complex_map_ops = src->complex_map_ops;
   dst->complex_map_flags = src->complex_map_flags;
   dst->mean_divide_flags = src->mean_divide_flags;
+  dst->empty_statistic = src->empty_statistic;
+  dst->invalid_dof = src->invalid_dof;
   dst->cast_flags = src->cast_flags;
   dst->scan_arithmetic_flags = src->scan_arithmetic_flags;
   dst->cast_invalid = src->cast_invalid;
@@ -2892,7 +4090,7 @@ static me_status api_stream_write(void *context, size_t offset, size_t count,
       size_t item = stream->item + pos % b * stream->item_stride;
       size_t run = b - pos % b;
       if (run > count - i) run = count - i;
-      b2nd_exec_copy_strided(stream->buffer + (block * block_items + item) * stream->width,
+      b2nd_copy_strided(stream->buffer + (block * block_items + item) * stream->width,
           stream->item_stride * stream->width, source + i * stream->width, stream->width, run, stream->width);
       i += run;
     }
@@ -2957,7 +4155,7 @@ static me_status api_stream_reduction(const b2nd_schedule_t *schedule,
     return api_stream_error(error, ME_ERR_INVALID_ARG, "Compressed output chunk budget exceeded");
   }
   for (size_t i = 0; i < ninputs; i++) {
-    if ((arrays[i] && api_array_may_alias(arrays[i], output)) ||
+    if ((arrays[i] && b2nd_array_may_alias(arrays[i], output)) ||
         api_sink_view_overlap(output, views[i].base, views[i].capacity)) {
       return api_stream_error(error, ME_ERR_UNSUPPORTED, "Aliased compressed streaming output");
     }
@@ -3026,6 +4224,8 @@ static void api_fill_report_staged(b2nd_exec_report_t *dst,
   for (size_t s = 0; s < src->entered_stages && s < nstages; s++) {
     const b2nd_exec_callback_report *sr = &src->stages[s];
     dst->mean_divide_flags |= sr->execution.mean_divide_flags;
+    dst->empty_statistic |= sr->execution.empty_statistic;
+    dst->invalid_dof |= sr->execution.invalid_dof;
     dst->cast_flags |= sr->execution.cast_flags;
     dst->scan_arithmetic_flags |= sr->execution.scan_arithmetic_flags;
     dst->cast_invalid |= sr->execution.cast_invalid;
@@ -3162,6 +4362,13 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
     return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                          "Invalid output descriptor");
   }
+  if ((options && options->struct_size > B2ND_RUN_OPTIONS_V1_SIZE && options->struct_size < sizeof(ropts)) ||
+      (!ropts.candidate_blocks && (ropts.prune_chunks || ropts.candidate_count)) ||
+      (ropts.candidate_blocks && (out_op.kind != B2ND_OUTPUT_ARRAY || sinfo.output_ndim != 1 ||
+          !ninputs || pinfo.reduction || schedule->is_staged || schedule->is_partition))) {
+    return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
+                         "Invalid candidate block mask for this output");
+  }
 
   const b2nd_array_t *arrays[B2ND_EXEC_MAX_INPUTS] = {NULL};
   b2nd_exec_view views[B2ND_EXEC_MAX_INPUTS] = {{0}};
@@ -3247,7 +4454,7 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
     if (!useful) useful = 1;
     if (useful > 32) useful = 32;
     bool parallel = pinfo.partitionable || b2nd_exec_schedule_groups_partitionable(schedule->single) ||
-        (sinfo.pairwise_sum && !pinfo.has_where && !pinfo.has_axes);
+        (sinfo.pairwise_sum && !pinfo.has_where && (!pinfo.has_axes || pinfo.naxes == sinfo.ndim));
     if (sinfo.pairwise_sum) {
       /* Preserve fixed leaves when an operand needs broadcast traversal. */
       for (size_t i = 0; i < ninputs; i++) {
@@ -3261,7 +4468,8 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
     if (ropts.workers > useful) ropts.workers = useful;
   }
 
-  b2nd_exec_jobs jobs = {sizeof(jobs), ropts.workers, 0};
+  b2nd_exec_jobs jobs = {sizeof(jobs), ropts.workers, SIZE_MAX, ropts.candidate_blocks,
+                         ropts.candidate_count, ropts.prune_chunks};
   if (ropts.has_worker_scratch) {
     jobs.max_worker_scratch = ropts.max_worker_scratch;
   } else if (ropts.workers > 1) {
@@ -3269,7 +4477,7 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
         ? ropts.max_gather_bytes : ((size_t)64 * 1024 * 1024);
   }
   const b2nd_exec_jobs *jobs_ptr =
-      (ropts.workers > 1 || ropts.has_worker_scratch) ? &jobs : NULL;
+      (ropts.workers > 1 || ropts.has_worker_scratch || ropts.candidate_blocks) ? &jobs : NULL;
 
   me_error me_err = {0};
   me_status mst = ME_SUCCESS;
@@ -3277,26 +4485,46 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
   size_t err_stage = SIZE_MAX;
 
   if (schedule->is_partition) {
-    if (ropts.workers > 1) {
+    if (ropts.workers > 1 && out_op.kind != B2ND_OUTPUT_ARRAY) {
       return api_set_error(error, B2ND_EXEC_ERR_UNSUPPORTED, 0, 0, UINT32_MAX, SIZE_MAX,
                            "Multi-worker partition execution is not supported via this API");
     }
-    if (out_op.kind != B2ND_OUTPUT_VIEW || out_op.as.view.allow_alias) {
-      return api_set_error(error, B2ND_EXEC_ERR_UNSUPPORTED, 0, 0, UINT32_MAX, SIZE_MAX,
-                           "Partition execution requires a non-aliased output view");
-    }
     me_mut_buffer out_buf = {0};
-    if (!api_view_contiguous_mut_buffer(&out_op.as.view, sinfo.output_ndim, sinfo.output_shape,
-                                        sinfo.output_items, pinfo.itemsize, &out_buf)) {
+    b2nd_array_t *target = NULL;
+    if (out_op.kind == B2ND_OUTPUT_ARRAY) {
+      target = out_op.as.array;
+      if (ropts.raise_mask || !partition_destination(target, &pinfo, &sinfo, arrays, views, ninputs))
+        return api_set_error(error, B2ND_EXEC_ERR_UNSUPPORTED, 0, 0, UINT32_MAX, SIZE_MAX,
+                             "Invalid or aliased compressed partition output");
+    } else if (out_op.kind != B2ND_OUTPUT_VIEW || out_op.as.view.allow_alias) {
+      return api_set_error(error, B2ND_EXEC_ERR_UNSUPPORTED, 0, 0, UINT32_MAX, SIZE_MAX,
+                           "Partition execution requires non-aliased output");
+    } else if (!api_view_contiguous_mut_buffer(&out_op.as.view, sinfo.output_ndim, sinfo.output_shape,
+                                               sinfo.output_items, pinfo.itemsize, &out_buf)) {
       return api_set_error(error, B2ND_EXEC_ERR_INVALID_ARG, 0, 0, UINT32_MAX, SIZE_MAX,
                            "Partition output must be contiguous with matching extent");
     }
     b2nd_exec_storage_report srep = {0};
-    mst = b2nd_exec_execute_partitions(
-        schedule->single, has_array ? arrays : NULL, has_view ? views : NULL,
-        has_source ? sources : NULL, ninputs, out_buf, ropts.raise_mask,
-        ropts.max_decode_bytes, ropts.max_gather_bytes, &srep, &me_err);
+    if (target && !has_source && sinfo.output_items && pinfo.itemsize <= UINT8_MAX &&
+        pinfo.cardinality == B2ND_CARDINALITY_ELEMENTWISE &&
+        b2nd_exec_matches_partitions(schedule->single, target) &&
+        api_admit_sink_array_metadata(target, &pinfo, &sinfo) &&
+        (size_t)target->sc->chunksize <= ropts.max_output_bytes) {
+      mst = b2nd_exec_sink_array(schedule->single, arrays, has_view ? views : NULL, NULL, ninputs,
+                                 target, 0, ropts.max_decode_bytes, ropts.max_gather_bytes,
+                                 jobs_ptr, &srep, &me_err);
+    } else {
+      mst = b2nd_exec_execute_partitions(
+          schedule->single, has_array ? arrays : NULL, has_view ? views : NULL,
+          has_source ? sources : NULL, ninputs, out_buf, target, ropts.max_output_bytes, ropts.raise_mask,
+          ropts.max_decode_bytes, ropts.max_gather_bytes, &srep, &me_err);
+    }
     api_fill_report_storage(&local_rep, &srep);
+    local_rep.output_buffer_bytes = srep.output_buffer_bytes;
+    local_rep.write_calls = srep.write_calls;
+    local_rep.written_bytes = srep.written_bytes;
+    local_rep.write_items = srep.written_bytes / pinfo.itemsize;
+    local_rep.max_write_items = srep.output_buffer_bytes / pinfo.itemsize;
   } else if (schedule->is_staged) {
     if (ropts.workers > 1) {
       return api_set_error(error, B2ND_EXEC_ERR_UNSUPPORTED, 0, 0, UINT32_MAX, SIZE_MAX,
@@ -3362,15 +4590,15 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
     free(temporary);
     if (report) api_copy_out(&local_rep, sizeof(local_rep), B2ND_EXEC_REPORT_V1_SIZE, report, report->struct_size);
     return st;
-  } else if (has_array) {
-    if (has_source) {
+  } else if (has_array || (has_source && out_op.kind == B2ND_OUTPUT_ARRAY)) {
+    if (has_array && has_source) {
       return api_set_error(error, B2ND_EXEC_ERR_UNSUPPORTED, 0, 0, UINT32_MAX, SIZE_MAX,
                            "Mixing compressed arrays and source callbacks is not admitted");
     }
     b2nd_exec_storage_report srep = {0};
     if (out_op.kind == B2ND_OUTPUT_ARRAY) {
-      mst = b2nd_exec_sink_prefilter(
-          schedule->single, arrays, has_view ? views : NULL, ninputs, out_op.as.array,
+      mst = b2nd_exec_sink_array(
+          schedule->single, arrays, has_view ? views : NULL, has_source ? sources : NULL, ninputs, out_op.as.array,
           ropts.raise_mask, ropts.max_decode_bytes, ropts.max_gather_bytes,
           jobs_ptr, &srep, &me_err);
     } else if (out_op.kind == B2ND_OUTPUT_VIEW && !out_op.as.view.allow_alias) {
@@ -3430,8 +4658,8 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
   } else if (out_op.kind == B2ND_OUTPUT_ARRAY) {
     if (ninputs > 0) {
       b2nd_exec_storage_report srep = {0};
-      mst = b2nd_exec_sink_prefilter(
-          schedule->single, arrays, views, ninputs, out_op.as.array,
+      mst = b2nd_exec_sink_array(
+          schedule->single, arrays, views, NULL, ninputs, out_op.as.array,
           ropts.raise_mask, ropts.max_decode_bytes, ropts.max_gather_bytes,
           jobs_ptr, &srep, &me_err);
       api_fill_report_storage(&local_rep, &srep);
@@ -3509,7 +4737,11 @@ static bool api_numpy_dtype_str(b2nd_exec_dtype_t dtype, size_t itemsize,
     case B2ND_DTYPE_FLOAT64: snprintf(buf, buf_cap, "%cf8", host); return true;
     case B2ND_DTYPE_COMPLEX64: snprintf(buf, buf_cap, "%cc8", host); return true;
     case B2ND_DTYPE_COMPLEX128: snprintf(buf, buf_cap, "%cc16", host); return true;
-    case B2ND_DTYPE_STRING: snprintf(buf, buf_cap, "|S%zu", itemsize); return true;
+    case B2ND_DTYPE_BYTES: snprintf(buf, buf_cap, "|S%zu", itemsize); return true;
+    case B2ND_DTYPE_STRING:
+      if (itemsize % 4) return false;
+      snprintf(buf, buf_cap, "=U%zu", itemsize / 4);
+      return true;
     default: return false;
   }
 }
@@ -3533,11 +4765,11 @@ static b2nd_context_t *api_derive_out_ctx(const b2nd_array_t *const *inputs, siz
   cparams.prefilter = NULL;
   cparams.preparams = NULL;
   cparams.use_dict = 0;
-  if (cparams.compcode > BLOSC_ZSTD) {
+  if (cparams.compcode >= BLOSC_LAST_CODEC) {
     cparams.compcode = BLOSC2_CPARAMS_DEFAULTS.compcode;
   }
   for (size_t f = 0; f < BLOSC2_MAX_FILTERS; f++) {
-    if (cparams.filters[f] > BLOSC_DELTA) {
+    if (!b2nd_compute_filter(cparams.filters[f])) {
       memcpy(cparams.filters, BLOSC2_CPARAMS_DEFAULTS.filters, sizeof(cparams.filters));
       memcpy(cparams.filters_meta, BLOSC2_CPARAMS_DEFAULTS.filters_meta,
              sizeof(cparams.filters_meta));
@@ -3892,3 +5124,29 @@ b2nd_exec_status_t b2nd_eval_into(const char *source, const char *const *names,
 }
 
 #endif /* BLOSC2_HAVE_MINIEXPR */
+
+int64_t b2nd_candidate_segments(const uint8_t *mask, size_t count, size_t chunk,
+                                size_t length, size_t items, int64_t *ids, size_t capacity) {
+  if (!chunk || !length || (count && !mask) || items > (size_t)INT64_MAX) return BLOSC2_ERROR_INVALID_PARAM;
+  size_t cols = 1 + (chunk - 1) / length, rows = items ? 1 + (items - 1) / chunk : 0;
+  if (count % cols || count / cols != rows) return BLOSC2_ERROR_INVALID_PARAM;
+  size_t n = 0, previous = SIZE_MAX;
+  for (size_t k = 0; k < count; k++) {
+    if (!mask[k]) continue;
+    size_t base = k / cols * chunk, local = k % cols * length;
+    size_t extent = items - base < chunk ? items - base : chunk;
+    if (local >= extent) continue;
+    size_t span = extent - local < length ? extent - local : length;
+    size_t start = base + local, last = (start + span - 1) / length;
+    for (size_t id = start / length; id <= last; id++) {
+      if (id == previous) continue;
+      if (ids) {
+        if (n >= capacity) return BLOSC2_ERROR_INVALID_PARAM;
+        ids[n] = (int64_t)id;
+      }
+      previous = id;
+      n++;
+    }
+  }
+  return (int64_t)n;
+}

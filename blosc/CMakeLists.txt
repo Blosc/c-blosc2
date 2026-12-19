@@ -393,10 +393,15 @@ endforeach()
 if(BLOSC2_BUILD_COMPUTE)
     list(APPEND SOURCES
         blosc/b2nd-constructors.c
+        blosc/b2nd-random.c
+        blosc/b2nd-norm.c
+        blosc/b2nd-extended.c
+        blosc/b2nd-cast.c
         blosc/b2nd-matmul.c
         blosc/b2nd-matmul-float.c
         blosc/b2nd-blas.c
         blosc/b2nd-group.c
+        blosc/b2nd-index.c
         blosc/b2nd-exec.c
         blosc/b2nd-exec-storage.c
         blosc/b2nd-exec-launch.c
@@ -420,9 +425,9 @@ if(BLOSC2_BUILD_COMPUTE)
         file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/b2nd-shader.h" CONTENT "\"${shader}\"\n")
     endif()
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-        set_property(SOURCE b2nd-constructors.c APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
+        set_property(SOURCE b2nd-constructors.c b2nd-random.c b2nd-norm.c b2nd-extended.c APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
     elseif(MSVC)
-        set_property(SOURCE b2nd-constructors.c APPEND PROPERTY COMPILE_OPTIONS "/fp:precise")
+        set_property(SOURCE b2nd-constructors.c b2nd-random.c b2nd-norm.c b2nd-extended.c APPEND PROPERTY COMPILE_OPTIONS "/fp:precise")
     endif()
 endif()
 

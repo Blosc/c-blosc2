@@ -128,7 +128,7 @@ static void backend_contracts(bool require_jit) {
         assert(policy != ME_EXEC_INTERPRET || !info.has_jit);
         assert(policy != ME_EXEC_REQUIRE_JIT || info.has_jit);
         assert(b2nd_exec_specialize(plan, &meta, 1, 4, 32, &schedule, &error) == ME_SUCCESS);
-        b2nd_exec_jobs jobs = {sizeof(jobs), 3, 96};
+        b2nd_exec_jobs jobs = B2ND_EXEC_JOBS_INITIALIZER(3, 96);
         me_status exec_status = b2nd_exec_execute(schedule, &input, 1,
             (me_mut_buffer){&result, sizeof(result)}, 0, &jobs, &report, &error);
         if (exec_status != ME_SUCCESS) {
@@ -205,7 +205,7 @@ static void backend_contracts(bool require_jit) {
     assert(b2nd_exec_specialize(plan, &meta, 1, 2, 0, &schedule, &error) == ME_SUCCESS);
     uint8_t data[4] = {0}, output[4] = {55, 55, 55, 55};
     input = (me_buffer){data, sizeof(data)};
-    b2nd_exec_jobs jobs = {sizeof(jobs), 2, 0};
+    b2nd_exec_jobs jobs = B2ND_EXEC_JOBS_INITIALIZER(2, 0);
     assert(b2nd_exec_execute(schedule, &input, 1,
         (me_mut_buffer){output, sizeof(output)}, 0, &jobs, &report, &error) == ME_ERR_UNSUPPORTED);
     assert(!report.tasks && !report.tiles && !report.map_calls);
@@ -274,7 +274,7 @@ static void integer_sum_contract(void) {
             for (size_t workers = 1; workers <= 4; workers++) {
                 uint64_t output = 0;
                 me_buffer buffer = {values, sizeof(values)};
-                b2nd_exec_jobs jobs = {sizeof(jobs), workers, 16384};
+                b2nd_exec_jobs jobs = B2ND_EXEC_JOBS_INITIALIZER(workers, 16384);
                 b2nd_exec_report report;
                 assert(b2nd_exec_execute(schedule, &buffer, 1,
                     (me_mut_buffer){&output, narrow ? 4 : 8}, 0, &jobs, &report, &error) == ME_SUCCESS);
@@ -307,7 +307,7 @@ static void mean_contract(void) {
     me_buffer input = {values, sizeof(values)};
     for (size_t workers = 1; workers <= 4; workers++) {
         double output = 0;
-        b2nd_exec_jobs jobs = {sizeof(jobs), workers, 16384};
+        b2nd_exec_jobs jobs = B2ND_EXEC_JOBS_INITIALIZER(workers, 16384);
         b2nd_exec_report report;
         assert(b2nd_exec_execute(schedule, &input, 1, (me_mut_buffer){&output, 8},
             0, &jobs, &report, &error) == ME_SUCCESS);
@@ -330,7 +330,7 @@ static void mean_contract(void) {
     input = (me_buffer){grouped, sizeof(grouped)};
     assert(b2nd_exec_prepare(&desc, NULL, &plan, &error) == ME_SUCCESS);
     assert(b2nd_exec_specialize(plan, &meta, 1, 128, 4096, &schedule, &error) == ME_SUCCESS);
-    b2nd_exec_jobs jobs = {sizeof(jobs), 3, 16384};
+    b2nd_exec_jobs jobs = B2ND_EXEC_JOBS_INITIALIZER(3, 16384);
     b2nd_exec_report report;
     assert(b2nd_exec_execute(schedule, &input, 1, (me_mut_buffer){means, sizeof(means)},
         0, &jobs, &report, &error) == ME_SUCCESS);
@@ -836,7 +836,7 @@ int main(int argc, char **argv) {
         }
         many[511] = -7;
         me_buffer many_buffer = {many, 1000 * sizeof(*many)};
-        b2nd_exec_jobs jobs = {sizeof(jobs), 1, 0};
+        b2nd_exec_jobs jobs = B2ND_EXEC_JOBS_INITIALIZER(1, 0);
         int64_t parallel_result = 0;
         assert(b2nd_exec_execute(schedule, &many_buffer, 1, (me_mut_buffer){&parallel_result, 8},
             0, &jobs, &report, &error) == ME_SUCCESS);
@@ -943,7 +943,7 @@ int main(int argc, char **argv) {
     assert(b2nd_exec_specialize(plan, &direct_meta, 1, 2, 0, &schedule, &error) == ME_SUCCESS);
     int64_t direct_input[] = {7, -2, 5}, direct_output[3];
     me_buffer direct_buffer = {direct_input, sizeof(direct_input)};
-    b2nd_exec_jobs direct_jobs = {sizeof(direct_jobs), 2, 0};
+    b2nd_exec_jobs direct_jobs = B2ND_EXEC_JOBS_INITIALIZER(2, 0);
     assert(b2nd_exec_execute(schedule, &direct_buffer, 1,
         (me_mut_buffer){direct_output, sizeof(direct_output)}, 0, &direct_jobs, &report, &error) == ME_SUCCESS);
     assert(b2nd_exec_execute(schedule, &direct_buffer, 1,
@@ -1061,7 +1061,7 @@ int main(int argc, char **argv) {
 #endif
         tm.shape[0] = 100;
         assert(b2nd_exec_specialize(plan, &tm, 1, 1, 0, &schedule, &error) == ME_SUCCESS);
-        b2nd_exec_jobs jobs = {sizeof(jobs), 1000, 0};
+        b2nd_exec_jobs jobs = B2ND_EXEC_JOBS_INITIALIZER(1000, 0);
         b_out = 0;
 #ifndef __EMSCRIPTEN__
         assert(b2nd_exec_execute(schedule, &(me_buffer){vals, sizeof(vals)}, 1,
@@ -1450,7 +1450,7 @@ int main(int argc, char **argv) {
             assert(b2nd_exec_specialize_ex(plan, &m_pw_par, 1, par_tiles[t], par_tiles[t] * 8, true, &schedule, &error) == ME_SUCCESS);
             me_buffer pw_buf = {pw_par_data, sizeof(pw_par_data)};
             double got_ser = 0.0, got_par = 0.0;
-            b2nd_exec_jobs pw_jobs = {sizeof(pw_jobs), 1, 0};
+            b2nd_exec_jobs pw_jobs = B2ND_EXEC_JOBS_INITIALIZER(1, 0);
             assert(b2nd_exec_execute(schedule, &pw_buf, 1, (me_mut_buffer){&got_ser, sizeof(got_ser)},
                 0, &pw_jobs, &report, &error) == ME_SUCCESS);
             pw_jobs.workers = 4;
@@ -1519,7 +1519,7 @@ int main(int argc, char **argv) {
         int32_t all_vals[6] = {1, 2, 3, 4, 5, 6};
         me_buffer all_buf = {all_vals, sizeof(all_vals)};
         uint8_t all_out = 0;
-        b2nd_exec_jobs all_jobs = {sizeof(all_jobs), 3, 128};
+        b2nd_exec_jobs all_jobs = B2ND_EXEC_JOBS_INITIALIZER(3, 128);
         assert(b2nd_exec_execute(schedule, &all_buf, 1, (me_mut_buffer){&all_out, 1}, 0,
             &all_jobs, &report, &error) == ME_SUCCESS);
         assert(all_out == 1);
@@ -1580,7 +1580,17 @@ int main(int argc, char **argv) {
 
     rnodes[1].has_initial = false; rnodes[1].initial_dtype = ME_AUTO; rnodes[1].initial_size = 0;
     rnodes[1].op = B2ND_EXEC_SUM; rnodes[1].dtype = ME_INT64; rnodes[1].itemsize = 8;
-    assert(b2nd_exec_prepare(&rd, NULL, &plan, &error) == ME_ERR_SIGNATURE);
-    assert(!plan);
+    assert(b2nd_exec_prepare(&rd, NULL, &plan, &error) == ME_SUCCESS);
+    assert(b2nd_exec_specialize(plan, &rm_f64, 1, 2, 15, &schedule, &error) != ME_SUCCESS);
+    assert(!schedule);
+    assert(b2nd_exec_specialize(plan, &rm_f64, 1, 2, 16, &schedule, &error) == ME_SUCCESS);
+    double fractions[] = {2.75, -1.5, 0.875};
+    me_buffer fractional = {fractions, sizeof(fractions)};
+    int64_t total = 0;
+    assert(b2nd_exec_execute(schedule, &fractional, 1, (me_mut_buffer){&total, sizeof(total)},
+                             0, NULL, &report, &error) == ME_SUCCESS);
+    assert(total == 1);
+    b2nd_exec_schedule_free(schedule);
+    b2nd_exec_plan_free(plan);
     return 0;
 }

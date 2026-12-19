@@ -1542,7 +1542,9 @@ uint8_t* pipeline_forward(struct thread_context* thread_context, const int32_t b
       memset(_dest, 0, output_size);
     }
     preparams.input = _src;
-    preparams.output = _dest;
+    /* A generator may keep its output in the source chunk for a raw retry. */
+    bool generate = context->prefilter_source && !memcpyed && context->prefilter_source == src;
+    preparams.output = generate ? context->prefilter_source + offset : _dest;
     preparams.output_size = output_size;
     preparams.output_offset = offset;
     preparams.nblock = offset / context->blocksize;
@@ -1566,7 +1568,7 @@ uint8_t* pipeline_forward(struct thread_context* thread_context, const int32_t b
       // No more filters are required
       return _dest;
     }
-    _cycle_buffers_forward(&_src, &_dest, &_tmp, src + offset);
+    if (!generate) _cycle_buffers_forward(&_src, &_dest, &_tmp, src + offset);
   }
 
   /* Process the filter pipeline */

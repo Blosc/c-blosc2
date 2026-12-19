@@ -31,7 +31,8 @@ across tiles; tiles are not independently reduced except when fixed-leaf
 core-resolved 64-bit accumulator dtype while mapped scratch retains map width.
 Empty sum/product/any/all identities and initial scalar conversions come from
 the core. Real accumulator overrides and Boolean reduction masks are admitted;
-extrema masks require an initial value and arg-extrema masks remain unsupported.
+masked extrema without an initial value reject empty selections. Masked
+arg-extrema index the selected elements in logical order.
 A mask may be an input or a Boolean elementwise graph. Computed masks use a
 second bounded tile kernel and reuse gathered input spans with the value map.
 Mask-only inputs may broadcast into, but cannot expand, the value domain.

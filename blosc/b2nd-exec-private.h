@@ -4,25 +4,50 @@
 #include "b2nd-exec.h"
 #include <string.h>
 
-static inline void b2nd_exec_copy_strided(unsigned char *dst, size_t dst_stride,
-                                          const unsigned char *src, size_t src_stride,
-                                          size_t count, size_t width) {
-    if (dst_stride == width && src_stride == width) {
-        memcpy(dst, src, count * width);
-        return;
+bool b2nd_storage_dtype(const char *dtype, size_t width, me_dtype *parsed, bool *native);
+
+static inline bool view_add64(uint64_t base, int64_t stride, uint64_t count, uint64_t *out) {
+    uint64_t magnitude = stride < 0 ? (uint64_t)(-(stride + 1)) + 1 : (uint64_t)stride;
+    if (magnitude && count > UINT64_MAX / magnitude) {
+        return false;
     }
-#define COPY_LANES(bytes) \
-    for (size_t i = 0; i < count; i++) memcpy(dst + i * dst_stride, src + i * src_stride, bytes)
-    switch (width) {
-        case 1: COPY_LANES(1); break;
-        case 2: COPY_LANES(2); break;
-        case 4: COPY_LANES(4); break;
-        case 8: COPY_LANES(8); break;
-        default: COPY_LANES(width); break;
+    uint64_t bytes = magnitude * count;
+    if (stride < 0) {
+        if (bytes > base) {
+            return false;
+        }
+        *out = base - bytes;
+    } else {
+        if (base > UINT64_MAX - bytes) {
+            return false;
+        }
+        *out = base + bytes;
     }
-#undef COPY_LANES
+    return true;
 }
 
+static inline bool view_add(size_t base, int64_t stride, uint64_t count, size_t *out) {
+    uint64_t result;
+    if (!view_add64(base, stride, count, &result) || result > SIZE_MAX) return false;
+    *out = (size_t)result;
+    return true;
+}
+
+static inline bool b2nd_exec_gather_reserve(size_t *total, size_t *offset, size_t bytes, size_t alignment) {
+    size_t padding = (alignment - *total % alignment) % alignment;
+    if (*total > SIZE_MAX - padding || *total + padding > SIZE_MAX - bytes) return false;
+    *offset = *total + padding;
+    *total = *offset + bytes;
+    return true;
+}
+
+me_status b2nd_exec_map_block(const b2nd_exec_schedule *schedule, const me_kernel *kernel,
+                               const me_buffer *inputs, size_t ninputs, me_mut_buffer out,
+                               const me_block *block, const me_run_options *options,
+                               me_execution_backend *backend, me_error *error);
+/* The final step writes directly to dst. Each earlier step uses one scratch tile. */
+bool b2nd_exec_complex_map(const b2nd_exec_schedule *schedule, const me_buffer *inputs,
+                            size_t count, void *scratch, void *dst, uint64_t *diagnostics);
 const me_kernel *b2nd_exec_plan_borrow_map_kernel(const b2nd_exec_plan *plan);
 bool b2nd_exec_schedule_groups_partitionable(const b2nd_exec_schedule *schedule);
 bool b2nd_exec_scan_input_alias_safe(const b2nd_exec_schedule *schedule, size_t slot,
@@ -46,8 +71,10 @@ typedef struct {
     /* Optional partition alignment for a matching single-input linear scan.
      * A hint only: the scheduler preserves its admitted task count/budgets. */
     size_t partition_items;
+    /* A sole input to a position-independent reduction can pack values and
+     * their private tile mask together. Other readers keep mask positions. */
     me_status (*read_masked)(void *context, size_t group, size_t pos, size_t count,
-                             const uint8_t *mask, me_mut_buffer output, me_error *error);
+                             uint8_t *mask, me_mut_buffer output, me_error *error);
 } b2nd_exec_reader;
 
 /* Ordered native output spans; the caller can visit independent groups in storage order. */
@@ -146,6 +173,9 @@ typedef struct {
     int64_t grid[B2ND_EXEC_MAX_RANK];
     int64_t sel_start[B2ND_EXEC_MAX_RANK];
     int64_t sel_stop[B2ND_EXEC_MAX_RANK];
+    int64_t sel_step[B2ND_EXEC_MAX_RANK];
+    int64_t chunk_shape[B2ND_EXEC_MAX_RANK];
+    bool independent_rows;
 } b2nd_exec_partition_layout;
 me_status b2nd_exec_schedule_partitions(const b2nd_exec_schedule *schedule,
                                         b2nd_exec_partition_layout *out);

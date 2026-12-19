@@ -100,6 +100,8 @@ typedef struct {
     bool has_where;
     uint32_t where; /* Earlier Boolean input node; never an interchange reference. */
     bool include_initial;
+    bool binary16_scan;
+    bool array_statistics;
 } b2nd_exec_node;
 
 typedef struct {
@@ -149,6 +151,8 @@ typedef struct {
     int context_ndim;
     me_dtype map_dtype;
     size_t map_itemsize;
+    size_t ncomplex_steps;
+    uint64_t complex_map_ops;
     me_reduction_kind reducer;
     size_t plan_metadata_bytes; /* Excludes kernel/compiler allocations. */
     bool has_axes;
@@ -200,6 +204,7 @@ typedef struct {
     bool fp_observed; /* Distinguishes absent observation from unsupported FP. */
     bool cast_invalid, scan_arithmetic_invalid;
     unsigned cast_flags, scan_arithmetic_flags, mean_divide_flags;
+    bool empty_statistic, invalid_dof;
   uint64_t complex_map_ops, complex_map_flags; /* Four bits per operation in evaluation order. */
 } b2nd_exec_report;
 
@@ -235,7 +240,12 @@ typedef struct {
     size_t struct_size;
     size_t workers;
     size_t max_worker_scratch;
+    const uint8_t *candidate_blocks;
+    size_t candidate_count;
+    bool prune_chunks;
 } b2nd_exec_jobs;
+
+#define B2ND_EXEC_JOBS_INITIALIZER(n, limit) {sizeof(b2nd_exec_jobs), (n), (limit), NULL, 0, false}
 
 typedef struct {
     size_t struct_size;
@@ -268,6 +278,9 @@ typedef struct {
     bool has_selection;
     int64_t sel_start[B2ND_EXEC_MAX_RANK];
     int64_t sel_stop[B2ND_EXEC_MAX_RANK];
+    int64_t sel_step[B2ND_EXEC_MAX_RANK];
+    int64_t chunk_shape[B2ND_EXEC_MAX_RANK];
+    bool independent_rows;
 } b2nd_exec_partition_spec;
 
 /* Prepare copies all retained descriptor data and owns its kernel. Metadata

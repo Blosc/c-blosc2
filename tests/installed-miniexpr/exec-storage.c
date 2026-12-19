@@ -138,13 +138,14 @@ static void masked_statistics_storage(void) {
     nodes[2].where = 1;
     b2nd_exec_descriptor desc = {sizeof(desc), nodes, 3, 2, 2};
     b2nd_exec_input_meta meta[] = {{ME_INT64, 8, 2, {2, 3}}, {ME_BOOL, 1, 2, {2, 3}}};
-    const b2nd_exec_op ops[] = {B2ND_EXEC_MEAN, B2ND_EXEC_VAR, B2ND_EXEC_STD};
-    const double expected[][2] = {{1, 4.5}, {0, 0.25}, {0, 0.5}};
-    for (size_t op = 0; op < 3; op++) {
+    const b2nd_exec_op ops[] = {B2ND_EXEC_MEAN, B2ND_EXEC_VAR, B2ND_EXEC_STD, B2ND_EXEC_VAR};
+    const double expected[][2] = {{1, 4.5}, {0, 0.25}, {0, 0.5}, {-0.0, -0.5}};
+    for (size_t op = 0; op < sizeof(ops) / sizeof(*ops); op++) {
         b2nd_exec_plan *plan = NULL;
         b2nd_exec_schedule *schedule = NULL;
         me_error error;
         nodes[2].op = ops[op];
+        nodes[2].ddof = op == 3 ? 3 : 0;  /* Signed correction uses the selected count. */
         assert(b2nd_exec_prepare(&desc, NULL, &plan, &error) == ME_SUCCESS);
         assert(b2nd_exec_specialize(plan, meta, 2, 2, 4096, &schedule, &error) == ME_SUCCESS);
         double output[2];
@@ -422,7 +423,7 @@ int main(void) {
         assert(test_typed_reader(sc16, in16, 1, (me_mut_buffer){&sum16, sizeof(sum16)},
             0, db16, 16, &r16, &err16) == ME_SUCCESS);
         assert(sum16 == 420);
-        b2nd_exec_jobs jobs16 = {sizeof(jobs16), 2, 1024};
+        b2nd_exec_jobs jobs16 = B2ND_EXEC_JOBS_INITIALIZER(2, 1024);
         assert(b2nd_exec_sink_typed_reader(sc16, in16, NULL, 1, (me_mut_buffer){&sum16, sizeof(sum16)},
             0, db16 * 2, 16, &jobs16, &r16, &err16) == ME_SUCCESS);
         assert(sum16 == 420 && r16.execution.tasks == expected_tasks(2));
@@ -461,7 +462,7 @@ int main(void) {
             {sizeof(b2nd_exec_view), NULL, 0, 0, {0}, 0},
             {sizeof(b2nd_exec_view), f32, sizeof(f32), 0, {28, 4}, 0}};
         float min_f32 = 0.0f;
-        b2nd_exec_jobs fj = {sizeof(fj), 3, 256};
+        b2nd_exec_jobs fj = B2ND_EXEC_JOBS_INITIALIZER(3, 256);
         size_t db_f = (size_t)af->extchunknitems * 4;
         me_status mixed_status = b2nd_exec_sink_typed_reader(sf, mixed_arr, mixed_views, 2,
             (me_mut_buffer){&min_f32, sizeof(min_f32)}, 0, db_f * 2, 64, &fj, &r16, &err16);
@@ -517,9 +518,9 @@ int main(void) {
 
         const b2nd_array_t *in_match[] = {ax, ay_match};
         b2nd_exec_storage_report sr;
-        b2nd_exec_jobs sj = {sizeof(sj), 3, 65536};
+        b2nd_exec_jobs sj = B2ND_EXEC_JOBS_INITIALIZER(3, 65536);
         size_t match_dec_b = 2 * (size_t)out_match->blocknitems * 8;
-        assert(b2nd_exec_sink_prefilter(ss, in_match, NULL, 2, out_match, 0,
+        assert(b2nd_exec_sink_array(ss, in_match, NULL, NULL, 2, out_match, 0,
                                           match_dec_b * 3, 64, &sj, &sr, &serr) == ME_SUCCESS);
         double got[35];
         assert(b2nd_to_cbuffer(out_match, got, sizeof(got)) == 0);
@@ -534,29 +535,29 @@ int main(void) {
 
         const b2nd_array_t *in_mis[] = {ax, ay_mis};
         size_t mis_dec_b = (size_t)(ax->extchunknitems + ay_mis->extchunknitems) * 8;
-        assert(b2nd_exec_sink_prefilter(ss, in_mis, NULL, 2, out_mis, 0,
+        assert(b2nd_exec_sink_array(ss, in_mis, NULL, NULL, 2, out_mis, 0,
                                           mis_dec_b * 3, 2 * 4 * 8, &sj, &sr, &serr) == ME_SUCCESS);
         assert(b2nd_to_cbuffer(out_mis, got, sizeof(got)) == 0);
         for (size_t i = 0; i < 35; i++) assert(got[i] == x[i] + y_swap_buf[i]);
 
         /* Rejections before sink mutation: tight decode/gather budgets and aliased sink. */
-        assert(b2nd_exec_sink_prefilter(ss, in_match, NULL, 2, out_match, 0,
+        assert(b2nd_exec_sink_array(ss, in_match, NULL, NULL, 2, out_match, 0,
                                           match_dec_b - 1, 64, NULL, &sr, &serr) == ME_ERR_INVALID_ARG);
         assert(!sr.decodes);
-        assert(b2nd_exec_sink_prefilter(ss, in_mis, NULL, 2, out_mis, 0,
+        assert(b2nd_exec_sink_array(ss, in_mis, NULL, NULL, 2, out_mis, 0,
                                           mis_dec_b, 2 * 4 * 8 - 1, NULL, &sr, &serr) == ME_ERR_INVALID_ARG);
         assert(!sr.decodes);
         /* A present zero worker cap is not an unlimited allowance. Reject
          * before decoding or publishing any replacement sink chunks. */
-        b2nd_exec_jobs zero_scratch = {sizeof(zero_scratch), 3, 0};
-        assert(b2nd_exec_sink_prefilter(ss, in_mis, NULL, 2, out_mis, 0,
+        b2nd_exec_jobs zero_scratch = B2ND_EXEC_JOBS_INITIALIZER(3, 0);
+        assert(b2nd_exec_sink_array(ss, in_mis, NULL, NULL, 2, out_mis, 0,
                                           mis_dec_b * 3, 65536, &zero_scratch,
                                           &sr, &serr) == ME_ERR_INVALID_ARG);
         assert(!sr.decodes && !sr.execution.tiles);
         assert(b2nd_to_cbuffer(out_mis, got, sizeof(got)) == 0);
         for (size_t i = 0; i < 35; i++) assert(got[i] == x[i] + y_swap_buf[i]);
         const b2nd_array_t *alias_in[] = {out_match, ay_match};
-        assert(b2nd_exec_sink_prefilter(ss, alias_in, NULL, 2, out_match, 0,
+        assert(b2nd_exec_sink_array(ss, alias_in, NULL, NULL, 2, out_match, 0,
                                           match_dec_b, 64, NULL, &sr, &serr) == ME_ERR_UNSUPPORTED);
         assert(!sr.decodes);
 
@@ -570,7 +571,7 @@ int main(void) {
         assert(b2nd_exec_prepare(&rd, NULL, &rp, &serr) == ME_SUCCESS);
         assert(b2nd_exec_specialize(rp, sm, 1, 8, 64, &rs, &serr) == ME_SUCCESS);
         const b2nd_array_t *rin = ax;
-        assert(b2nd_exec_sink_prefilter(rs, &rin, NULL, 1, out_match, 0,
+        assert(b2nd_exec_sink_array(rs, &rin, NULL, NULL, 1, out_match, 0,
                                           match_dec_b, 64, NULL, &sr, &serr) == ME_ERR_UNSUPPORTED);
         b2nd_exec_schedule_free(rs); b2nd_exec_plan_free(rp);
 
@@ -585,11 +586,11 @@ int main(void) {
         b2nd_free_ctx(cnan);
         const b2nd_array_t *in_nan[] = {anan, ay_match};
 #ifdef __EMSCRIPTEN__
-        assert(b2nd_exec_sink_prefilter(ss, in_nan, NULL, 2, out_match, ME_FP_INVALID,
+        assert(b2nd_exec_sink_array(ss, in_nan, NULL, NULL, 2, out_match, ME_FP_INVALID,
                                           match_dec_b, 64, NULL, &sr, &serr) == ME_ERR_UNSUPPORTED);
         assert(!sr.decodes && !sr.execution.tiles);
 #else
-        assert(b2nd_exec_sink_prefilter(ss, in_nan, NULL, 2, out_match, ME_FP_INVALID,
+        assert(b2nd_exec_sink_array(ss, in_nan, NULL, NULL, 2, out_match, ME_FP_INVALID,
                                           match_dec_b, 64, NULL, &sr, &serr) == ME_ERR_EVAL);
         assert(sr.execution.fp.flags & ME_FP_INVALID);
 #endif
@@ -605,12 +606,12 @@ int main(void) {
         b2nd_exec_schedule *es = NULL;
         assert(b2nd_exec_specialize(sp, em, 2, 8, 64, &es, &serr) == ME_SUCCESS);
         const b2nd_array_t *ine[] = {ae, ae};
-        assert(b2nd_exec_sink_prefilter(es, ine, NULL, 2, oe, 0, 64, 64, NULL, &sr, &serr) == ME_SUCCESS);
+        assert(b2nd_exec_sink_array(es, ine, NULL, NULL, 2, oe, 0, 64, 64, NULL, &sr, &serr) == ME_SUCCESS);
         assert(!sr.decodes && !sr.execution.tiles);
         b2nd_exec_schedule_free(es); b2nd_free(ae); b2nd_free(oe);
 
         /* Verify mismatched sink used bounded block cache. */
-        assert(b2nd_exec_sink_prefilter(ss, in_mis, NULL, 2, out_mis, 0,
+        assert(b2nd_exec_sink_array(ss, in_mis, NULL, NULL, 2, out_mis, 0,
                                           2 * 4 * 6 * 8 * 3, 2 * 4 * 8, &sj, &sr, &serr) == ME_SUCCESS);
         /* Bounded per-worker decode traffic; the admitted worker count, not the
          * number of jobs that happened to run, sets the aggregate ceiling. */
@@ -638,7 +639,7 @@ int main(void) {
         assert(b2nd_exec_sink_typed_reader(bs1, in_b1, NULL, 2, (me_mut_buffer){res_bcast, sizeof(res_bcast)},
             0, dec_b1 * 3, 2 * 8 * 8, &sj, &sr, &serr) == ME_SUCCESS);
         for (size_t i = 0; i < 35; i++) assert(res_bcast[i] == x[i] + brow[i % 7]);
-        assert(b2nd_exec_sink_prefilter(bs1, in_b1, NULL, 2, out_mis, 0,
+        assert(b2nd_exec_sink_array(bs1, in_b1, NULL, NULL, 2, out_mis, 0,
             dec_b1 * 3, 2 * 4 * 8, &sj, &sr, &serr) == ME_SUCCESS);
         assert(b2nd_to_cbuffer(out_mis, got, sizeof(got)) == 0);
         for (size_t i = 0; i < 35; i++) assert(got[i] == x[i] + brow[i % 7]);
@@ -648,7 +649,7 @@ int main(void) {
         b2nd_exec_schedule *bs2 = NULL;
         assert(b2nd_exec_specialize(sp, bm2, 2, 8, 64, &bs2, &serr) == ME_SUCCESS);
         const b2nd_array_t *in_b2[] = {ax, acol};
-        assert(b2nd_exec_sink_prefilter(bs2, in_b2, NULL, 2, out_mis, 0,
+        assert(b2nd_exec_sink_array(bs2, in_b2, NULL, NULL, 2, out_mis, 0,
             dec_b1 * 3, 2 * 4 * 8, &sj, &sr, &serr) == ME_SUCCESS);
         assert(b2nd_to_cbuffer(out_mis, got, sizeof(got)) == 0);
         for (size_t r = 0; r < 5; r++)
@@ -769,7 +770,7 @@ int main(void) {
 
         const b2nd_array_t *fin[] = {acf, adin};
         b2nd_exec_storage_report fsr;
-        b2nd_exec_jobs fj = {sizeof(fj), 3, 65536};
+        b2nd_exec_jobs fj = B2ND_EXEC_JOBS_INITIALIZER(3, 65536);
         size_t fdec = (size_t)(acf->extchunknitems + adin->extchunknitems) * 8 * 4;
         double fout[35], got_cf[35], got_disk[35];
         int64_t cnc0 = acf->sc->current_nchunk, cnc1 = adin->sc->current_nchunk;
@@ -787,7 +788,7 @@ int main(void) {
             const b2nd_array_t *mixed[2] = {acf, adin};
             mixed[resident] = NULL;
             for (size_t workers = 1; workers <= 3; workers += 2) {
-                b2nd_exec_jobs mixed_jobs = {sizeof(mixed_jobs), workers, 65536};
+                b2nd_exec_jobs mixed_jobs = B2ND_EXEC_JOBS_INITIALIZER(workers, 65536);
                 assert(b2nd_exec_sink_typed_reader(fs, mixed, fviews, 2,
                     (me_mut_buffer){fout, sizeof(fout)}, 0, fdec, 128,
                     &mixed_jobs, &fsr, &ferr) == ME_SUCCESS);
@@ -828,7 +829,7 @@ int main(void) {
         for (size_t failure = 1; failure <= 2; failure++) {
             mutex_inits = 0;
             mutex_fail_at = failure;
-            assert(b2nd_exec_sink_prefilter(fs, fin, NULL, 2, ocf, 0, fdec, 64,
+            assert(b2nd_exec_sink_array(fs, fin, NULL, NULL, 2, ocf, 0, fdec, 64,
                 &fj, &fsr, &ferr) == ME_ERR_OOM);
             assert(!live_mutexes && !fsr.read_spans && !fsr.decodes);
             assert(b2nd_to_cbuffer(ocf, got_cf, sizeof(got_cf)) == 0);
@@ -836,16 +837,16 @@ int main(void) {
         }
         mutex_fail_at = 0;
 #endif
-        assert(b2nd_exec_sink_prefilter(fs, fin, NULL, 2, ocf, 0, fdec, 64, &fj, &fsr, &ferr) == ME_SUCCESS);
+        assert(b2nd_exec_sink_array(fs, fin, NULL, NULL, 2, ocf, 0, fdec, 64, &fj, &fsr, &ferr) == ME_SUCCESS);
         assert(b2nd_to_cbuffer(ocf, got_cf, sizeof(got_cf)) == 0);
         for (size_t i = 0; i < 35; i++) assert(got_cf[i] == fx[i] + fy[i]);
 
-        assert(b2nd_exec_sink_prefilter(fs, fin, NULL, 2, adout, 0, fdec, 64, &fj, &fsr, &ferr) == ME_SUCCESS);
+        assert(b2nd_exec_sink_array(fs, fin, NULL, NULL, 2, adout, 0, fdec, 64, &fj, &fsr, &ferr) == ME_SUCCESS);
         assert(b2nd_to_cbuffer(adout, got_disk, sizeof(got_disk)) == 0);
         for (size_t i = 0; i < 35; i++) assert(got_disk[i] == fx[i] + fy[i]);
 
         const b2nd_array_t *falias[] = {acf, adin};
-        assert(b2nd_exec_sink_prefilter(fs, falias, NULL, 2, acf, 0, fdec, 64, NULL, &fsr, &ferr) == ME_ERR_UNSUPPORTED);
+        assert(b2nd_exec_sink_array(fs, falias, NULL, NULL, 2, acf, 0, fdec, 64, NULL, &fsr, &ferr) == ME_ERR_UNSUPPORTED);
         b2nd_exec_schedule_free(fs); b2nd_exec_plan_free(fp);
 
         const b2nd_array_t *p_acf = acf;
@@ -1104,7 +1105,7 @@ int main(void) {
         b2nd_exec_schedule *bad_rs = NULL;
         assert(b2nd_exec_specialize(bp, &pm, 1, 8, 64, &bad_rs, &perr) == ME_ERR_UNSUPPORTED);
 
-        b2nd_exec_partition_spec ppart = {sizeof(ppart), 2, {5, 7}, {2, 3}, false, {0}, {0}};
+        b2nd_exec_partition_spec ppart = {sizeof(ppart), 2, {5, 7}, {2, 3}, false, {0}, {0}, {0}, {0}, false};
         b2nd_exec_schedule *ps = NULL;
         assert(b2nd_exec_specialize_partitions(bp, &pm, 1, &ppart, 64, &ps, &perr) == ME_SUCCESS);
         b2nd_exec_schedule_info ps_info = {0};
@@ -1114,9 +1115,9 @@ int main(void) {
         double pout1[9] = {0}, pout2[9] = {0};
         const b2nd_array_t *arr1[1] = {pa1}, *arr2[1] = {pa2};
         b2nd_exec_storage_report prep1 = {0}, prep2 = {0};
-        assert(b2nd_exec_execute_partitions(ps, arr1, NULL, NULL, 1, (me_mut_buffer){pout1, sizeof(pout1)},
+        assert(b2nd_exec_execute_partitions(ps, arr1, NULL, NULL, 1, (me_mut_buffer){pout1, sizeof(pout1)}, NULL, 0,
                                             0, 1 << 20, 64, &prep1, &perr) == ME_SUCCESS);
-        assert(b2nd_exec_execute_partitions(ps, arr2, NULL, NULL, 1, (me_mut_buffer){pout2, sizeof(pout2)},
+        assert(b2nd_exec_execute_partitions(ps, arr2, NULL, NULL, 1, (me_mut_buffer){pout2, sizeof(pout2)}, NULL, 0,
                                             0, 1 << 20, 64, &prep2, &perr) == ME_SUCCESS);
         assert(prep1.evaluated_groups == 9 && prep1.max_group_items == 6);
         assert(!memcmp(pout1, pout2, sizeof(pout1)));
@@ -1144,14 +1145,14 @@ int main(void) {
                                   &csig, &ppol, &ck, &perr) == ME_SUCCESS);
         b2nd_exec_plan *cp2 = NULL;
         assert(b2nd_exec_prepare_borrowed_kernel(ck, ME_REDUCTION_NONE, NULL, &cp2, &perr) == ME_SUCCESS);
-        b2nd_exec_partition_spec bad_ctx_part = {sizeof(bad_ctx_part), 1, {35}, {7}, false, {0}, {0}};
+        b2nd_exec_partition_spec bad_ctx_part = {sizeof(bad_ctx_part), 1, {35}, {7}, false, {0}, {0}, {0}, {0}, false};
         assert(b2nd_exec_specialize_partitions(cp2, &pm, 1, &bad_ctx_part, 64, &ps, &perr) == ME_ERR_INVALID_ARG);
-        b2nd_exec_partition_spec sub_part = {sizeof(sub_part), 2, {5, 7}, {2, 3}, true, {2, 3}, {5, 6}};
+        b2nd_exec_partition_spec sub_part = {sizeof(sub_part), 2, {5, 7}, {2, 3}, true, {2, 3}, {5, 6}, {0}, {0}, false};
         assert(b2nd_exec_specialize_partitions(cp2, &pm, 1, &sub_part, 64, &ps, &perr) == ME_SUCCESS);
         double sub_out1[9] = {0}, sub_out2[9] = {0};
-        assert(b2nd_exec_execute_partitions(ps, arr1, NULL, NULL, 1, (me_mut_buffer){sub_out1, sizeof(sub_out1)},
+        assert(b2nd_exec_execute_partitions(ps, arr1, NULL, NULL, 1, (me_mut_buffer){sub_out1, sizeof(sub_out1)}, NULL, 0,
                                             0, 1 << 20, 64, &prep1, &perr) == ME_SUCCESS);
-        assert(b2nd_exec_execute_partitions(ps, arr2, NULL, NULL, 1, (me_mut_buffer){sub_out2, sizeof(sub_out2)},
+        assert(b2nd_exec_execute_partitions(ps, arr2, NULL, NULL, 1, (me_mut_buffer){sub_out2, sizeof(sub_out2)}, NULL, 0,
                                             0, 1 << 20, 64, &prep2, &perr) == ME_SUCCESS);
         assert(prep1.evaluated_groups == 2);
         assert(!memcmp(sub_out1, sub_out2, sizeof(sub_out1)));
@@ -1160,7 +1161,7 @@ int main(void) {
             allocations = 0;
             allocation_fail_at = failure;
             assert(b2nd_exec_execute_partitions(ps, arr1, NULL, NULL, 1,
-                                                (me_mut_buffer){sub_out1, sizeof(sub_out1)},
+                                                (me_mut_buffer){sub_out1, sizeof(sub_out1)}, NULL, 0,
                                                 0, 1 << 20, 64, &prep1, &perr) == ME_ERR_OOM);
         }
         allocation_fail_at = 0;
@@ -1182,12 +1183,12 @@ int main(void) {
         me_kernel_free(ck);
 
         /* 0-D scalar domain and 0-input generator kernel. */
-        b2nd_exec_partition_spec p0d = {sizeof(p0d), 0, {0}, {0}, false, {0}, {0}};
+        b2nd_exec_partition_spec p0d = {sizeof(p0d), 0, {0}, {0}, false, {0}, {0}, {0}, {0}, false};
         b2nd_exec_input_meta pm0d = {ME_FLOAT64, sizeof(double), 0, {0}};
         assert(b2nd_exec_specialize_partitions(bp, &pm0d, 1, &p0d, 64, &ps, &perr) == ME_SUCCESS);
         double v0 = 42.5, out0 = 0.0;
         b2nd_exec_view view0 = {sizeof(view0), &v0, sizeof(v0), 0, {0}, 0};
-        assert(b2nd_exec_execute_partitions(ps, NULL, &view0, NULL, 1, (me_mut_buffer){&out0, sizeof(out0)},
+        assert(b2nd_exec_execute_partitions(ps, NULL, &view0, NULL, 1, (me_mut_buffer){&out0, sizeof(out0)}, NULL, 0,
                                             0, 0, 64, &prep1, &perr) == ME_SUCCESS);
         assert(out0 == 42.5 && prep1.evaluated_groups == 1);
         b2nd_exec_schedule_free(ps);
@@ -1203,10 +1204,10 @@ int main(void) {
                                   &gsig, &ppol, &gk, &perr) == ME_SUCCESS);
         b2nd_exec_plan *gp = NULL;
         assert(b2nd_exec_prepare_borrowed_kernel(gk, ME_REDUCTION_NONE, NULL, &gp, &perr) == ME_SUCCESS);
-        b2nd_exec_partition_spec gpart = {sizeof(gpart), 1, {5}, {2}, false, {0}, {0}};
+        b2nd_exec_partition_spec gpart = {sizeof(gpart), 1, {5}, {2}, false, {0}, {0}, {0}, {0}, false};
         assert(b2nd_exec_specialize_partitions(gp, NULL, 0, &gpart, 64, &ps, &perr) == ME_SUCCESS);
         int64_t gout[5] = {0};
-        assert(b2nd_exec_execute_partitions(ps, NULL, NULL, NULL, 0, (me_mut_buffer){gout, sizeof(gout)},
+        assert(b2nd_exec_execute_partitions(ps, NULL, NULL, NULL, 0, (me_mut_buffer){gout, sizeof(gout)}, NULL, 0,
                                             0, 0, 64, &prep1, &perr) == ME_SUCCESS);
         for (int64_t i = 0; i < 5; i++) assert(gout[i] == i + 10);
         b2nd_exec_schedule_free(ps);
@@ -1242,7 +1243,7 @@ int main(void) {
         b2nd_exec_plan *bp1 = NULL;
         assert(b2nd_exec_prepare_borrowed_kernel(bk1, ME_REDUCTION_NONE, NULL, &bp1, &perr1) == ME_SUCCESS);
         b2nd_exec_input_meta pm1 = {ME_FLOAT64, sizeof(double), 1, {7}};
-        b2nd_exec_partition_spec part1 = {sizeof(part1), 1, {7}, {3}, false, {0}, {0}};
+        b2nd_exec_partition_spec part1 = {sizeof(part1), 1, {7}, {3}, false, {0}, {0}, {0}, {0}, false};
         b2nd_exec_schedule *ps1 = NULL;
         assert(b2nd_exec_specialize_partitions(bp1, &pm1, 1, &part1, sizeof(double) - 1,
                                                &ps1, &perr1) == ME_ERR_INVALID_ARG);
@@ -1251,10 +1252,10 @@ int main(void) {
         double out1d[3] = {-1, -1, -1};
         const b2nd_array_t *in1d[1] = {arr1d};
         b2nd_exec_storage_report rep1d = {0};
-        assert(b2nd_exec_execute_partitions(ps1, in1d, NULL, NULL, 1, (me_mut_buffer){out1d, sizeof(out1d)},
+        assert(b2nd_exec_execute_partitions(ps1, in1d, NULL, NULL, 1, (me_mut_buffer){out1d, sizeof(out1d)}, NULL, 0,
                                             0, 1 << 20, 3 * sizeof(double) - 1, &rep1d, &perr1) == ME_ERR_INVALID_ARG);
         assert(!rep1d.decodes && !rep1d.evaluated_groups && out1d[0] == -1);
-        assert(b2nd_exec_execute_partitions(ps1, in1d, NULL, NULL, 1, (me_mut_buffer){out1d, sizeof(out1d)},
+        assert(b2nd_exec_execute_partitions(ps1, in1d, NULL, NULL, 1, (me_mut_buffer){out1d, sizeof(out1d)}, NULL, 0,
                                             0, 1 << 20, 3 * sizeof(double), &rep1d, &perr1) == ME_SUCCESS);
         assert(rep1d.evaluated_groups == 3 && out1d[0] == 6.0 && out1d[1] == 15.0 && out1d[2] == 7.0);
         b2nd_exec_schedule_free(ps1);
@@ -1293,7 +1294,7 @@ int main(void) {
             me_error error1;
             assert(b2nd_exec_prepare(&descriptor1, NULL, &plan1, &error1) == ME_SUCCESS);
             assert(b2nd_exec_specialize(plan1, &meta1, 1, 17, 136, &schedule1, &error1) == ME_SUCCESS);
-            b2nd_exec_jobs jobs1 = {sizeof(jobs1), ops[op] == B2ND_EXEC_SUM ? 1 : 3, 4096};
+            b2nd_exec_jobs jobs1 = B2ND_EXEC_JOBS_INITIALIZER(ops[op] == B2ND_EXEC_SUM ? 1 : 3, 4096);
             b2nd_exec_storage_report report1;
             size_t bytes = root ? 8 : sizeof(actual);
             assert(b2nd_exec_sink_typed_reader(schedule1, inputs, NULL, 1,
@@ -1322,7 +1323,7 @@ int main(void) {
             /* A failed borrowed decode is reported once, never retried via
              * the gather fallback, and cannot publish a reduction result. */
             decode_calls = 0; decode_fail_at = 1;
-            b2nd_exec_jobs serial1 = {sizeof(serial1), 1, 4096};
+            b2nd_exec_jobs serial1 = B2ND_EXEC_JOBS_INITIALIZER(1, 4096);
             assert(b2nd_exec_sink_typed_reader(schedule1, inputs, NULL, 1,
                 (me_mut_buffer){actual, bytes}, 0, 24 * chunk_bytes, 136,
                 &serial1, &report1, &error1) == ME_ERR_EVAL);

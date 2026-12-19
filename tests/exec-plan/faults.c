@@ -94,7 +94,7 @@ int main(void) {
     /* Submission failure must join all earlier tasks, publish no reduction,
      * retain accurate route counters, and never replay the invocation. */
     fail_at = 0;
-    b2nd_exec_jobs jobs = {sizeof(jobs), 3, 192};
+    b2nd_exec_jobs jobs = B2ND_EXEC_JOBS_INITIALIZER(3, 192);
     for (size_t failure = 1; failure <= 3; failure++) {
         submissions = joins = 0;
         submission_fail_at = failure;

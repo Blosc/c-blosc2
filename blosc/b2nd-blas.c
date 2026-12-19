@@ -68,6 +68,9 @@ static int (*g_mkl_local_threads)(int);
 static int (*g_openblas_threads)(void);
 static b2nd_cblas_sdot_fn g_sdot;
 static b2nd_cblas_ddot_fn g_ddot;
+typedef void (*b2nd_cblas_complex_fn)(int, int, int, int, int, int, const void *,
+    const void *, int, const void *, int, const void *, void *, int);
+static b2nd_cblas_complex_fn g_cgemm, g_zgemm;
 static b2nd_cblas_sgemv_fn g_sgemv;
 static b2nd_cblas_dgemv_fn g_dgemv;
 #define B2_CBLAS_MAX_CANDIDATES 16
@@ -100,6 +103,8 @@ static void load_cblas_symbols(void *handle) {
     g_dgemv = (b2nd_cblas_dgemv_fn)SYMBOL("cblas_dgemv");
     g_sdot = (b2nd_cblas_sdot_fn)SYMBOL("cblas_sdot");
     g_ddot = (b2nd_cblas_ddot_fn)SYMBOL("cblas_ddot");
+    g_cgemm = (b2nd_cblas_complex_fn)SYMBOL("cblas_cgemm");
+    g_zgemm = (b2nd_cblas_complex_fn)SYMBOL("cblas_zgemm");
     g_mkl_local_threads = (int (*)(int))SYMBOL("mkl_set_num_threads_local");
     g_openblas_threads = (int (*)(void))SYMBOL("openblas_get_num_threads");
 #undef SYMBOL
@@ -118,6 +123,7 @@ static void b2nd_reset_cblas_state(void) {
     g_blas_isolated = false;
     g_b2nd_cblas_path = NULL;
     g_sdot = NULL; g_ddot = NULL;
+    g_cgemm = NULL; g_zgemm = NULL;
     g_mkl_local_threads = NULL; g_openblas_threads = NULL;
     g_sgemv = NULL;
     g_dgemv = NULL;
@@ -534,6 +540,59 @@ void b2nd_blas_multiply(int backend, int width, int m, int k, int n,
 } while (0)
     if (width == 4) PORTABLE(float); else PORTABLE(double);
 #undef PORTABLE
+}
+
+void b2nd_blas_complex(int backend, int width, int m, int k, int n,
+                        const void *a, const void *b, void *c) {
+    const float one_f[2] = {1, 0};
+    const double one_d[2] = {1, 0};
+    const void *one = width == 8 ? (const void *)one_f : (const void *)one_d;
+#if defined(__APPLE__)
+    if (backend == B2_MATMUL_BACKEND_ACCELERATE && width <= 16 && m == 1 && n == 1) {
+        if (width == 8) {
+            float xy[2];
+            cblas_cdotu_sub(k, a, 1, b, 1, xy);
+            ((float *)c)[0] += xy[0];
+            ((float *)c)[1] += xy[1];
+        } else {
+            double xy[2];
+            cblas_zdotu_sub(k, a, 1, b, 1, xy);
+            ((double *)c)[0] += xy[0];
+            ((double *)c)[1] += xy[1];
+        }
+        return;
+    }
+    if (backend == B2_MATMUL_BACKEND_ACCELERATE && width <= 16) {
+        if (width == 8) cblas_cgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
+                                    m, n, k, one, a, k, b, n, one, c, n);
+        else cblas_zgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
+                         m, n, k, one, a, k, b, n, one, c, n);
+        return;
+    }
+#endif
+    if (backend == B2_MATMUL_BACKEND_CBLAS && width <= 16) {
+        b2nd_cblas_complex_fn gemm = width == 8 ? g_cgemm : g_zgemm;
+        if (gemm) {
+            gemm(B2_CBLAS_ROW_MAJOR, B2_CBLAS_NO_TRANS, B2_CBLAS_NO_TRANS,
+                 m, n, k, one, a, k, b, n, one, c, n);
+            return;
+        }
+    }
+#define COMPLEX_PRODUCT(T) do { \
+    const T *left = a, *right = b; T *out = c; \
+    for (int i = 0; i < m; ++i) for (int p = 0; p < k; ++p) { \
+        T x = left[2*(i*k+p)], y = left[2*(i*k+p)+1]; \
+        for (int j = 0; j < n; ++j) { \
+            T u = right[2*(p*n+j)], v = right[2*(p*n+j)+1]; \
+            out[2*(i*n+j)] += x*u - y*v; \
+            out[2*(i*n+j)+1] += x*v + y*u; \
+        } \
+    } \
+} while (0)
+    if (width == 8) COMPLEX_PRODUCT(float);
+    else if (width == 16) COMPLEX_PRODUCT(double);
+    else COMPLEX_PRODUCT(long double);
+#undef COMPLEX_PRODUCT
 }
 
 int b2nd_blas_threads(int backend) {

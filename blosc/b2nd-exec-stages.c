@@ -375,7 +375,7 @@ me_status b2nd_exec_staged_specialize_ex(const b2nd_exec_staged_plan *plan,
         size_t stride = info->plan.itemsize;
         for (size_t d = info->schedule.output_ndim; d-- > 0;) {
             size_t extent = (size_t)info->schedule.output_shape[d];
-            if (stride > INT64_MAX || (extent && stride > (size_t)INT64_MAX / extent)) {
+            if (stride > (size_t)INT64_MAX || (extent && stride > (size_t)INT64_MAX / extent)) {
                 status = stage_error(error, ME_ERR_INVALID_ARG, "Stage intermediate stride overflow");
                 stage_diag(diag, s, plan->nodes[s]);
                 break;

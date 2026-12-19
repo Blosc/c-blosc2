@@ -71,7 +71,7 @@ int main(void) {
     int64_t input[513], output;
     for (size_t i = 0; i < 513; i++) input[i] = (int64_t)i;
     me_buffer buffer = {input, sizeof(input)};
-    b2nd_exec_jobs jobs = {sizeof(jobs), 3, 384};
+    b2nd_exec_jobs jobs = B2ND_EXEC_JOBS_INITIALIZER(3, 384);
     b2nd_exec_report report;
     for (mode = 0; mode <= 3; mode++) {
         output = 99;

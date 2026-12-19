@@ -117,6 +117,28 @@ BLOSC_EXPORT int b2nd_matmul_float_views(const b2nd_matmul_view *left,
     const b2nd_matmul_view *right, const b2nd_matmul_view *out,
     const b2nd_matmul_options *options, b2nd_matmul_view_report *report);
 
+/** Typed products use the same byte views and budgets as float products.
+ * Supply kinds for left, right and native-order output (b, i, u, f, c or
+ * B for bfloat16). Widths come from the views. The caller picks the promoted
+ * result type. Binary16 and bfloat16 accumulate in float32. conjugate applies
+ * to the left input. Set naxes to -1 for broadcast matrix multiplication or
+ * supply paired nonnegative axes for a tensor product (zero for outer). */
+#define B2ND_CONTRACT_API 1
+/** Optional synchronous gather for an external operand. With read set, the
+ * view's data is a caller-owned context and nbytes is its logical extent.
+ * The callback fills count elements in the declared input representation. */
+typedef struct {
+  char kind[3];
+  bool swap[2], conjugate;
+  int naxes;
+  const int *axes[2];
+  b2nd_gather_fn read[2];
+} b2nd_contract_spec;
+
+BLOSC_EXPORT int b2nd_contract(const b2nd_matmul_view *left, const b2nd_matmul_view *right,
+    const b2nd_matmul_view *out, const b2nd_contract_spec *spec,
+    const b2nd_matmul_options *options, b2nd_matmul_view_report *report);
+
 /** Matrix-vector product. Both inputs contain native BF16 bits.
  * The output is BF16 (width 2) or FP32 (width 4), accumulated in FP32.
  * Use contiguous views promoted to (M,K), (K,1), (M,1). A fused request

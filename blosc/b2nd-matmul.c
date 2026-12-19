@@ -4,8 +4,11 @@
 **********************************************************************/
 
 #include "b2nd.h"
+#include "b2nd-blas.h"
+#include "b2nd-cast.h"
 #include "blosc-checked.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -49,7 +52,7 @@ static int64_t tile_extent(int64_t start, int64_t end, int32_t chunk, int64_t li
   return extent < end - start ? extent : end - start;
 }
 
-static void multiply_tile(int width, int64_t m, int64_t k, int64_t n,
+void b2nd_multiply_integer(int width, int64_t m, int64_t k, int64_t n,
                           const void *left, const void *right, void *target) {
 #define MULTIPLY(T) do { \
     const T *a = left, *b = right; \
@@ -70,6 +73,23 @@ static void multiply_tile(int width, int64_t m, int64_t k, int64_t n,
     case 8: MULTIPLY(uint64_t); break;
   }
 #undef MULTIPLY
+}
+
+void b2nd_multiply_panel(int backend, char target, int width, int m, int k, int n,
+                         const void *a, const void *b, void *c) {
+  if (target == 'c') b2nd_blas_complex(backend, width, m, k, n, a, b, c);
+  else if (target == 'b') {
+    const uint8_t *x = a, *y = b;
+    uint8_t *z = c;
+    for (int i = 0; i < m; ++i) for (int p = 0; p < k; ++p)
+      if (x[i*k+p]) for (int j = 0; j < n; ++j) z[i*n+j] |= !!y[p*n+j];
+  } else if (target == 'i' || target == 'u') b2nd_multiply_integer(width, m, k, n, a, b, c);
+  else if (width > 8) {
+    const long double *x = a, *y = b;
+    long double *z = c;
+    for (int i = 0; i < m; ++i) for (int p = 0; p < k; ++p)
+      for (int j = 0; j < n; ++j) z[i*n+j] += x[i*k+p] * y[p*n+j];
+  } else b2nd_blas_multiply(backend, width, m, k, n, a, b, c);
 }
 
 int b2nd_matmul_integer(const b2nd_array_t *left, const b2nd_array_t *right, b2nd_array_t *out) {
@@ -135,7 +155,7 @@ int b2nd_matmul_integer(const b2nd_array_t *left, const b2nd_array_t *right, b2n
           if (rc < 0) break;
           rc = b2nd_get_slice_cbuffer(right, y.start, y.stop, b, y.shape, k * n * width);
           if (rc < 0) break;
-          multiply_tile(width, m, k, n, a, b, c);
+          b2nd_multiply_integer(width, m, k, n, a, b, c);
         }
         if (rc >= 0) {
           matrix_box(&z, out->ndim, i, j, m, n);

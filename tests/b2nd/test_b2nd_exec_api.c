@@ -55,6 +55,16 @@ static b2nd_array_t *make_2d_i32(const int32_t *data, int64_t r, int64_t c) {
 
 static void test_compression_only_stubs(void) {
   assert(!b2nd_exec_available());
+  assert(b2nd_eval_extended(NULL, 0, NULL, 0, B2ND_DTYPE_AUTO, NULL, NULL, 0, NULL) == B2ND_EXEC_ERR_UNSUPPORTED);
+  assert(b2nd_select_extended(NULL, 0, NULL, 0, NULL, NULL, NULL) == B2ND_EXEC_ERR_UNSUPPORTED);
+  assert(b2nd_eval_utf8(NULL, NULL) == BLOSC2_ERROR_NOT_FOUND);
+  assert(b2nd_compare_utf8(NULL, 0, 0, B2ND_TEXT_EQ, NULL, 0) == BLOSC2_ERROR_NOT_FOUND);
+  assert(b2nd_index_quantize(NULL, 0, B2ND_DTYPE_INT32, 0) == BLOSC2_ERROR_NOT_FOUND);
+  assert(b2nd_mark_rows(NULL, NULL, 0) == BLOSC2_ERROR_NOT_FOUND);
+  b2nd_index_result_t positions;
+  assert(b2nd_mask_positions(NULL, 0, &positions) == BLOSC2_ERROR_NOT_FOUND);
+  assert(positions.count == 0 && positions.positions == NULL);
+  b2nd_index_free(&positions);
 
   b2nd_exec_error_t err = B2ND_EXEC_ERROR_INITIALIZER;
   b2nd_plan_t *plan = (b2nd_plan_t *)(uintptr_t)0x1;
@@ -589,6 +599,27 @@ static void test_graph_compose_lifetimes_and_abi(void) {
   for (int i = 0; i < 6; i++) {
     assert(out_buf[i] == in_buf[i] * 2.0);
   }
+  b2nd_schedule_free(psched);
+  pspec.has_selection = true;
+  pspec.sel_stop[0] = 6;
+  pspec.sel_step[0] = -2;
+  pspec.chunk_shape[0] = 4;
+  assert(b2nd_schedule_create(map_plan, &imeta, 1, &psopts, &psched, &err) == B2ND_EXEC_SUCCESS);
+  double selected[3] = {0};
+  b2nd_output_t stored = B2ND_OUTPUT_INITIALIZER;
+  stored.kind = B2ND_OUTPUT_ARRAY;
+  stored.as.array = make_1d_f64(selected, 3, 2, 1);
+  assert(b2nd_schedule_admit(psched, &op_in, 1, &stored, &admitted, &err) == B2ND_EXEC_SUCCESS && admitted);
+  b2nd_run_options_t limited = B2ND_RUN_OPTIONS_INITIALIZER;
+  limited.max_output_bytes = sizeof(double);
+  assert(b2nd_execute(psched, &op_in, 1, &stored, &limited, &rep, &err) == B2ND_EXEC_ERR_INVALID_ARG);
+  assert(!rep.write_calls && !rep.evaluated_groups);
+  limited.max_output_bytes *= 2;
+  assert(b2nd_execute(psched, &op_in, 1, &stored, &limited, &rep, &err) == B2ND_EXEC_SUCCESS);
+  assert(rep.write_calls == 2 && rep.output_buffer_bytes == 2*sizeof(double) && rep.written_bytes == sizeof(selected));
+  assert(b2nd_to_cbuffer(stored.as.array, selected, sizeof(selected)) == 0);
+  for (int i = 0; i < 3; ++i) assert(selected[i] == 2 * in_buf[5 - 2*i]);
+  b2nd_free(stored.as.array);
   b2nd_schedule_free(psched);
   b2nd_schedule_free(gsched);
 

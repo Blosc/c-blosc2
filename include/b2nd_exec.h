@@ -31,7 +31,8 @@
 extern "C" {
 #endif
 
-#define B2ND_EXEC_API_VERSION 1
+/* Version 2 extends node, selection, storage and report layouts. */
+#define B2ND_EXEC_API_VERSION 2
 
 /* Fixed ABI limits baked into public struct array bounds; do not override. */
 #define B2ND_EXEC_MAX_NODES 1024
@@ -82,9 +83,10 @@ typedef enum {
   B2ND_DTYPE_COMPLEX128 = 13,
   B2ND_DTYPE_STRING = 14,
   B2ND_DTYPE_BYTES = 15,
-  /* Ordering projections accepted only by argsort. Complex keys refine on
+  /* Ordering projections. Complex keys refine on
    * isnan(real), isnan(imag), real, imag, in descending priority. */
   B2ND_SORT_FLOAT16 = 64, B2ND_SORT_TIME64, B2ND_SORT_ISNAN32, B2ND_SORT_ISNAN64, B2ND_SORT_FLOAT16_NAN_FIRST,
+  B2ND_SORT_LONGDOUBLE, B2ND_SORT_ISNAN_LONGDOUBLE, B2ND_SORT_CLONGDOUBLE,
   B2ND_SORT_SWAPPED = 128
 } b2nd_exec_dtype_t;
 
@@ -189,6 +191,9 @@ typedef enum {
  * accumulator range. NaN contributes zero. Clamping and NaN set INVALID in
  * cast_flags. The modular sum divided by the selected count returns float64. */
 #define B2ND_EXEC_MEAN_API 5
+/* Graph reductions convert map tiles to the requested accumulator. Integer
+ * variance uses the mean rules above for both passes. A complex variance
+ * without an explicit dtype returns a real squared magnitude. */
 #define B2ND_EXEC_SIGNED_DDOF_API 2
 #define B2ND_EXEC_MASKED_STATISTICS_API 1
 #define B2ND_EXEC_AUTOMATIC_SCHEDULE_API 1
@@ -203,7 +208,9 @@ typedef enum {
  * Finite inputs scale components independently. The input imaginary zero
  * keeps its sign. Software exp flags distinguish finite component overflow,
  * tiny components and infinite imaginary inputs (see the Blosc2 NDim reference). */
-#define B2ND_EXEC_COMPLEX_REDUCTIONS_API 8
+/* V9 supports complex maps, sums, products, lexicographic extrema, truth
+ * and centered moments. Default variance and std use real squared magnitudes. */
+#define B2ND_EXEC_COMPLEX_REDUCTIONS_API 9
 #define B2ND_EXEC_STREAMED_REDUCTIONS_API 2
 #define B2ND_EXEC_EXPRESSION_MASK_API 1
 
@@ -388,6 +395,8 @@ typedef struct {
   bool has_axes;
   bool keepdims;
   bool has_initial;
+  /* Masked arg-extrema index the selected elements. Extrema with no initial
+   * raise an evaluation error for an empty selection. */
   bool has_where;
   size_t naxes;
   int axes[B2ND_EXEC_MAX_RANK];
@@ -398,14 +407,22 @@ typedef struct {
   uint32_t where; /* Earlier Boolean input or elementwise expression node. */
   uint32_t reserved;
   double ddof;
+  /* Unary round16 rounds float32 through IEEE binary16. cround rounds each
+   * complex component to an integer. Both preserve the input dtype. Binary complex
+   * combines two real components into a complex128 value. Unary reciprocal
+   * retains the operand precision and truncates integer results. */
   char function[32];
   bool include_initial; /* Scans prepend the identity to each prefix group. */
+  bool binary16_scan; /* Round float32 inputs and prefix state to IEEE binary16 on every step. */
+  /* Return NaN before output conversion for empty groups and clamp count - ddof
+   * to zero. For integer accumulators, narrow the center and the final quotient. */
+  bool array_statistics;
 } b2nd_exec_node_t;
 
 #define B2ND_EXEC_NODE_INITIALIZER \
   {sizeof(b2nd_exec_node_t), 0, B2ND_OP_INPUT, {0, 0, 0}, 0, 0, B2ND_DTYPE_AUTO, 0, \
    {0}, 0, B2ND_CAPTURE_TYPED, false, false, false, false, 0, {0}, B2ND_DTYPE_AUTO, \
-   B2ND_CAPTURE_TYPED, {0}, 0, 0, 0, 0.0, {0}, false}
+   B2ND_CAPTURE_TYPED, {0}, 0, 0, 0, 0.0, {0}, false, false, false}
 #define B2ND_EXEC_NODE_V1_SIZE \
   (offsetof(b2nd_exec_node_t, function) + sizeof(((b2nd_exec_node_t *)0)->function))
 
@@ -446,10 +463,18 @@ typedef struct {
   uint8_t reserved[3];
   int64_t sel_start[B2ND_EXEC_MAX_RANK];
   int64_t sel_stop[B2ND_EXEC_MAX_RANK];
+  /** Strides over the half-open interval above. Zero defaults to one.
+   * A negative stride starts at sel_stop - 1. Groups keep their full extent. */
+  int64_t sel_step[B2ND_EXEC_MAX_RANK];
+  /** Optional elementwise grid that restarts partitions at each chunk edge. */
+  int64_t chunk_shape[B2ND_EXEC_MAX_RANK];
+  /** Evaluate complete rows independently, excluding the leading axis from kernel coordinates. */
+  bool independent_rows;
 } b2nd_partition_spec_t;
 
+#define B2ND_PARTITION_STRIDES_API 1
 #define B2ND_PARTITION_SPEC_INITIALIZER \
-  {sizeof(b2nd_partition_spec_t), 0, {0}, {0}, false, {0}, {0}, {0}}
+  {sizeof(b2nd_partition_spec_t), 0, {0}, {0}, false, {0}, {0}, {0}, {0}, {0}, false}
 #define B2ND_PARTITION_SPEC_V1_SIZE \
   (offsetof(b2nd_partition_spec_t, sel_stop) + sizeof(((b2nd_partition_spec_t *)0)->sel_stop))
 
@@ -483,11 +508,17 @@ typedef struct {
   size_t max_output_bytes;
   unsigned raise_mask;
   uint32_t reserved2;
+  /** Optional 1-D compressed map output mask, one byte per physical block
+   * including padding. Zero skips the inputs and emits zeros. With prune_chunks
+   * set, wholly skipped chunks retain their previous contents. */
+  const uint8_t *candidate_blocks;
+  size_t candidate_count;
+  bool prune_chunks;
 } b2nd_run_options_t;
 
 #define B2ND_RUN_OPTIONS_INITIALIZER \
   {sizeof(b2nd_run_options_t), 1, 0, false, {0}, (size_t)64 * 1024 * 1024, \
-   (size_t)64 * 1024 * 1024, (size_t)64 * 1024 * 1024, 0, 0}
+   (size_t)64 * 1024 * 1024, (size_t)64 * 1024 * 1024, 0, 0, NULL, 0, false}
 #define B2ND_RUN_OPTIONS_V1_SIZE \
   (offsetof(b2nd_run_options_t, reserved2) + sizeof(((b2nd_run_options_t *)0)->reserved2))
 
@@ -502,7 +533,7 @@ typedef b2nd_exec_status_t (*b2nd_sink_write_fn)(
 typedef struct {
   const void *base;
   size_t capacity;
-  size_t offset;
+  uint64_t offset;  /* Logical stored bytes may exceed the host address space. */
   int64_t strides[B2ND_EXEC_MAX_RANK];
   b2nd_byte_order_t byte_order;
   b2nd_exec_dtype_t dtype; /* Optional in b2nd_execute; required in b2nd_eval_into. */
@@ -520,6 +551,119 @@ typedef struct {
   b2nd_source_read_fn read;
 } b2nd_source_t;
 
+#define B2ND_EXEC_VIEW_SOURCES_API 4
+/** Bind a set of strided numerical inputs for B2ND_OPERAND_SOURCE. For non-NULL
+ * arrays[i], offsets and strides address the array's logical C-order bytes,
+ * including offsets inside records. Otherwise the view borrows resident data.
+ * The views describe the selected shape and physical element width. A two-byte
+ * FLOAT32 view supplies IEEE binary16 values widened on read. Decoded chunks
+ * share the cache budget. A BYTES view with native byte order passes raw
+ * fixed-width records through unchanged. Keep storage stable through b2nd_release_views. */
+BLOSC_EXPORT b2nd_exec_status_t b2nd_bind_views(
+    const b2nd_view_t *views, b2nd_array_t *const *arrays, size_t count,
+    size_t cache_bytes, b2nd_source_t *sources);
+/** Restrict the leading dimension of a source to the given rows, in order.
+ * Repeats are allowed. The source takes one projection. Keep the indices
+ * unchanged until b2nd_release_views, which also releases the original binding.
+ * User-supplied callback contexts remain the caller's responsibility. */
+BLOSC_EXPORT b2nd_exec_status_t b2nd_project_rows(b2nd_source_t *source,
+                                                const int64_t *rows, size_t count);
+typedef enum {
+  B2ND_NORM_POWER, B2ND_NORM_FROBENIUS, B2ND_NORM_NUCLEAR
+} b2nd_norm_kind_t;
+
+/* Native long double and complex long double, where wider than double.
+ * The last node is the result. Input slots refer to broadcastable sources.
+ * The map may end in a single reduction or scan. Pass a disjoint, contiguous
+ * output of exactly the required byte count and an optional scalar initial in the output
+ * dtype. In addition to ordinary numeric IDs, sources and results accept
+ * B2ND_SORT_FLOAT16, B2ND_SORT_LONGDOUBLE and B2ND_SORT_CLONGDOUBLE.
+ * Combine the dtype with B2ND_SORT_SWAPPED for opposite-endian storage.
+ * Inputs are gathered in bounded tiles. */
+BLOSC_EXPORT b2nd_exec_status_t b2nd_eval_extended(const b2nd_exec_node_t *nodes, size_t count,
+                                      const b2nd_source_t *sources, size_t ninputs,
+                                      b2nd_exec_dtype_t result, const void *initial,
+                                      void *dst, size_t bytes, unsigned *flags);
+
+/** Compact a Boolean extended map in C order into an empty, disjoint
+ * 1-D array. Supply a values source of the same shape to select raw records
+ * or NULL to store int64 positions. Keep all bindings alive through return. */
+BLOSC_EXPORT b2nd_exec_status_t b2nd_select_extended(const b2nd_exec_node_t *nodes, size_t count,
+                                        const b2nd_source_t *sources, size_t ninputs,
+                                        const b2nd_source_t *values, b2nd_array_t *out, unsigned *flags);
+
+/** Reduce one vector or two matrix axes of a numerical source in double
+ * precision. POWER takes a vector order p or a matrix order ±1, ±2 or ±inf.
+ * FROBENIUS also accepts zero axes to flatten the input. Pass nonnegative
+ * distinct axes. Output has the remaining dimensions in source order. Its
+ * item count must match exactly. Output must be disjoint from the input.
+ * Only singular-value norms need heap scratch, bounded by scratch_bytes. */
+BLOSC_EXPORT b2nd_exec_status_t b2nd_norm(const b2nd_source_t *source,
+    const int8_t *axes, size_t naxes, b2nd_norm_kind_t kind, double p,
+    size_t scratch_bytes, double *out, size_t count);
+typedef enum {
+  B2ND_TEXT_EQ, B2ND_TEXT_NE, B2ND_TEXT_LT, B2ND_TEXT_LE, B2ND_TEXT_GT, B2ND_TEXT_GE,
+  B2ND_TEXT_STARTSWITH, B2ND_TEXT_ENDSWITH, B2ND_TEXT_CONTAINS
+} b2nd_text_op_t;
+
+/** Compare two UTF8 columns (kind T) without decoding the strings. A single
+ * row broadcasts. Nulls in either input produce false. Output is count
+ * Boolean bytes in row order, disjoint from both inputs. */
+BLOSC_EXPORT int b2nd_compare_utf8(const b2nd_group_column inputs[2], size_t start, size_t count,
+                                   b2nd_text_op_t op, uint8_t *out, size_t capacity);
+
+typedef struct {
+  const char *expression;
+  const char *const *names;
+  const b2nd_group_column *columns;  /* T or fixed native-width inputs */
+  size_t ninputs, rows, tile_rows, scratch_bytes;
+  b2nd_exec_dtype_t dtype;
+  void *output;
+  size_t output_bytes;
+  b2nd_array_t *offsets, *data;
+} b2nd_utf8_eval_t;
+
+/** Evaluate a typed formula on the first rows of each input. For a string
+ * result supply fresh 1-D int64 offsets (rows+1 or larger) and a 1-byte
+ * uint8 data array. Trailing rows become empty. Otherwise supply disjoint
+ * resident output storage. Discard destinations on failure. Zero limits
+ * use 65536 rows and 64 MiB of conversion scratch, allowing a wider single
+ * row. Optional tiles receives the number of completed evaluations. */
+BLOSC_EXPORT int b2nd_eval_utf8(const b2nd_utf8_eval_t *request, size_t *tiles);
+
+/** Bind two broadcastable fixed-width views to a Boolean source. Both operands
+ * use native UTF-32 (STRING) or both use BYTES. Only trailing zero padding is
+ * removed. Optional readers[2] with a read callback replace the corresponding
+ * views and must already have the broadcast result shape. Reader contexts
+ * remain owned by the caller until release. A 1-D source can fit a single
+ * block if a chunk exceeds the cache
+ * budget. Release the result with b2nd_release_views as for b2nd_bind_views. */
+BLOSC_EXPORT b2nd_exec_status_t b2nd_bind_text(const b2nd_view_t views[2], b2nd_array_t *const *arrays,
+                                              const b2nd_source_t *readers,
+                                              b2nd_text_op_t op, size_t cache_bytes, b2nd_source_t *source);
+/** Release a successful binding. Optional decodes receives one count per source. */
+BLOSC_EXPORT void b2nd_release_views(b2nd_source_t *sources, size_t count, size_t *decodes);
+/** Store a view into a distinct array of the same shape. A BYTES view copies
+ * records verbatim. Numeric views convert to the destination storage dtype,
+ * including float16. Integer casts discard high bits. Floating inputs truncate
+ * and saturate to at least 32 bits before narrowing. Optional cast_flags
+ * reports the accumulated B2ND_FP_* status of numeric conversions. Strides can
+ * select, permute or broadcast dimensions. For a callback source, base
+ * supplies the context and capacity bounds logical bytes. flat_chunks requires
+ * a single-stride layout and reads consecutive logical elements starting at
+ * each destination chunk origin.
+ * The writer stages one chunk at the wider item size plus the decode cache. */
+BLOSC_EXPORT int b2nd_store_view(const b2nd_view_t *view, b2nd_array_t *array, b2nd_gather_fn read,
+                                 bool flat_chunks, b2nd_array_t *out, size_t cache_bytes, size_t *decodes,
+                                 unsigned *cast_flags);
+/** Apply the same numeric conversion to a resident view. The output must
+ * be disjoint, C-contiguous and native-endian, with the same shape. */
+BLOSC_EXPORT int b2nd_cast_view(const b2nd_view_t *view, b2nd_exec_dtype_t dtype,
+                                size_t itemsize, void *dst, size_t capacity, unsigned *cast_flags);
+/** Round to IEEE binary16, nearest even. Accumulate FP flags in *flags. */
+BLOSC_EXPORT b2nd_exec_status_t b2nd_pack_float16(
+    const float *src, size_t count, uint16_t *dst, size_t capacity_bytes, unsigned *flags);
+
 typedef struct {
   size_t struct_size;
   b2nd_operand_kind_t kind;
@@ -529,6 +673,15 @@ typedef struct {
     b2nd_source_t source;
   } as;
 } b2nd_operand_t;
+
+/** Present a logical partition schedule as a source for another operation.
+ * The binding retains the plan and copies the input descriptors. Keep their
+ * storage and callbacks alive until b2nd_release_views. The caller supplies
+ * the cache limit for generated values, in addition to the group's scratch.
+ * Use a separate binding for each concurrent execution. */
+BLOSC_EXPORT b2nd_exec_status_t b2nd_bind_partitions(
+    const b2nd_schedule_t *schedule, const b2nd_operand_t *inputs,
+    size_t count, size_t cache_bytes, b2nd_source_t *source);
 
 /* Operand and output initializers select as.array. When changing kind,
  * initialize the entire new union member, including unused view fields. */
@@ -723,13 +876,16 @@ typedef struct {
   size_t stage_reports_cap;
   bool cast_invalid, scan_arithmetic_invalid;  /* Precision-changing complex scan diagnostics. */
   unsigned cast_flags, scan_arithmetic_flags, mean_divide_flags;
-  uint64_t complex_map_ops, complex_map_flags; /* Four bits per operation in evaluation order. Exp has operation code 8. */
+  /* Four bits per operation in evaluation order. Exp has code 8. Code 9
+   * gives aggregate flags for a map executed by a general MiniExpr kernel. */
+  uint64_t complex_map_ops, complex_map_flags;
+  bool empty_statistic, invalid_dof; /* Any empty statistic or nonpositive corrected count. */
 } b2nd_exec_report_t;
 
 #define B2ND_EXEC_REPORT_INITIALIZER \
   {sizeof(b2nd_exec_report_t), 0, 0, 0, 0, {0, false}, false, 0, 0, 0, 0, 0, 0, 0, \
    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, SIZE_MAX, \
-   UINT32_MAX, NULL, 0, false, false, 0, 0, 0, 0, 0}
+   UINT32_MAX, NULL, 0, false, false, 0, 0, 0, 0, 0, false, false}
 #define B2ND_EXEC_REPORT_V1_SIZE \
   (offsetof(b2nd_exec_report_t, stage_reports_cap) + \
    sizeof(((b2nd_exec_report_t *)0)->stage_reports_cap))
@@ -854,7 +1010,7 @@ BLOSC_EXPORT b2nd_exec_status_t b2nd_schedule_admit(
     bool *admitted,
     b2nd_exec_error_t *error);
 
-#define B2ND_SELECT_API 5
+#define B2ND_SELECT_API 6
 /** Stream an N-D Boolean map in logical C order into an initially empty 1-D destination. The input field and
  * gathered records must have matching shapes. An optional caller-owned matched buffer
  * receives the first matched_capacity logical positions. A late error can leave completed chunks. */
@@ -873,19 +1029,186 @@ BLOSC_EXPORT b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predic
                                       size_t matched_capacity, size_t budget, b2nd_exec_report_t *report,
                                       b2nd_exec_error_t *error);
 
-/** Stable logical positions for a supplied subset of the input array. */
+typedef struct {
+  const int64_t *ids;
+  size_t count, length, items;
+} b2nd_segments_t;
+
+/** Project a byte mask of chunk-local buckets onto the global segment grid.
+ * Each chunk of @p chunk items has ceil(chunk/length) entries, including
+ * padding. A set byte includes all length-sized segments touching its real
+ * rows. Recheck the predicate on these candidates. Pass ids=NULL to count.
+ * Returns the number of unique increasing IDs, or a negative error code. */
+BLOSC_EXPORT int64_t b2nd_candidate_segments(const uint8_t *mask, size_t count, size_t chunk,
+                                             size_t length, size_t items, int64_t *ids, size_t capacity);
+
+/** Compact predicate inputs bound as in b2nd_bind_views, in logical C order.
+ * Optional segments select strictly increasing, zero-based segment IDs
+ * from a vector of items, in units of length (the final segment may be short).
+ * Bind full views, specialize the predicate for the candidate length and
+ * keep the IDs stable until return. Positions refer to the original vector.
+ * Segmented 1-D sources cache a block per input. Decodes then count blocks.
+ * Optional readers[ninputs] override individual bindings with non-NULL read
+ * callbacks. The caller owns these readers and their separate cache budget.
+ * For positions, only the ninputs predicate bindings are needed. For values,
+ * binding ninputs supplies one raw BYTES record per output-domain position.
+ * The destination must be empty and independent of all input allocations. */
+BLOSC_EXPORT b2nd_exec_status_t b2nd_select_views(const b2nd_schedule_t *predicate, b2nd_array_t *const *arrays,
+                                      const b2nd_view_t *views, const b2nd_source_t *readers,
+                                      size_t ninputs, const b2nd_segments_t *segments, bool positions,
+                                      b2nd_array_t *out, int64_t *matched, size_t matched_capacity,
+                                      size_t budget, b2nd_exec_report_t *report, b2nd_exec_error_t *error);
+
+/** Stable logical positions for a supplied subset of the input array.
+ * The subset and output may be identical, otherwise they must be disjoint. */
 BLOSC_EXPORT int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
                                     size_t nkeys, const int64_t *subset, size_t count, int64_t *positions,
                                     size_t capacity, size_t scratch_budget);
-#define B2ND_ARGSORT_API 4
+#define B2ND_ARGSORT_API 7
+
+/** Stable last-axis order for a strided resident view of fixed-width records.
+ * The offset and type projections follow b2nd_argsort_rows_by. Output is a
+ * disjoint, contiguous int64 buffer with the same shape. Scratch holds one
+ * row of positions, codes and at most one projected field. */
+BLOSC_EXPORT int b2nd_argsort_records(const b2nd_view_t *view, const size_t *offsets,
+                                      const b2nd_exec_dtype_t *types, size_t nkeys,
+                                      int64_t *positions, size_t capacity, size_t budget);
+
+/** Stable lexicographic order of equally sized, contiguous native-order vectors.
+ * The first key has highest priority. descending may be NULL for ascending
+ * order. Float NaNs follow finite values in either direction. Output must
+ * be independent of all keys. Scratch is at most 16 bytes per row. */
+BLOSC_EXPORT int b2nd_argsort_views(const b2nd_view_t *keys, const uint8_t *descending, size_t nkeys,
+                                    int64_t *positions, size_t capacity, size_t budget);
+
+typedef struct {
+  b2nd_view_t keys;
+  const int64_t *positions;
+} b2nd_index_run_t;
+
+typedef struct {
+  const void *lower, *upper;  /* Native scalars of the key type, NULL for an open end. */
+  bool lower_inclusive, upper_inclusive;
+} b2nd_index_range_t;
+
+/** Each chunk contains sorted keys and their unsigned IDs. Optional chunk
+ * and segment bounds are packed (first,last) pairs of the key type. Supply
+ * separate lower and upper chunk vectors in chunks and ends when needed.
+ * The last row of segments may be padded to a whole chunk. */
+typedef struct {
+  b2nd_span_input keys, ids, chunks, ends, segments;
+  size_t chunk_len, segment_len, id_width;
+} b2nd_index_source_t;
+
+typedef struct {
+  const b2nd_index_source_t *runs;
+  size_t nruns;
+  b2nd_exec_dtype_t dtype;
+  size_t itemsize;
+  b2nd_index_range_t range;
+  bool local;                /* IDs relative to the original chunk */
+  size_t buckets;            /* nonzero for a chunk-by-bucket mask */
+  unsigned lossy_bits;       /* low bits dropped from bucket keys */
+  int16_t workers;
+  size_t decode_budget;      /* bytes shared by the private decoder caches */
+} b2nd_index_query_t;
+
+typedef struct {
+  int64_t *positions;
+  uint8_t *mask;
+  size_t count, candidate_chunks, candidate_segments, workers;
+} b2nd_index_result_t;
+
+/** Round packed native integer or floating keys down in place for a bucket
+ * index. Preserves nonfinite values. Drop at most eight low bits per key. */
+BLOSC_EXPORT int b2nd_index_quantize(void *keys, size_t count, b2nd_exec_dtype_t type, unsigned bits);
+
+/** Search native keys. Global row IDs may be distributed over append runs.
+ * For chunk-local IDs or bucket masks supply one run. Returns ascending
+ * positions or a row-major mask (count bytes). The caller must release the
+ * result with b2nd_index_free. Callback inputs are read synchronously. */
+BLOSC_EXPORT int b2nd_index_lookup(const b2nd_index_query_t *query, b2nd_index_result_t *result);
+BLOSC_EXPORT void b2nd_index_free(b2nd_index_result_t *result);
+
+/** Collect physical positions from a Boolean vector. Pass the data chunk
+ * count for a sparse-gather probe, or zero to collect every position.
+ * A probe returning 1 recommends dense selection and owns no memory.
+ * Release a successful result with b2nd_index_free. */
+BLOSC_EXPORT int b2nd_mask_positions(const b2nd_span_input *mask, size_t data_chunks,
+                                    b2nd_index_result_t *result);
+/** Set positions to true in a stored Boolean vector. Repeated IDs are allowed. */
+BLOSC_EXPORT int b2nd_mark_rows(b2nd_array_t *mask, const int64_t *positions, size_t count);
+
+/* Packed summary records contain two native keys (minimum, maximum) and one
+ * flag byte. All-null segments also carry EMPTY. A null fill is never a NaN
+ * observation. Sorted segments need just a pair of boundary keys. */
+#define B2ND_SUMMARY_EMPTY 1
+#define B2ND_SUMMARY_HAS_NAN 2
+#define B2ND_SUMMARY_ALL_NULL 4
+typedef struct {
+  size_t segment_len;
+  void *records;
+  size_t capacity;           /* bytes */
+} b2nd_summary_level_t;
+
+typedef struct {
+  b2nd_span_input values, valid;
+  const void *sentinel;      /* optional native null sentinel */
+  b2nd_exec_dtype_t dtype;
+  size_t itemsize, count;    /* summarize the first count items */
+  bool sorted;
+  b2nd_span_input prefix;    /* optional existing summaries for complete segments */
+  size_t prefix_len;         /* rows in each prefix record, for a single aggregate */
+} b2nd_summary_request_t;
+
+/** Build one or more levels in a single traversal. A short validity mask
+ * leaves trailing items valid. Output storage must be distinct from inputs. */
+BLOSC_EXPORT int b2nd_summarize(const b2nd_summary_request_t *request,
+                               const b2nd_summary_level_t *levels, size_t nlevels);
+/** Fill one byte per summary record with its possible range membership. */
+BLOSC_EXPORT int b2nd_summary_candidates(const b2nd_span_input *summaries, b2nd_exec_dtype_t dtype,
+                                        size_t width, const b2nd_index_range_t *range,
+                                        uint8_t *mask, size_t capacity);
+
+/** Sort native contiguous keys by value then position. NULL positions
+ * assign consecutive IDs starting at first. The disjoint output buffers
+ * must hold count items. Returns the worker count or a negative error. */
+BLOSC_EXPORT int b2nd_order_run(const b2nd_index_run_t *input, int64_t first, int16_t workers,
+                               void *keys, int64_t *positions, size_t count);
+
+/** Merge two stored sorted runs, breaking ties by native int64 row ID.
+ * Scratch holds three windows of out->chunkshape[0] key/ID pairs. Supply
+ * distinct, newly allocated destinations. Discard both on failure. */
+BLOSC_EXPORT int b2nd_merge_index_runs(b2nd_array_t *left, b2nd_array_t *left_ids,
+                          b2nd_array_t *right, b2nd_array_t *right_ids,
+                          b2nd_exec_dtype_t dtype, b2nd_array_t *out, b2nd_array_t *positions);
+
+
+/** Merge a full index and its sorted append runs by primary value and row ID.
+ * Each run has parallel arrays of keys and native int64 positions. STRING
+ * keys use UTF-32, BYTES keys compare bytewise. Secondary projections refine
+ * ties. An optional subset restricts returned positions. Pass count equal to
+ * the array length when subset is NULL. Capacity and budget are in bytes.
+ * The caller owns the disjoint output buffer. */
+BLOSC_EXPORT int b2nd_argsort_indexed(b2nd_array_t *array, b2nd_array_t *const *values, b2nd_array_t *const *indices,
+                                      size_t nruns, b2nd_exec_dtype_t primary, const size_t *offsets,
+                                      const b2nd_exec_dtype_t *types, size_t nkeys, const int64_t *subset,
+                                      size_t count, int64_t *out, size_t capacity, size_t *written, size_t budget);
 
 /** Stable positions along the last axis of a plain real numeric array.
  * Both arrays must have the same shape. The distinct output stores native
  * int64 indices relative to each row. Workspace includes one decoded source
- * chunk, one row of values and sort state, and a bounded output slab. */
-#define B2ND_ARGSORT_ROWS_API 1
+ * chunk, a bounded slab of values and positions, and sort state per worker. */
+#define B2ND_ARGSORT_ROWS_API 2
 BLOSC_EXPORT int b2nd_argsort_rows(b2nd_array_t *array, b2nd_exec_dtype_t dtype,
                                   b2nd_array_t *out, size_t budget);
+
+/** Stable last-axis indices with the key projections used by b2nd_argsort.
+ * Ties preserve input order. Rows exceeding the workspace budget use temporary
+ * runs and stream their merged indices to the int64 destination. */
+BLOSC_EXPORT int b2nd_argsort_rows_by(b2nd_array_t *array, const size_t *offsets,
+                                      const b2nd_exec_dtype_t *types, size_t nkeys,
+                                      b2nd_array_t *out, size_t budget);
 
 /** Whether the linked kernel library supplies extended argsort projections. */
 BLOSC_EXPORT bool b2nd_argsort_extended_available(void);

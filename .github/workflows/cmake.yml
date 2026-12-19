@@ -11,7 +11,7 @@ jobs:
     - name: Build and test an installed static consumer
       run: |
         git clone https://github.com/Blosc/miniexpr.git "$RUNNER_TEMP/miniexpr"
-        git -C "$RUNNER_TEMP/miniexpr" checkout fee26debc86c143dd6671ada9fbdee95ea35eb57
+        git -C "$RUNNER_TEMP/miniexpr" checkout 3194e1d0d4f6bc15a038a61c261a5823ee9c52a4
         cmake -S "$RUNNER_TEMP/miniexpr" -B build-me \
           -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/me-install" \
           -DMINIEXPR_BUILD_SHARED=OFF \
@@ -56,7 +56,7 @@ jobs:
     - name: Build and test WASM32 core and installed static consumers
       run: |
         git clone https://github.com/Blosc/miniexpr.git "$RUNNER_TEMP/miniexpr"
-        git -C "$RUNNER_TEMP/miniexpr" checkout fee26debc86c143dd6671ada9fbdee95ea35eb57
+        git -C "$RUNNER_TEMP/miniexpr" checkout 3194e1d0d4f6bc15a038a61c261a5823ee9c52a4
         WASM_FLAGS=(
           -G Ninja
           -DCMAKE_BUILD_TYPE=Release
@@ -191,7 +191,7 @@ jobs:
           - name: Windows Clang Win64
             os: windows-latest
             compiler: clang-cl
-            cmake-args: -G Ninja
+            cmake-args: -G Ninja -DBLOSC2_BUILD_COMPUTE=ON
 
           - name: Windows MSVC Win64
             os: windows-latest
@@ -248,6 +248,14 @@ jobs:
     - name: Run test cases
       run: ctest -C Release -j 4 --output-on-failure --max-width 120
       working-directory: ${{ matrix.build-dir || '.' }}
+
+    - name: Test the installed compute API on Windows
+      if: matrix.name == 'Windows Clang Win64'
+      run: |
+        cmake --install . --config Release --prefix "$env:RUNNER_TEMP/blosc-install"
+        cmake -S tests/installed-miniexpr -B build-consumer -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP/blosc-install"
+        cmake --build build-consumer --config Release --parallel 4
+        ctest --test-dir build-consumer -C Release --no-tests=error --output-on-failure
 
     - name: Verify the private OpenBLAS pool preserves the shared provider
       if: matrix.name == 'Ubuntu GCC'

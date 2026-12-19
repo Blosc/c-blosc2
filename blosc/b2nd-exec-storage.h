@@ -3,24 +3,10 @@
 #define B2ND_EXEC_STORAGE_H
 #include "b2nd-exec.h"
 #include "b2nd.h"
-#include "blosc2/filters-registry.h"
+#include "b2nd-private.h"
 
-/* Input decoding capabilities, not a numeric filter-ID range. BYTEDELTA is a
- * bundled, lossless block-local filter; its decoder needs no mutable schunk
- * state. Unreviewed filters still decline before any payload is decoded.
- * Compressed sinks have a separate admission contract. */
 static inline bool b2nd_exec_storage_input_filter_supported(uint8_t filter) {
-    switch (filter) {
-        case BLOSC_NOFILTER:
-        case BLOSC_SHUFFLE:
-        case BLOSC_BITSHUFFLE:
-        case BLOSC_DELTA:
-        case BLOSC_TRUNC_PREC:
-        case BLOSC_FILTER_BYTEDELTA:
-            return true;
-        default:
-            return false;
-    }
+    return b2nd_compute_filter(filter) || filter == BLOSC_TRUNC_PREC;
 }
 
 typedef struct {
@@ -33,6 +19,7 @@ typedef struct {
     size_t read_spans; /* Attempted logical span reads, including a failing span. */
     size_t evaluated_groups;
     size_t max_group_items;
+    size_t output_buffer_bytes, write_calls, written_bytes;
 } b2nd_exec_storage_report;
 
 typedef me_status (*b2nd_exec_source_read_fn)(void *context, const size_t *indices,
@@ -81,7 +68,7 @@ typedef struct {
  * broadcasting and optional mixed resident views when `arrays[i]` is NULL and
  * `views != NULL`). Admits maps, whole-domain/partial-axis reductions (including
  * moments and arg-extrema), and elementwise compressed sinks
- * (`b2nd_exec_sink_prefilter`). Arrays/schunk metadata and contents must remain
+ * (`b2nd_exec_sink_array`). Arrays/schunk metadata and contents must remain
  * unchanged for the call. Decode and gather/mapped budgets are independent; all
  * preflight precedes compressed reads or sink writes. Each worker owns single-thread
  * codec contexts and private decode caches without mutating shared `current_nchunk`.
@@ -114,9 +101,11 @@ me_status b2nd_exec_sink_typed_reader_into(const b2nd_exec_schedule *schedule,
 /* Materialize an elementwise schedule directly into a compressed in-memory
  * b2nd_array_t destination using a block-level Blosc2 compression prefilter.
  * Validates all inputs/outputs/budgets before mutating `output`. */
-me_status b2nd_exec_sink_prefilter(const b2nd_exec_schedule *schedule,
+bool b2nd_exec_matches_partitions(const b2nd_exec_schedule *schedule, const b2nd_array_t *out);
+me_status b2nd_exec_sink_array(const b2nd_exec_schedule *schedule,
                                    const b2nd_array_t *const *arrays,
-                                   const b2nd_exec_view *views, size_t ninputs,
+                                   const b2nd_exec_view *views, const b2nd_exec_source *sources,
+                                   size_t ninputs,
                                    b2nd_array_t *output, unsigned raise_mask,
                                    size_t max_decode_bytes, size_t max_gather_bytes,
                                    const b2nd_exec_jobs *jobs,
@@ -160,6 +149,7 @@ me_status b2nd_exec_execute_partitions(const b2nd_exec_schedule *schedule,
                                        const b2nd_exec_source *sources,
                                        size_t ninputs,
                                        me_mut_buffer output,
+                                       b2nd_array_t *destination, size_t max_output_bytes,
                                        unsigned raise_mask,
                                        size_t max_decode_bytes,
                                        size_t max_gather_bytes,
