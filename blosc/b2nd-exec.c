@@ -496,8 +496,10 @@ static bool emit_text(char *source, size_t capacity, size_t *used, const char *t
     return true;
 }
 
-static bool capture_small_int(const b2nd_exec_node *n, int *out_val) {
+static bool power_literal(const b2nd_exec_node *n, bool integer_powers, int *out_val) {
     if (!n || n->op != B2ND_EXEC_CAPTURE) return false;
+    /* MiniExpr also lowers x**2 to x*x by default. Keep typed and floating exponents for promotion. */
+    if (!integer_powers && (n->category != ME_CAPTURE_WEAK || !integer_dtype(n->dtype))) return false;
     int64_t iv = 0;
     switch (n->dtype) {
         case ME_INT8: { int8_t v; memcpy(&v, n->scalar, sizeof(v)); iv = v; break; }
@@ -531,7 +533,7 @@ static bool capture_small_int(const b2nd_exec_node *n, int *out_val) {
         default:
             return false;
     }
-    if (iv < -64 || iv > 64) return false;
+    if (iv < -64 || iv > 64 || (!integer_powers && iv != 2)) return false;
     *out_val = (int)iv;
     return true;
 }
@@ -558,7 +560,7 @@ static bool emit_map(char *source, size_t capacity, size_t *used,
         for (size_t a = 0; a < n->nargs; a++) {
             if (a && !emit_text(source, capacity, used, ", ")) return false;
             int exp_val = 0;
-            if (a == 1 && is_pow && integer_powers && capture_small_int(&nodes[n->args[1]], &exp_val)) {
+            if (a == 1 && is_pow && power_literal(&nodes[n->args[1]], integer_powers, &exp_val)) {
                 snprintf(name, sizeof(name), "%d", exp_val);
                 if (!emit_text(source, capacity, used, name)) return false;
             } else if (!emit_map(source, capacity, used, nodes, uses, n->args[a], false, integer_powers)) {
@@ -578,7 +580,7 @@ static bool emit_map(char *source, size_t capacity, size_t *used,
         const char *op = binary_operator(n->op);
         if (!emit_text(source, capacity, used, op)) return false;
         int exp_val = 0;
-        if (n->op == B2ND_EXEC_POWER && integer_powers && capture_small_int(&nodes[n->args[1]], &exp_val)) {
+        if (n->op == B2ND_EXEC_POWER && power_literal(&nodes[n->args[1]], integer_powers, &exp_val)) {
             snprintf(name, sizeof(name), "%d", exp_val);
             if (!emit_text(source, capacity, used, name)) return false;
         } else if (!emit_map(source, capacity, used, nodes, uses, n->args[1], false, integer_powers)) {

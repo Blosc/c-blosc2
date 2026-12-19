@@ -815,6 +815,25 @@ int main(int argc, char **argv) {
         assert(report.mapped_bytes == 0);
         b2nd_exec_schedule_free(schedule);
         b2nd_exec_plan_free(plan);
+        if (dtype == ME_FLOAT32) {
+            /* A general powf can miss the correctly rounded square by one ULP. */
+            scale = 2;
+            memcpy(nodes[1].scalar, &scale, sizeof(scale));
+            nodes[2].op = B2ND_EXEC_POWER;
+            f32[0] = 8816.880859375f;
+            f32[1] = 23.001300811767578f;
+            f32[2] = -26.00160026550293f;
+            assert(b2nd_exec_prepare(&d, NULL, &plan, &error) == ME_SUCCESS);
+            assert(b2nd_exec_specialize(plan, &meta, 1, 2, 0, &schedule, &error) == ME_SUCCESS);
+            assert(b2nd_exec_execute(schedule, &input, 1, output, 0, NULL, &report, &error) == ME_SUCCESS);
+            for (int j = 0; j < 3; j++) assert(map32[j] == f32[j] * f32[j]);
+            b2nd_exec_schedule_free(schedule);
+            b2nd_exec_plan_free(plan);
+            nodes[1].category = ME_CAPTURE_TYPED;
+            assert(b2nd_exec_prepare(&d, NULL, &plan, &error) == ME_SUCCESS);
+            assert(b2nd_exec_describe(plan, &info) == ME_SUCCESS && info.dtype == ME_FLOAT64);
+            b2nd_exec_plan_free(plan);
+        }
     }
     /* Partitioned jobs: ordered combine, per-job FP scope, bounded scratch. */
     {

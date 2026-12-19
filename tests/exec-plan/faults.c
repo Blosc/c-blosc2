@@ -1,4 +1,5 @@
 /* Fail each allocation owned by the new planner, independently of core tests. */
+#undef NDEBUG
 #include <assert.h>
 #include <stdlib.h>
 #ifndef _WIN32
