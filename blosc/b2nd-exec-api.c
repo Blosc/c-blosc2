@@ -746,8 +746,6 @@ b2nd_exec_status_t b2nd_bind_text(const b2nd_view_t views[2], b2nd_array_t *cons
   src->unit = unit;
   size_t nreaders = readers ? 2 : 0;
   b2nd_exec_status_t rc = bind_views(v, arrays, 2, cache_bytes, src->inputs, readers, nreaders, false);
-  if (rc == B2ND_EXEC_ERR_UNSUPPORTED)
-    rc = bind_views(v, arrays, 2, cache_bytes, src->inputs, readers, nreaders, true);
   if (rc) { free(src); return rc; }
   for (size_t i = 0; i < nreaders; i++) {
     if (!readers[i].read) continue;
@@ -1011,6 +1009,7 @@ static b2nd_exec_status_t bind_views(const b2nd_view_t *views, b2nd_array_t *con
                                       const b2nd_source_t *borrowed, size_t nborrowed, bool sparse) {
   if (!views || !sources || !count || count > B2ND_EXEC_MAX_INPUTS + 1) return B2ND_EXEC_ERR_INVALID_ARG;
   memset(sources, 0, count * sizeof(*sources));
+  size_t budget = cache_bytes;
   size_t stored = 0;
   for (size_t i = 0; arrays && i < count; i++) {
     if (i < nborrowed && borrowed[i].read) continue;
@@ -1018,7 +1017,11 @@ static b2nd_exec_status_t bind_views(const b2nd_view_t *views, b2nd_array_t *con
     if (!a || !a->nitems) continue;
     if (!a->sc || a->sc->chunksize <= 0) return B2ND_EXEC_ERR_INVALID_ARG;
     size_t minimum = view_cache_bytes(a, sparse);
-    if (minimum == SIZE_MAX || minimum > cache_bytes) return B2ND_EXEC_ERR_UNSUPPORTED;
+    if (minimum == SIZE_MAX || minimum > cache_bytes) {
+      if (sparse) return B2ND_EXEC_ERR_UNSUPPORTED;
+      /* Retry before allocating any readers, caching one block per vector. */
+      return bind_views(views, arrays, count, budget, sources, borrowed, nborrowed, true);
+    }
     cache_bytes -= minimum;
     if (minimum == (size_t)a->sc->chunksize) stored++;
   }

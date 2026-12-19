@@ -557,8 +557,9 @@ typedef struct {
  * including offsets inside records. Otherwise the view borrows resident data.
  * The views describe the selected shape and physical element width. A two-byte
  * FLOAT32 view supplies IEEE binary16 values widened on read. Decoded chunks
- * share the cache budget. A BYTES view with native byte order passes raw
- * fixed-width records through unchanged. Keep storage stable through b2nd_release_views. */
+ * share the cache budget. If they do not fit, 1-D arrays cache one block each.
+ * A BYTES view with native byte order passes raw fixed-width records through
+ * unchanged. Keep storage stable through b2nd_release_views. */
 BLOSC_EXPORT b2nd_exec_status_t b2nd_bind_views(
     const b2nd_view_t *views, b2nd_array_t *const *arrays, size_t count,
     size_t cache_bytes, b2nd_source_t *sources);
@@ -635,13 +636,12 @@ BLOSC_EXPORT int b2nd_eval_utf8(const b2nd_utf8_eval_t *request, size_t *tiles);
  * use native UTF-32 (STRING) or both use BYTES. Only trailing zero padding is
  * removed. Optional readers[2] with a read callback replace the corresponding
  * views and must already have the broadcast result shape. Reader contexts
- * remain owned by the caller until release. A 1-D source can fit a single
- * block if a chunk exceeds the cache
- * budget. Release the result with b2nd_release_views as for b2nd_bind_views. */
+ * remain owned by the caller until release. The cache and release rules
+ * are the same as for b2nd_bind_views. */
 BLOSC_EXPORT b2nd_exec_status_t b2nd_bind_text(const b2nd_view_t views[2], b2nd_array_t *const *arrays,
                                               const b2nd_source_t *readers,
                                               b2nd_text_op_t op, size_t cache_bytes, b2nd_source_t *source);
-/** Release a successful binding. Optional decodes receives one count per source. */
+/** Release a successful binding. Optional decodes counts chunk or block reads per source. */
 BLOSC_EXPORT void b2nd_release_views(b2nd_source_t *sources, size_t count, size_t *decodes);
 /** Store a view into a distinct array of the same shape. A BYTES view copies
  * records verbatim. Numeric views convert to the destination storage dtype,

@@ -1506,7 +1506,15 @@ static void check_bound_views(void) {
                        .byte_order=B2ND_BYTE_ORDER_BIG, .shape={4}, .strides={-4}};
   b2nd_operand_t input = TEST_OPERAND_INITIALIZER;
   input.kind = B2ND_OPERAND_SOURCE;
-  assert(b2nd_bind_views(&view, &array, 1, 7, &input.as.source) == B2ND_EXEC_ERR_UNSUPPORTED);
+  assert(b2nd_bind_views(&view, &array, 1, 3, &source) == B2ND_EXEC_ERR_UNSUPPORTED);
+  assert(b2nd_bind_views(&view, &array, 1, 4, &source) == 0);
+  idx[0] = idx[1] = 0;
+  idx[2] = 3;
+  assert(source.read(source.context, idx, 3, decoded, sizeof(decoded), NULL) == 0);
+  assert(decoded[0] == 2048 && decoded[1] == 2048 && decoded[2] == -2048);
+  size_t block_reads;
+  b2nd_release_views(&source, 1, &block_reads);
+  assert(block_reads == 2);
   assert(b2nd_bind_views(&view, &array, 1, 8, &input.as.source) == 0);
   b2nd_exec_node_t nodes[] = {B2ND_EXEC_NODE_INITIALIZER, B2ND_EXEC_NODE_INITIALIZER};
   nodes[0].dtype = B2ND_DTYPE_FLOAT32;
