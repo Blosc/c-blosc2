@@ -17,6 +17,7 @@ typedef struct {
     size_t decoded_bytes;
     size_t cache_hits; /* Logical item lookups served by an owned cache slot. */
     size_t read_spans; /* Attempted logical span reads, including a failing span. */
+    size_t read_items, max_read_items, read_bytes; /* Completed unmasked reads for stage reports. */
     size_t evaluated_groups;
     size_t max_group_items;
     size_t output_buffer_bytes, write_calls, written_bytes;
@@ -76,6 +77,13 @@ typedef struct {
  * using only decode budget left after task admission. A one-slot budget preserves
  * the original reader footprint. Cache policy never changes logical reduction order. */
 struct b2nd_exec_writer;
+/* Stages check all chunk headers against the final output before running any child. */
+typedef enum {
+    B2ND_READ_FULL,
+    B2ND_READ_VALIDATE_STAGE,
+    B2ND_READ_RUN_STAGE
+} b2nd_exec_read_phase;
+
 me_status b2nd_exec_sink_typed_writer(const b2nd_exec_schedule *schedule,
                                       const b2nd_array_t *const *arrays,
                                       const b2nd_exec_view *views, size_t ninputs,
@@ -92,6 +100,7 @@ me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
                                       const b2nd_exec_jobs *jobs,
                                       b2nd_exec_storage_report *report, me_error *error);
 me_status b2nd_exec_sink_typed_reader_into(const b2nd_exec_schedule *schedule,
+                                      b2nd_exec_read_phase phase,
                                       const b2nd_array_t *const *arrays,
                                       const b2nd_exec_view *views, size_t ninputs,
                                       const b2nd_exec_output_view *output, unsigned raise_mask,

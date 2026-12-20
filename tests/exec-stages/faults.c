@@ -13,18 +13,6 @@ static void stage_finish_fault(b2nd_exec_callback_report *report) {
         report->execution.fp.supported = false;
     }
 }
-static me_status stage_execute_sources(const b2nd_exec_schedule *schedule,
-                                       const b2nd_exec_source *sources,
-                                       const b2nd_exec_view *views, size_t ninputs,
-                                       me_mut_buffer output, const b2nd_exec_sink *sink,
-                                       unsigned raise_mask, size_t max_gather_bytes,
-                                       size_t max_output_bytes,
-                                       b2nd_exec_callback_report *report, me_error *error) {
-    me_status st = b2nd_exec_execute_sources(schedule, sources, views, ninputs, output,
-        sink, raise_mask, max_gather_bytes, max_output_bytes, report, error);
-    stage_finish_fault(report);
-    return st;
-}
 static me_status stage_execute_sources_into(const b2nd_exec_schedule *schedule,
                                             const b2nd_exec_source *sources,
                                             const b2nd_exec_view *views, size_t ninputs,
@@ -44,12 +32,10 @@ static void *stage_calloc(size_t count, size_t size) {
 }
 #define malloc stage_malloc
 #define calloc stage_calloc
-#define b2nd_exec_execute_sources stage_execute_sources
 #define b2nd_exec_execute_sources_into stage_execute_sources_into
 #include "../../blosc/b2nd-exec-stages.c"
 #undef malloc
 #undef calloc
-#undef b2nd_exec_execute_sources
 #undef b2nd_exec_execute_sources_into
 #define STAGE_FAULT_TEST 1
 #include "../installed-miniexpr/exec-stages.c"

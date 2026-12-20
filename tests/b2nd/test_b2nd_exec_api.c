@@ -155,8 +155,9 @@ static b2nd_exec_status_t test_cb_write(void *context, size_t offset_items, size
 
 static void test_blizz_output(void) {
   enum { N = 2049, CHUNK = 1024, BLOCK = 128 };
-  double data[N];
-  for (int i = 0; i < N; i++) data[i] = i;
+  /* Alternate a tiny stored chunk, a dense one and a padded tail. */
+  double data[N], got[N];
+  for (int i = 0; i < N; i++) data[i] = i < CHUNK ? -1 : sin((double)i);
   b2nd_array_t *x = make_1d_f64(data, N, CHUNK, BLOCK, BLOSC_BLIZZ);
   const b2nd_array_t *inputs[] = {x};
   const char *names[] = {"x"};
@@ -176,8 +177,11 @@ static void test_blizz_output(void) {
   /* Each admitted worker owns a decode block, even if one finishes all the work. */
   assert(report.decode_bytes == run.workers * BLOCK * sizeof(double));
 #endif
-  assert(b2nd_to_cbuffer(out, data, sizeof(data)) == 0);
-  for (int i = 0; i < N; i++) assert(data[i] == i + 1);
+  b2nd_array_t *second = NULL;
+  assert(b2nd_eval("x + 2", names, inputs, 1, &opts, &second, NULL) == B2ND_EXEC_SUCCESS);
+  b2nd_free(second);
+  assert(b2nd_to_cbuffer(out, got, sizeof(got)) == 0);
+  for (int i = 0; i < N; i++) assert(got[i] == data[i] + 1);
   b2nd_free(out);
   b2nd_free(x);
 }
@@ -417,7 +421,9 @@ static void test_graph_compose_lifetimes_and_abi(void) {
   imeta.ndim = 1;
   imeta.shape[0] = 6;
   b2nd_schedule_t *gsched = NULL;
-  assert(b2nd_schedule_create(gplan, &imeta, 1, NULL, &gsched, &err) == B2ND_EXEC_SUCCESS);
+  b2nd_schedule_options_t tiles = B2ND_SCHEDULE_OPTIONS_INITIALIZER;
+  tiles.tile_items = 2;
+  assert(b2nd_schedule_create(gplan, &imeta, 1, &tiles, &gsched, &err) == B2ND_EXEC_SUCCESS);
 
   /* Refcounted safety: free the plan BEFORE describing/executing the schedule! */
   b2nd_plan_free(gplan);
@@ -453,6 +459,46 @@ static void test_graph_compose_lifetimes_and_abi(void) {
   for (int i = 0; i < 6; i++) {
     assert(out_buf[i] == in_buf[i] - 21.0);
   }
+
+  /* The ordered floating sum feeds a parallel map with one shared scalar. */
+  b2nd_run_options_t run = B2ND_RUN_OPTIONS_INITIALIZER;
+  run.workers = 3;
+  assert(b2nd_execute(gsched, &op_in, 1, &op_out, &run, &rep, &err) == B2ND_EXEC_SUCCESS);
+#ifndef _WIN32
+  assert(rep.tasks == 3);
+#endif
+  assert(rep.intermediate_bytes == sizeof(double) && !rep.live_intermediate_bytes);
+  for (int i = 0; i < 6; i++) assert(out_buf[i] == in_buf[i] - 21.0);
+
+  b2nd_array_t *staged_input = make_1d_f64(in_buf, 6, 4, 2, BLOSC_BLIZZ);
+  b2nd_operand_t array_in = B2ND_OPERAND_INITIALIZER;
+  array_in.kind = B2ND_OPERAND_ARRAY;
+  array_in.as.array = staged_input;
+  assert(b2nd_schedule_admit(gsched, &array_in, 1, &op_out, &admitted, &err) == B2ND_EXEC_SUCCESS);
+  assert(admitted);
+  run.max_decode_bytes = 4 * sizeof(double);
+  memset(out_buf, 0, sizeof(out_buf));
+  assert(b2nd_execute(gsched, &array_in, 1, &op_out, &run, &rep, &err) == B2ND_EXEC_SUCCESS);
+  assert(rep.tasks == 1 && rep.decode_bytes == run.max_decode_bytes && rep.decodes > 0);
+  assert(rep.read_items == 12 && rep.read_bytes == 12 * sizeof(double) && rep.max_read_items == 2);
+  assert(rep.read_calls == rep.read_spans && rep.read_calls == 6);
+  for (int i = 0; i < 6; i++) assert(out_buf[i] == in_buf[i] - 21.0);
+  run.max_decode_bytes--;
+  out_buf[0] = 99;
+  assert(b2nd_execute(gsched, &array_in, 1, &op_out, &run, &rep, &err) == B2ND_EXEC_ERR_INVALID_ARG);
+  assert(!rep.entered_stages && !rep.decodes && out_buf[0] == 99);
+  run.max_decode_bytes = 12 * sizeof(double);
+  b2nd_output_t alias = op_out;
+  alias.as.view.base = staged_input->sc->data[0];
+  assert(b2nd_execute(gsched, &array_in, 1, &alias, &run, &rep, &err) == B2ND_EXEC_ERR_UNSUPPORTED);
+  assert(!rep.entered_stages && !rep.decodes);
+  assert(b2nd_execute(gsched, &array_in, 1, &op_out, &run, &rep, &err) == B2ND_EXEC_SUCCESS);
+#ifndef _WIN32
+  assert(rep.tasks == 3 && rep.decode_bytes <= run.max_decode_bytes);
+#endif
+  assert(rep.read_items == 12 && rep.max_read_items == 2);
+  for (int i = 0; i < 6; i++) assert(out_buf[i] == in_buf[i] - 21.0);
+  b2nd_free(staged_input);
   b2nd_schedule_free(gsched);
 
   /* Shared computed node splits automatically; shared scalar computation rejects with node id. */

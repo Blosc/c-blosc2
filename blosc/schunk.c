@@ -1542,18 +1542,22 @@ static int64_t schunk_update_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
     BLOSC_TRACE_ERROR("%" PRId64 " chunk can not be obtained from schunk.", nchunk);
     return rc;
   }
-  schunk->requires_frame_v4 |= (flags2 & BLOSC2_SECONDARY_MASK) != 0;
-  schunk->current_nchunk = nchunk;
-
   blosc2_frame_s* frame = (blosc2_frame_s*)(schunk->frame);
   bool private_copy = chunk_needs_private_copy(frame, how);
   if (private_copy) {
     // Make a copy of the chunk
     uint8_t *chunk_copy = malloc(chunk_cbytes);
+    if (chunk_copy == NULL) {
+      schunk->flags2 = old_flags2;
+      schunk->chunksize = old_chunksize;
+      return BLOSC2_ERROR_MEMORY_ALLOC;
+    }
     memcpy(chunk_copy, chunk, chunk_cbytes);
     chunk = chunk_copy;
   }
 
+  schunk->requires_frame_v4 |= (flags2 & BLOSC2_SECONDARY_MASK) != 0;
+  schunk->current_nchunk = nchunk;
   if (schunk->frame == NULL) {
     /* Update counters */
     schunk->nbytes += chunk_nbytes;
@@ -1573,8 +1577,9 @@ static int64_t schunk_update_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
   // Update super-chunk or frame
   if (schunk->frame == NULL) {
     if (how == CHUNK_GIVEN && (chunk_cbytes < chunk_nbytes)) {
-      // We still want to do a shrink of the chunk
-      chunk = realloc(chunk, chunk_cbytes);
+      // Shrinking is optional. The original allocation is valid on failure.
+      uint8_t *smaller = realloc(chunk, chunk_cbytes);
+      if (smaller != NULL) chunk = smaller;
     }
 
     // Free old chunk and add reference to new chunk

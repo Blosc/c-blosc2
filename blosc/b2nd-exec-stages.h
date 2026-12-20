@@ -34,6 +34,7 @@ typedef struct {
 
 typedef struct {
     b2nd_exec_callback_report stages[B2ND_EXEC_MAX_STAGES];
+    b2nd_exec_storage_report storage;
     size_t entered_stages;
     size_t intermediate_bytes; /* Peak owned stage results, excludes tile/core scratch. */
     size_t live_intermediate_bytes; /* Zero on every return, including failure. */
@@ -87,10 +88,12 @@ void b2nd_exec_staged_schedule_free(b2nd_exec_staged_schedule *schedule);
 me_status b2nd_exec_staged_describe(const b2nd_exec_staged_schedule *schedule,
                                    size_t stage, b2nd_exec_stage_info *out);
 
+bool b2nd_exec_staged_has_mask(const b2nd_exec_staged_schedule *schedule);
+
 /* Validate ALL stages' bindings, output and gather budgets before the first
  * callback. Callback failures propagate without replay. Output must be disjoint
  * from every resident operand allocation. As with direct maps, a failing final
- * map may have written a prefix; intermediate values never escape. As in the
+ * map may have written some tiles. Intermediate values never escape. As in the
  * adapter, raise_mask applies after each stage's traversal: a flagged producer
  * must not enter its consumer. Reports retain the union of entered stages. */
 me_status b2nd_exec_staged_execute_sources(const b2nd_exec_staged_schedule *schedule,
@@ -101,11 +104,13 @@ me_status b2nd_exec_staged_execute_sources(const b2nd_exec_staged_schedule *sche
                                           b2nd_exec_staged_report *report,
                                           me_error *error);
 me_status b2nd_exec_staged_execute_sources_into(const b2nd_exec_staged_schedule *schedule,
+                                               const b2nd_array_t *const *arrays,
                                                const b2nd_exec_source *sources,
                                                const b2nd_exec_view *views, size_t ninputs,
                                                const b2nd_exec_output_view *output,
                                                unsigned raise_mask,
-                                               size_t max_gather_bytes,
+                                               size_t max_decode_bytes, size_t max_gather_bytes,
+                                               const b2nd_exec_jobs *jobs, bool automatic,
                                                b2nd_exec_staged_report *report,
                                                me_error *error);
 #endif

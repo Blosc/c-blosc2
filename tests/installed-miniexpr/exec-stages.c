@@ -871,11 +871,13 @@ int main(void) {
     sources[0] = (b2nd_exec_source){sizeof(b2nd_exec_source), ME_FLOAT64, 8, 2, {2, 3}, NULL, NULL};
     views[0] = (b2nd_exec_view){sizeof(views[0]), fin, sizeof(fin), 0, {24, 8}, 0};
     b2nd_exec_output_view f_out = {sizeof(f_out), fout, sizeof(fout), 0, {8, 16}};
-    assert(b2nd_exec_staged_execute_sources_into(schedule, sources, views, 1, &f_out, 0, 128, &report, &error) == ME_SUCCESS);
+    assert(b2nd_exec_staged_execute_sources_into(schedule, NULL, sources, views, 1, &f_out,
+        0, 0, 128, NULL, false, &report, &error) == ME_SUCCESS);
     double expected_f[6] = {-4, -1, -5, -2, -6, -3};
     for (int i = 0; i < 6; i++) assert(fout[i] == expected_f[i]);
     b2nd_exec_output_view bad_out = {sizeof(bad_out), fout, sizeof(fout), 0, {0, 8}};
-    assert(b2nd_exec_staged_execute_sources_into(schedule, sources, views, 1, &bad_out, 0, 128, &report, &error) == ME_ERR_INVALID_ARG);
+    assert(b2nd_exec_staged_execute_sources_into(schedule, NULL, sources, views, 1, &bad_out,
+        0, 0, 128, NULL, false, &report, &error) == ME_ERR_INVALID_ARG);
     b2nd_exec_staged_schedule_free(schedule);
     b2nd_exec_staged_plan_free(plan);
     puts("Typed reduction-to-map stages passed");

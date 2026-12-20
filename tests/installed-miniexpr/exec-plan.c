@@ -1484,6 +1484,20 @@ int main(int argc, char **argv) {
             }
             b2nd_exec_schedule_free(schedule);
         }
+        /* Seven tiles fit four pairwise jobs. Scratch for three jobs requires
+         * realigning to two groups of four tiles, including the short tail. */
+        m_pw_par.shape[0] = 891;
+        assert(b2nd_exec_specialize_ex(plan, &m_pw_par, 1, 128, 1024, true, &schedule, &error) == ME_SUCCESS);
+        b2nd_exec_view reverse = {sizeof(reverse), pw_par_data, sizeof(pw_par_data), 890 * 8, {-8}, 0};
+        b2nd_exec_jobs limited = B2ND_EXEC_JOBS_INITIALIZER(4, 3 * 1024);
+        double serial = 0, capped = 0;
+        assert(b2nd_exec_execute_views(schedule, &reverse, 1, (me_mut_buffer){&serial, sizeof(serial)},
+            0, 1024, NULL, &report, &error) == ME_SUCCESS);
+        assert(b2nd_exec_execute_views(schedule, &reverse, 1, (me_mut_buffer){&capped, sizeof(capped)},
+            0, 1024, &limited, &report, &error) == ME_SUCCESS);
+        assert(report.tasks == expected_tasks(2) && report.tiles == 7);
+        assert(memcmp(&serial, &capped, sizeof(capped)) == 0);
+        b2nd_exec_schedule_free(schedule);
         b2nd_exec_plan_free(plan);
 
         /* Aliasing staging adapter: exact reverse in-place, over-budget rejection, raise_mask unchanged. */

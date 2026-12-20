@@ -2,6 +2,7 @@
 #include "b2nd-exec-storage.h"
 #include "b2nd-exec-private.h"
 #include "b2nd-private.h"
+#include "blosc-private.h"
 #include "context.h"
 #include "frame.h"
 #include "threading.h"
@@ -34,6 +35,7 @@ typedef struct {
     int64_t dom_shape[B2ND_EXEC_MAX_RANK];
     bool is_reduction, reduced_axis[B2ND_EXEC_MAX_RANK], fast_linear;
     size_t decodes, decoded_bytes, cache_hits, read_spans;
+    size_t read_items, max_read_items;
 } storage_input;
 
 static int storage_fetch_chunk(const b2nd_array_t *a, blosc2_pthread_mutex_t *lock,
@@ -396,6 +398,11 @@ static me_status storage_decode_block_linear(storage_input *state, size_t chunk,
     return ME_SUCCESS;
 }
 
+static void storage_record_read(storage_input *state, size_t count) {
+    state->read_items += count;
+    if (count > state->max_read_items) state->max_read_items = count;
+}
+
 /* In 1-D, physical blocks are consecutive within a decoded chunk, including
  * when a logical span crosses a block boundary. Never borrow across chunks
  * (or across blocks in block_mode): a later decode could overwrite the first
@@ -424,6 +431,7 @@ static me_status storage_borrow(void *context, size_t group, size_t pos, size_t 
         if (status != ME_SUCCESS) return status;
         state->cache_hits += count - (miss ? 1 : 0);
         *output = (me_buffer){state->decoded + bitem * state->itemsize, count * state->itemsize};
+        storage_record_read(state, count);
         return ME_SUCCESS;
     }
     bool miss = false;
@@ -432,6 +440,7 @@ static me_status storage_borrow(void *context, size_t group, size_t pos, size_t 
     if (status != ME_SUCCESS) return status;
     state->cache_hits += count - (miss ? 1 : 0);
     *output = (me_buffer){state->decoded + local * state->itemsize, count * state->itemsize};
+    storage_record_read(state, count);
     return ME_SUCCESS;
 }
 
@@ -484,7 +493,9 @@ static me_status storage_read_masked(void *context, size_t group, size_t pos, si
 
 static me_status storage_read(void *context, size_t group, size_t pos, size_t count,
                               me_mut_buffer output, me_error *error) {
-    return storage_read_masked(context, group, pos, count, NULL, output, error);
+    me_status status = storage_read_masked(context, group, pos, count, NULL, output, error);
+    if (status == ME_SUCCESS) storage_record_read(context, count);
+    return status;
 }
 
 static me_status storage_read_masked(void *context, size_t group, size_t pos, size_t count,
@@ -667,7 +678,7 @@ static me_status storage_read_into_impl(const b2nd_exec_schedule *schedule,
                                       size_t max_decode_bytes, size_t max_gather_bytes,
                                       const b2nd_exec_jobs *jobs,
                                       b2nd_exec_storage_report *report, me_error *error,
-                                      const b2nd_exec_writer *writer) {
+                                      const b2nd_exec_writer *writer, b2nd_exec_read_phase phase) {
     if (report) *report = (b2nd_exec_storage_report){0};
     if (error) *error = (me_error){0};
     if (!schedule || (!arrays && !views) || !report || !ninputs || ninputs > B2ND_EXEC_MAX_INPUTS ||
@@ -747,10 +758,13 @@ static me_status storage_read_into_impl(const b2nd_exec_schedule *schedule,
     if (output_span.capacity > UINTPTR_MAX - (uintptr_t)output_span.data) {
         return storage_error(error, ME_ERR_INVALID_ARG, "Invalid storage output extent");
     }
-    for (size_t i = 0; i < ninputs; i++) {
-        if (!is_reader[i]) continue;
-        status = storage_validate_chunks(&base_states[i], &output_span, error);
-        if (status != ME_SUCCESS) return status;
+    if (phase != B2ND_READ_RUN_STAGE) {
+        for (size_t i = 0; i < ninputs; i++) {
+            if (!is_reader[i]) continue;
+            status = storage_validate_chunks(&base_states[i], &output_span, error);
+            if (status != ME_SUCCESS) return status;
+        }
+        if (phase == B2ND_READ_VALIDATE_STAGE) return ME_SUCCESS;
     }
     b2nd_exec_jobs capped_jobs;
     const b2nd_exec_jobs *eff_jobs = jobs;
@@ -765,6 +779,22 @@ static me_status storage_read_into_impl(const b2nd_exec_schedule *schedule,
         b2nd_exec_plan_readers(schedule, bound_views, is_reader, ninputs, output,
                                 max_gather_bytes, jobs, &ntasks, error);
     if (status != ME_SUCCESS) return status;
+    size_t cache_slots[B2ND_EXEC_MAX_INPUTS] = {0};
+    for (size_t i = 0; i < ninputs; i++) {
+        const storage_input *state = &base_states[i];
+        if (!state->bytes) continue;
+        cache_slots[i] = 1;
+        /* A staged row scan would decode every column chunk again on each
+         * row if too many workers shared the decode budget. */
+        const b2nd_array_t *a = state->array;
+        if (phase != B2ND_READ_RUN_STAGE || ntasks <= 1 || !state->fast_linear ||
+            a->ndim < 2 || a->chunkshape[a->ndim - 2] <= 1 || a->shape[a->ndim - 2] <= 1) continue;
+        size_t columns = state->chunk_grid[a->ndim - 1];
+        if (columns < 2 || columns > STORAGE_CHUNK_CACHE_SLOTS ||
+            columns - 1 > (max_decode_bytes - per_job_decode) / state->bytes) continue;
+        cache_slots[i] = columns;
+        per_job_decode += (columns - 1) * state->bytes;
+    }
     if (jobs && ntasks > 1 && per_job_decode) {
         size_t dec_fit = max_decode_bytes / per_job_decode;
         if (ntasks > dec_fit) {
@@ -777,15 +807,11 @@ static me_status storage_read_into_impl(const b2nd_exec_schedule *schedule,
     if (ntasks > B2ND_EXEC_MAX_TASKS) return storage_error(error, ME_ERR_INVALID_ARG, "Task limit exceeded");
     /* Keep the admitted task geometry; spend only the remaining aggregate
      * decode budget on per-worker LRU slots. Logical traversal is unchanged. */
-    size_t cache_slots[B2ND_EXEC_MAX_INPUTS] = {0};
     size_t extra = max_decode_bytes - ntasks * per_job_decode;
-    for (size_t i = 0; i < ninputs; i++) {
-        if (is_reader[i] && base_states[i].bytes) cache_slots[i] = 1;
-    }
     for (size_t pass = 1; pass < STORAGE_CHUNK_CACHE_SLOTS; pass++) {
         bool grew = false;
         for (size_t i = 0; i < ninputs; i++) {
-            if (!cache_slots[i] || base_states[i].block_mode ||
+            if (!cache_slots[i] || cache_slots[i] == STORAGE_CHUNK_CACHE_SLOTS || base_states[i].block_mode ||
                 cache_slots[i] >= (size_t)arrays[i]->sc->nchunks) continue;
             /* A matching 1-D map/plain reduction visits chunks monotonically
              * within each job. Retaining past chunks cannot produce a hit and
@@ -870,6 +896,11 @@ static me_status storage_read_into_impl(const b2nd_exec_schedule *schedule,
         report->decoded_bytes += states[idx].decoded_bytes;
         report->cache_hits += states[idx].cache_hits;
         report->read_spans += states[idx].read_spans;
+        report->read_items += states[idx].read_items;
+        report->read_bytes += states[idx].read_items * states[idx].itemsize;
+        if (states[idx].max_read_items > report->max_read_items) {
+            report->max_read_items = states[idx].max_read_items;
+        }
         if (states[idx].cached_cchunk_owned) free((void *)states[idx].cached_cchunk);
         if (states[idx].dctx) blosc2_free_ctx(states[idx].dctx);
         free(states[idx].chunk_cache);
@@ -888,10 +919,11 @@ me_status b2nd_exec_sink_typed_reader(const b2nd_exec_schedule *schedule,
                                       const b2nd_exec_jobs *jobs,
                                       b2nd_exec_storage_report *report, me_error *error) {
     return storage_read_into_impl(schedule, arrays, views, ninputs, output, NULL, raise_mask,
-                                   max_decode_bytes, max_gather_bytes, jobs, report, error, NULL);
+                                   max_decode_bytes, max_gather_bytes, jobs, report, error, NULL, B2ND_READ_FULL);
 }
 
 me_status b2nd_exec_sink_typed_reader_into(const b2nd_exec_schedule *schedule,
+                                           b2nd_exec_read_phase phase,
                                            const b2nd_array_t *const *arrays,
                                            const b2nd_exec_view *views, size_t ninputs,
                                            const b2nd_exec_output_view *output, unsigned raise_mask,
@@ -900,7 +932,7 @@ me_status b2nd_exec_sink_typed_reader_into(const b2nd_exec_schedule *schedule,
                                            b2nd_exec_storage_report *report, me_error *error) {
     if (!output) return storage_error(error, ME_ERR_INVALID_ARG, "Missing output view");
     return storage_read_into_impl(schedule, arrays, views, ninputs, (me_mut_buffer){0}, output,
-                                   raise_mask, max_decode_bytes, max_gather_bytes, jobs, report, error, NULL);
+                                   raise_mask, max_decode_bytes, max_gather_bytes, jobs, report, error, NULL, phase);
 }
 
 me_status b2nd_exec_sink_typed_writer(const b2nd_exec_schedule *schedule,
@@ -912,7 +944,7 @@ me_status b2nd_exec_sink_typed_writer(const b2nd_exec_schedule *schedule,
                                       b2nd_exec_storage_report *report, me_error *error) {
     if (!writer) return storage_error(error, ME_ERR_INVALID_ARG, "Missing output writer");
     return storage_read_into_impl(schedule, arrays, views, ninputs, (me_mut_buffer){0}, NULL,
-        raise_mask, max_decode_bytes, max_gather_bytes, jobs, report, error, writer);
+        raise_mask, max_decode_bytes, max_gather_bytes, jobs, report, error, writer, B2ND_READ_FULL);
 }
 
 typedef struct {
@@ -1738,12 +1770,12 @@ me_status b2nd_exec_sink_array(const b2nd_exec_schedule *schedule,
 
     size_t chunk_bytes = (size_t)output->sc->chunksize;
     uint8_t *dummy = NULL, *chunk_buf = NULL;
+    size_t dummy_capacity = 0, chunk_capacity = 0;
     blosc2_context *compressor = NULL;
     if (status == ME_SUCCESS) {
         if (index_bytes) sink.indices = malloc(index_bytes);
-        dummy = malloc(chunk_bytes + (buffered ? 0 : out_nblocks));
-        chunk_buf = malloc(chunk_bytes + BLOSC2_MAX_OVERHEAD);
-        if (!dummy || !chunk_buf || (index_bytes && !sink.indices)) {
+        dummy = blosc2_tmp_malloc(chunk_bytes + (buffered ? 0 : out_nblocks), &dummy_capacity);
+        if (!dummy || (index_bytes && !sink.indices)) {
             status = storage_error(error, ME_ERR_OOM, "Cannot allocate sink chunk buffer");
         }
     }
@@ -1781,6 +1813,13 @@ me_status b2nd_exec_sink_array(const b2nd_exec_schedule *schedule,
             if (status == ME_SUCCESS) status = storage_error(error, ME_ERR_EVAL, "Invalid sink block");
             break;
         }
+        if (!chunk_buf) {
+            chunk_buf = blosc2_tmp_malloc(chunk_bytes + BLOSC2_MAX_OVERHEAD, &chunk_capacity);
+            if (!chunk_buf) {
+                status = storage_error(error, ME_ERR_OOM, "Cannot allocate compressed sink chunk");
+                break;
+            }
+        }
         int cbytes = blosc2_compress_ctx(compressor, dummy, (int32_t)chunk_bytes,
                                          chunk_buf, (int32_t)(chunk_bytes + BLOSC2_MAX_OVERHEAD));
         if (cbytes <= 0) {
@@ -1796,16 +1835,22 @@ me_status b2nd_exec_sink_array(const b2nd_exec_schedule *schedule,
             }
             break;
         }
-        if (blosc2_schunk_update_chunk(output->sc, c, chunk_buf, true) < 0) {
+        /* Frames consume the bytes immediately. For tiny results a small copy
+         * beats shrinking and replacing the full compression buffer. */
+        bool lend = output->sc->frame || (size_t)cbytes < chunk_bytes / 8;
+        int64_t rc = lend ? schunk_update_chunk_lent(output->sc, c, chunk_buf)
+                          : blosc2_schunk_update_chunk(output->sc, c, chunk_buf, false);
+        if (rc < 0) {
             status = storage_error(error, ME_ERR_EVAL, "Compressed sink chunk update failed");
             break;
         }
+        if (!lend) chunk_buf = NULL;
         report->write_calls++;
     }
     if (compressor) blosc2_free_ctx(compressor);
     free(sink.indices);
-    free(dummy);
-    free(chunk_buf);
+    blosc2_tmp_free(dummy, dummy_capacity);
+    blosc2_tmp_free(chunk_buf, chunk_capacity);
 
     bool any_fp = false;
     bool all_supported = true;

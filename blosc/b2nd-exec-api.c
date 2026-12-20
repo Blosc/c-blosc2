@@ -3809,9 +3809,6 @@ b2nd_exec_status_t b2nd_schedule_admit(const b2nd_schedule_t *schedule,
     }
     if (ops[i].kind == B2ND_OPERAND_ARRAY) {
       has_array = true;
-      if (schedule->is_staged) {
-        return B2ND_EXEC_SUCCESS;
-      }
       b2nd_exec_status_t rej = B2ND_EXEC_SUCCESS;
       if (!api_admit_array_metadata(ops[i].as.array, &meta, &rej)) {
         if (rej == B2ND_EXEC_ERR_INVALID_ARG) {
@@ -3856,7 +3853,8 @@ b2nd_exec_status_t b2nd_schedule_admit(const b2nd_schedule_t *schedule,
       }
     }
   }
-  if (has_array && has_source) {
+  if ((has_array && has_source) ||
+      (schedule->is_staged && (has_array || has_source) && b2nd_exec_staged_has_mask(schedule->staged))) {
     return B2ND_EXEC_SUCCESS;
   }
   if (output) {
@@ -4216,6 +4214,7 @@ static me_status api_stream_reduction(const b2nd_schedule_t *schedule,
 static void api_fill_report_staged(b2nd_exec_report_t *dst,
                                    const b2nd_exec_staged_report *src,
                                    size_t nstages) {
+  api_fill_report_storage(dst, &src->storage);
   dst->fp.flags = src->fp.flags;
   dst->fp.supported = src->fp.supported;
   dst->entered_stages = src->entered_stages;
@@ -4226,6 +4225,8 @@ static void api_fill_report_staged(b2nd_exec_report_t *dst,
   bool seen_fp = false;
   for (size_t s = 0; s < src->entered_stages && s < nstages; s++) {
     const b2nd_exec_callback_report *sr = &src->stages[s];
+    if (sr->execution.tasks > dst->tasks) dst->tasks = sr->execution.tasks;
+    if (sr->execution.worker_bytes > dst->worker_bytes) dst->worker_bytes = sr->execution.worker_bytes;
     dst->mean_divide_flags |= sr->execution.mean_divide_flags;
     dst->empty_statistic |= sr->execution.empty_statistic;
     dst->invalid_dof |= sr->execution.invalid_dof;
@@ -4453,22 +4454,10 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
     }
   }
   if (schedule->automatic) {
-    size_t useful = sinfo.nitems / (128 * 1024);
-    if (!useful) useful = 1;
-    if (useful > 32) useful = 32;
-    bool parallel = pinfo.partitionable || b2nd_exec_schedule_groups_partitionable(schedule->single) ||
-        (sinfo.pairwise_sum && !pinfo.has_where && (!pinfo.has_axes || pinfo.naxes == sinfo.ndim));
-    if (sinfo.pairwise_sum) {
-      /* Preserve fixed leaves when an operand needs broadcast traversal. */
-      for (size_t i = 0; i < ninputs; i++) {
-        if (schedule->inputs[i].ndim != sinfo.ndim ||
-            memcmp(schedule->inputs[i].shape, sinfo.shape, sinfo.ndim * sizeof(int64_t))) {
-          parallel = false;
-        }
-      }
+    if (has_source || schedule->is_partition) ropts.workers = 1;
+    else if (!schedule->is_staged) {
+      ropts.workers = b2nd_exec_schedule_workers(schedule->single, ropts.workers, 128 * 1024);
     }
-    if (!parallel || has_source || schedule->is_staged || schedule->is_partition) useful = 1;
-    if (ropts.workers > useful) ropts.workers = useful;
   }
 
   b2nd_exec_jobs jobs = {sizeof(jobs), ropts.workers, SIZE_MAX, ropts.candidate_blocks,
@@ -4529,20 +4518,17 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
     local_rep.write_items = srep.written_bytes / pinfo.itemsize;
     local_rep.max_write_items = srep.output_buffer_bytes / pinfo.itemsize;
   } else if (schedule->is_staged) {
-    if (ropts.workers > 1) {
+    if (out_op.kind != B2ND_OUTPUT_VIEW || out_op.as.view.allow_alias) {
       return api_set_error(error, B2ND_EXEC_ERR_UNSUPPORTED, 0, 0, UINT32_MAX, SIZE_MAX,
-                           "Multi-worker staged execution is not supported");
-    }
-    if (has_array || out_op.kind != B2ND_OUTPUT_VIEW || out_op.as.view.allow_alias) {
-      return api_set_error(error, B2ND_EXEC_ERR_UNSUPPORTED, 0, 0, UINT32_MAX, SIZE_MAX,
-                           "Staged execution requires view/source inputs and non-aliased view output");
+                           "Staged execution requires a non-aliased view output");
     }
     b2nd_exec_output_view out_view;
     api_fill_native_output_view(&out_op.as.view, &out_view);
     b2nd_exec_staged_report srep = {0};
     mst = b2nd_exec_staged_execute_sources_into(
-        schedule->staged, ninputs ? sources : NULL, has_view ? views : NULL, ninputs,
-        &out_view, ropts.raise_mask, ropts.max_gather_bytes, &srep, &me_err);
+        schedule->staged, has_array ? arrays : NULL, ninputs ? sources : NULL,
+        has_view ? views : NULL, ninputs, &out_view, ropts.raise_mask,
+        ropts.max_decode_bytes, ropts.max_gather_bytes, jobs_ptr, schedule->automatic, &srep, &me_err);
     api_fill_report_staged(&local_rep, &srep, pinfo.nstages);
     err_stage = srep.failed_stage;
     err_node = srep.failed_node;
@@ -4608,7 +4594,7 @@ b2nd_exec_status_t b2nd_execute(const b2nd_schedule_t *schedule,
       b2nd_exec_output_view view;
       api_fill_native_output_view(&out_op.as.view, &view);
       mst = b2nd_exec_sink_typed_reader_into(
-          schedule->single, arrays, has_view ? views : NULL, ninputs, &view,
+          schedule->single, B2ND_READ_FULL, arrays, has_view ? views : NULL, ninputs, &view,
           ropts.raise_mask, ropts.max_decode_bytes, ropts.max_gather_bytes,
           jobs_ptr, &srep, &me_err);
     } else {

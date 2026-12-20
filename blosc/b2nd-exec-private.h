@@ -49,7 +49,8 @@ me_status b2nd_exec_map_block(const b2nd_exec_schedule *schedule, const me_kerne
 bool b2nd_exec_complex_map(const b2nd_exec_schedule *schedule, const me_buffer *inputs,
                             size_t count, void *scratch, void *dst, uint64_t *diagnostics);
 const me_kernel *b2nd_exec_plan_borrow_map_kernel(const b2nd_exec_plan *plan);
-bool b2nd_exec_schedule_groups_partitionable(const b2nd_exec_schedule *schedule);
+/* Explicit schedules pass zero to skip the automatic work size limit. */
+size_t b2nd_exec_schedule_workers(const b2nd_exec_schedule *schedule, size_t requested, size_t items_per_worker);
 bool b2nd_exec_scan_input_alias_safe(const b2nd_exec_schedule *schedule, size_t slot,
                                      const b2nd_exec_view *input,
                                      const b2nd_exec_output_view *output);

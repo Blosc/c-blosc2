@@ -3522,12 +3522,40 @@ static void exec_combine(b2nd_exec_report *report, const exec_job *jobs, size_t 
     }
 }
 
-bool b2nd_exec_schedule_groups_partitionable(const b2nd_exec_schedule *schedule) {
+static bool exec_parallel_pairwise(const b2nd_exec_schedule *schedule) {
+    const b2nd_exec_plan *plan = schedule->plan;
+    size_t tile = schedule->info.tile_items;
+    size_t leaves = tile / ME_PAIRWISE_SUM_LEAF_ITEMS;
+    return schedule->info.pairwise_sum && schedule->info.reduction_groups == 1 &&
+        (!plan->cast_kernel || me_kernel_is_partitionable(plan->cast_kernel)) && !plan->info.has_where &&
+        (plan->info.identity || (plan->kernel && me_kernel_is_partitionable(plan->kernel))) &&
+        leaves && tile % ME_PAIRWISE_SUM_LEAF_ITEMS == 0 && (leaves & (leaves - 1)) == 0;
+}
+
+static bool b2nd_exec_schedule_groups_partitionable(const b2nd_exec_schedule *schedule) {
     if (!schedule) return false;
     const b2nd_exec_plan *plan = schedule->plan;
     return plan->info.reduction && schedule->info.reduction_groups > 1 && !plan->info.has_where &&
         (plan->info.identity || (plan->kernel && me_kernel_is_partitionable(plan->kernel))) &&
         (!plan->cast_kernel || me_kernel_is_partitionable(plan->cast_kernel));
+}
+
+size_t b2nd_exec_schedule_workers(const b2nd_exec_schedule *schedule, size_t requested, size_t items_per_worker) {
+    if (requested <= 1) return requested;
+    const b2nd_exec_plan_info *plan = &schedule->plan->info;
+    if (schedule->info.pairwise_sum) {
+        /* Preserve fixed leaves when an operand needs broadcast traversal. */
+        for (size_t i = 0; i < plan->ninputs; i++) {
+            if (!schedule->matches_shape[i]) return 1;
+        }
+    }
+    if (!plan->partitionable && !b2nd_exec_schedule_groups_partitionable(schedule) &&
+        !exec_parallel_pairwise(schedule)) return 1;
+    if (!items_per_worker) return requested;
+    size_t useful = schedule->info.nitems / items_per_worker;
+    if (!useful) return 1;
+    if (useful > 32) useful = 32;
+    return requested < useful ? requested : useful;
 }
 
 bool b2nd_exec_scan_input_alias_safe(const b2nd_exec_schedule *schedule, size_t slot,
@@ -3701,25 +3729,9 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
     if (ntasks > work_items) {
         ntasks = work_items ? work_items : 1;
     }
-    bool parallel_pairwise = schedule->info.pairwise_sum && groups == 1 &&
-        (!plan->cast_kernel || me_kernel_is_partitionable(plan->cast_kernel)) && !plan->info.has_where &&
-        (plan->info.identity || (plan->kernel && me_kernel_is_partitionable(plan->kernel))) &&
-        schedule->info.tile_items &&
-        (schedule->info.tile_items % ME_PAIRWISE_SUM_LEAF_ITEMS == 0) &&
-        (((schedule->info.tile_items / ME_PAIRWISE_SUM_LEAF_ITEMS) &
-          ((schedule->info.tile_items / ME_PAIRWISE_SUM_LEAF_ITEMS) - 1)) == 0);
+    bool parallel_pairwise = exec_parallel_pairwise(schedule);
     /* Each group retains its serial arithmetic order on an independent job. */
     bool parallel_groups = b2nd_exec_schedule_groups_partitionable(schedule);
-    if (ntasks > 1 && parallel_pairwise && work_items > 1) {
-        /* Align worker boundaries to a power-of-2 tile step so each worker's
-         * pairwise carry tree merges bit-for-bit identically to serial order. */
-        size_t target = (work_items + ntasks - 1) / ntasks;
-        size_t step = 1;
-        while (step < target && step <= (SIZE_MAX >> 1)) {
-            step <<= 1;
-        }
-        ntasks = (work_items + step - 1) / step;
-    }
     if (ntasks > 1 && !parallel_groups &&
         ((plan->info.reducer == ME_REDUCTION_SUM && !parallel_pairwise && !integer_sum(plan)) ||
          plan->info.reducer == ME_REDUCTION_PROD)) {
@@ -3745,6 +3757,16 @@ static me_status exec_plan_bindings(const b2nd_exec_schedule *schedule,
         if (ntasks > fit) {
             ntasks = fit;
         }
+    }
+    if (ntasks > 1 && parallel_pairwise && work_items > 1) {
+        /* Align after all budget caps. Recomputing a larger power-of-two step
+         * with too many tasks can put a boundary past the last tile. */
+        size_t target = (work_items + ntasks - 1) / ntasks;
+        size_t step = 1;
+        while (step < target && step <= (SIZE_MAX >> 1)) {
+            step <<= 1;
+        }
+        ntasks = (work_items + step - 1) / step;
     }
 #ifdef _WIN32
     ntasks = 1;
@@ -3877,15 +3899,18 @@ static me_status exec_execute_into(const b2nd_exec_schedule *schedule,
         const b2nd_exec_reader *task_readers = readers ?
             (readers + (reader_stride ? i * reader_stride : 0)) : NULL;
         parts[i] = (exec_job){
-            schedule, inputs, direct, ninputs, output, scatter, raise_mask,
-            mapped ? mapped + i * per_job_mapped : NULL, {0},
-            cursor * grain, i + 1 == ntasks ? work_items : (cursor + count) * grain,
-            plan->info.has_initial, initial_val,
-            single_group_acc && (plan->info.has_initial ||
+            .schedule = schedule, .views = inputs, .direct = direct, .ninputs = ninputs,
+            .out_view = output, .scatter = scatter, .raise_mask = raise_mask,
+            .mapped = mapped ? mapped + i * per_job_mapped : NULL,
+            .start = cursor * grain,
+            .end = i + 1 == ntasks ? work_items : (cursor + count) * grain,
+            .has_initial = plan->info.has_initial, .initial_val = initial_val,
+            .has_init_state = single_group_acc && (plan->info.has_initial ||
                 (plan->info.reducer != ME_REDUCTION_MIN && plan->info.reducer != ME_REDUCTION_MAX)),
-            single_group_acc ? initial_val : identity_val,
-            0, 0, 0, 0, 0, 0, {0}, false, false, ME_SUCCESS, {0}, task_readers, false,
-            {0}, {0}, {0}, parallel_pw, NULL, 0, writer, false, 0, 0, false, false, 0};
+            .partial = single_group_acc ? initial_val : identity_val,
+            .status = ME_SUCCESS, .readers = task_readers, .pw_defer_finish = parallel_pw,
+            .writer = writer
+        };
         if (gather) {
             unsigned char *base = gather + i * per_job_gather;
             for (size_t s = 0; s < ninputs; s++) {

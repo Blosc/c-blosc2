@@ -16,19 +16,19 @@ per-stage `last_consumer`, and stage/node diagnostics before execution. A budget
 one byte below that requirement is rejected during specialization. Schedules
 borrow plans and retain no operand values.
 
-Execution currently accepts resident views and synchronous generic sources,
-serially, with resident contiguous output. Reader-backed masked stages and
-compressed staged operands reject before any reader callback. All stages' source
-metadata, output bindings and gather budgets pass preflight before the first
-reader callback. Binding arrays are bounded heap metadata sized by actual child
-input counts. Intermediates are invocation-local, released as soon as their
-last consumer completes, and cleaned up on every failure. Final map failure can
-leave prefix output writes; FP flags are unioned across entered stages,
+Stages run in dependency order. A stage can split eligible work over resident
+views and compressed arrays among workers. The final output must be a disjoint
+resident view and may be strided. Synchronous source callbacks run serially
+and cannot be mixed with compressed arrays. Reader-backed masks remain
+unsupported. All bindings, chunk headers and scratch budgets are checked before
+the first decode or callback. Intermediates are invocation-local and released
+after their last consumer or on failure. A failing final map may have written
+some output tiles. FP flags are unioned across entered stages,
 `fp.supported` and plan `has_jit` combine with AND across observing/component
 stages, and `raise_mask` applies after each stage's traversal. Callbacks are
 never replayed.
 
-Build against an artifact-off C-Blosc2 and miniexpr installation:
+Build against a compute-enabled C-Blosc2 and MiniExpr installation
 
 ```sh
 cmake -S tests/exec-stages -B <build> -DCMAKE_BUILD_TYPE=Debug \
@@ -42,7 +42,7 @@ The fixture compiles the staged owner with warnings as errors. Fault injection
 covers staged-owner preparation allocations, schedule/intermediate OOM, source
 failures across stages, no replay and recovery. The installed consumer fixture
 `tests/installed-miniexpr/exec-stages.c` runs the same core staged suite against
-the installed artifact-off static archive.
+the installed static archive.
 
 For optional differential qualification, additionally set
 `EXEC_STAGES_ADAPTER_LIBRARY` to a matching `libminiexpr_artifact.a` and

@@ -198,6 +198,8 @@ typedef enum {
 #define B2ND_EXEC_SIGNED_DDOF_API 2
 #define B2ND_EXEC_MASKED_STATISTICS_API 1
 #define B2ND_EXEC_AUTOMATIC_SCHEDULE_API 1
+/* Native stages accept array operands and can split work within each stage. */
+#define B2ND_EXEC_STAGED_WORKERS_API 1
 #define B2ND_EXEC_REDUCTION_SINK_API 1
 #define B2ND_EXEC_STRIDED_STORAGE_OUTPUT_API 1
 #define B2ND_EXEC_SCAN_API 1
@@ -500,6 +502,8 @@ typedef struct {
 
 typedef struct {
   size_t struct_size;
+  /* Stages run in dependency order. This limit applies within each eligible
+   * stage. Generic reader callbacks and ordered reductions stay serial. */
   size_t workers;
   size_t max_worker_scratch;
   bool has_worker_scratch;
@@ -843,8 +847,8 @@ typedef struct {
   size_t mapped_bytes;
   b2nd_fp_status_t fp;
   bool fp_observed;
-  size_t tasks;
-  size_t worker_bytes;
+  size_t tasks;          /* Peak admitted tasks across sequential stages. */
+  size_t worker_bytes;   /* Peak aggregate worker scratch across stages. */
   size_t gather_bytes;
   size_t gathered_bytes;
   size_t staging_bytes;

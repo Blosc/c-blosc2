@@ -422,12 +422,21 @@ me_status b2nd_exec_staged_describe(const b2nd_exec_staged_schedule *schedule,
     return ME_SUCCESS;
 }
 
+bool b2nd_exec_staged_has_mask(const b2nd_exec_staged_schedule *schedule) {
+    for (size_t s = 0; s < schedule->plan->nstages; s++) {
+        if (schedule->stages[s].plan.has_where) return true;
+    }
+    return false;
+}
+
 me_status b2nd_exec_staged_execute_sources_into(const b2nd_exec_staged_schedule *schedule,
+                                               const b2nd_array_t *const *arrays,
                                                const b2nd_exec_source *sources,
                                                const b2nd_exec_view *views, size_t ninputs,
                                                const b2nd_exec_output_view *output,
                                                unsigned raise_mask,
-                                               size_t max_gather_bytes,
+                                               size_t max_decode_bytes, size_t max_gather_bytes,
+                                               const b2nd_exec_jobs *jobs, bool automatic,
                                                b2nd_exec_staged_report *report,
                                                me_error *error) {
     b2nd_exec_staged_report local = {0};
@@ -441,18 +450,22 @@ me_status b2nd_exec_staged_execute_sources_into(const b2nd_exec_staged_schedule 
     }
     const b2nd_exec_staged_plan *plan = schedule->plan;
     size_t final = plan->nstages - 1;
-    bool masked = false;
-    for (size_t s = 0; s < plan->nstages; s++) masked |= schedule->stages[s].plan.has_where;
-    for (size_t i = 0; masked && i < ninputs; i++) {
-        if (sources[i].read) {
+    bool masked = b2nd_exec_staged_has_mask(schedule);
+    bool callbacks = false;
+    for (size_t i = 0; i < ninputs; i++) {
+        callbacks |= sources[i].read != NULL;
+        if (masked && (sources[i].read || (arrays && arrays[i]))) {
             return stage_error(error, ME_ERR_UNSUPPORTED, "Reader-backed masked stages are not admitted");
         }
+    }
+    if (callbacks && (arrays || (jobs && jobs->workers > 1))) {
+        return stage_error(error, ME_ERR_UNSUPPORTED, "Staged callbacks require serial view/source execution");
     }
     if (output->capacity > UINTPTR_MAX - (uintptr_t)output->base) {
         return stage_error(error, ME_ERR_INVALID_ARG, "Staged output extent overflow");
     }
     for (size_t i = 0; views && i < ninputs; i++) {
-        if (sources[i].read) continue;
+        if (sources[i].read || (arrays && arrays[i])) continue;
         if (views[i].capacity > UINTPTR_MAX - (uintptr_t)views[i].base) {
             return stage_error(error, ME_ERR_INVALID_ARG, "Staged operand extent overflow");
         }
@@ -487,13 +500,25 @@ me_status b2nd_exec_staged_execute_sources_into(const b2nd_exec_staged_schedule 
     }
     b2nd_exec_source *child_sources = calloc(count ? count : 1, sizeof(*child_sources));
     b2nd_exec_view *child_views = calloc(count ? count : 1, sizeof(*child_views));
-    if (!child_sources || !child_views) {
+    const b2nd_array_t **child_arrays = arrays ? calloc(count ? count : 1, sizeof(*child_arrays)) : NULL;
+    if (!child_sources || !child_views || (arrays && !child_arrays)) {
+        free(child_arrays);
         free(child_sources);
         free(child_views);
         return stage_error(error, ME_ERR_OOM, "Cannot allocate stage bindings");
     }
     me_status status = ME_SUCCESS;
+    b2nd_exec_jobs stage_jobs[B2ND_EXEC_MAX_STAGES];
+    bool stored[B2ND_EXEC_MAX_STAGES] = {0};
     for (size_t s = 0; status == ME_SUCCESS && s < plan->nstages; s++) {
+        /* Workers split a single traversal. Dependencies always finish in order. */
+        if (jobs) {
+            stage_jobs[s] = *jobs;
+            /* A repeated traversal benefits from splitting even a few 64K tiles. */
+            stage_jobs[s].workers = b2nd_exec_schedule_workers(
+                schedule->children[s], jobs->workers, automatic ? 32 * 1024 : 0);
+        }
+        const b2nd_exec_jobs *request = jobs ? &stage_jobs[s] : NULL;
         bool readers[B2ND_EXEC_MAX_INPUTS] = {0}, planned[B2ND_EXEC_MAX_INPUTS] = {0};
         for (size_t i = 0; i < plan->counts[s]; i++) {
             b2nd_exec_input_meta meta;
@@ -510,11 +535,14 @@ me_status b2nd_exec_staged_execute_sources_into(const b2nd_exec_staged_schedule 
             } else {
                 size_t slot = (size_t)(-1 - source);
                 *src = sources[slot];
-                if (!src->read && !views) {
+                if (arrays && arrays[slot]) {
+                    child_arrays[offsets[s] + i] = arrays[slot];
+                    stored[s] = true;
+                    readers[i] = true;
+                } else if (!src->read && !views) {
                     status = stage_error(error, ME_ERR_INVALID_ARG, "Missing staged resident view");
                     break;
-                }
-                if (!src->read) *view = views[slot];
+                } else if (!src->read) *view = views[slot];
             }
             if (src->struct_size != sizeof(*src) || src->dtype != meta.dtype ||
                 src->itemsize != meta.itemsize || src->ndim != meta.ndim ||
@@ -522,17 +550,23 @@ me_status b2nd_exec_staged_execute_sources_into(const b2nd_exec_staged_schedule 
                 status = stage_error(error, ME_ERR_INVALID_ARG, "Stage source metadata mismatch");
                 break;
             }
-            readers[i] = src->read != NULL;
+            readers[i] |= src->read != NULL;
         }
         size_t tasks = 1;
+        if (status == ME_SUCCESS && stored[s]) {
+            b2nd_exec_storage_report sr;
+            status = b2nd_exec_sink_typed_reader_into(schedule->children[s], B2ND_READ_VALIDATE_STAGE,
+                child_arrays + offsets[s], child_views + offsets[s], plan->counts[s], output,
+                raise_mask, max_decode_bytes, max_gather_bytes, request, &sr, error);
+        }
         if (status == ME_SUCCESS) {
             if (s == final) {
                 status = b2nd_exec_plan_stage_readers_into(schedule->children[s], child_views + offsets[s],
-                    readers, plan->counts[s], output, max_gather_bytes, NULL, &tasks, error, planned, false);
+                    readers, plan->counts[s], output, max_gather_bytes, request, &tasks, error, planned, false);
             } else {
                 status = b2nd_exec_plan_stage_readers(schedule->children[s], child_views + offsets[s],
                     readers, plan->counts[s], (me_mut_buffer){NULL, results[s].capacity},
-                    max_gather_bytes, NULL, &tasks, error, planned, true);
+                    max_gather_bytes, request, &tasks, error, planned, true);
             }
         }
         if (status != ME_SUCCESS) {
@@ -561,15 +595,39 @@ me_status b2nd_exec_staged_execute_sources_into(const b2nd_exec_staged_schedule 
             if (source >= 0) child_views[offsets[s] + i] = results[source];
         }
         local.entered_stages++;
-        if (s == final) {
+        b2nd_exec_output_view dest = *output;
+        if (s != final) {
+            dest = (b2nd_exec_output_view){.struct_size = sizeof(dest),
+                .base = (void *)results[s].base, .capacity = results[s].capacity};
+            memcpy(dest.strides, results[s].strides, sizeof(dest.strides));
+        }
+        const b2nd_exec_jobs *request = jobs ? &stage_jobs[s] : NULL;
+        if (stored[s]) {
+            b2nd_exec_storage_report sr = {0};
+            status = b2nd_exec_sink_typed_reader_into(schedule->children[s], B2ND_READ_RUN_STAGE,
+                child_arrays + offsets[s], child_views + offsets[s], plan->counts[s], &dest, raise_mask,
+                max_decode_bytes, max_gather_bytes, request, &sr, error);
+            local.stages[s].execution = sr.execution;
+            local.stages[s].read_calls = sr.read_spans;
+            local.stages[s].read_items = sr.read_items;
+            local.stages[s].max_read_items = sr.max_read_items;
+            local.stages[s].read_bytes = sr.read_bytes;
+            if (sr.decode_bytes > local.storage.decode_bytes) local.storage.decode_bytes = sr.decode_bytes;
+            if (sr.storage_metadata_bytes > local.storage.storage_metadata_bytes) {
+                local.storage.storage_metadata_bytes = sr.storage_metadata_bytes;
+            }
+            local.storage.decodes += sr.decodes;
+            local.storage.decoded_bytes += sr.decoded_bytes;
+            local.storage.cache_hits += sr.cache_hits;
+            local.storage.read_spans += sr.read_spans;
+        } else if (callbacks) {
             status = b2nd_exec_execute_sources_into(schedule->children[s], child_sources + offsets[s],
-                child_views + offsets[s], plan->counts[s], output, raise_mask, max_gather_bytes,
+                child_views + offsets[s], plan->counts[s], &dest, raise_mask, max_gather_bytes,
                 &local.stages[s], error);
         } else {
-            status = b2nd_exec_execute_sources(schedule->children[s], child_sources + offsets[s],
-                child_views + offsets[s], plan->counts[s],
-                (me_mut_buffer){(void *)results[s].base, results[s].capacity},
-                NULL, raise_mask, max_gather_bytes, 0, &local.stages[s], error);
+            status = b2nd_exec_execute_into(schedule->children[s], child_views + offsets[s],
+                plan->counts[s], &dest, raise_mask, max_gather_bytes, request,
+                &local.stages[s].execution, error);
         }
         local.fp.flags |= local.stages[s].execution.fp.flags;
         if (local.stages[s].execution.fp_observed) {
@@ -590,6 +648,7 @@ me_status b2nd_exec_staged_execute_sources_into(const b2nd_exec_staged_schedule 
         }
     }
     for (size_t s = 0; s < final; s++) free((void *)results[s].base);
+    free(child_arrays);
     free(child_sources);
     free(child_views);
     local.live_intermediate_bytes = 0;
@@ -617,6 +676,6 @@ me_status b2nd_exec_staged_execute_sources(const b2nd_exec_staged_schedule *sche
         out_view.strides[d] = (int64_t)stride;
         stride *= (size_t)schedule->stages[final].schedule.output_shape[d];
     }
-    return b2nd_exec_staged_execute_sources_into(schedule, sources, views, ninputs, &out_view,
-                                                 raise_mask, max_gather_bytes, report, error);
+    return b2nd_exec_staged_execute_sources_into(schedule, NULL, sources, views, ninputs, &out_view,
+                                                 raise_mask, 0, max_gather_bytes, NULL, false, report, error);
 }
