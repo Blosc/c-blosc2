@@ -127,7 +127,7 @@ typedef struct {
 } b2nd_exec_options;
 
 #define B2ND_EXEC_OPTIONS_INITIALIZER \
-    {sizeof(b2nd_exec_options), ME_EXEC_INTERPRET, false, false, ME_CAST_UNSAFE, \
+    {sizeof(b2nd_exec_options), ME_EXEC_AUTO, false, false, ME_CAST_UNSAFE, \
      ME_MATH_DEFAULT, ME_COMPILER_DEFAULT, ME_FP_DEFAULT, ME_ACCURACY_DEFAULT, NULL}
 
 typedef struct b2nd_exec_plan b2nd_exec_plan;

@@ -140,6 +140,7 @@ typedef enum {
   B2ND_EXEC_POLICY_INTERPRET = 0,
   B2ND_EXEC_POLICY_PREFER_JIT = 1,
   B2ND_EXEC_POLICY_REQUIRE_JIT = 2,
+  /* Try direct SIMD for eligible Menudet expressions and prefer JIT for programs. */
   B2ND_EXEC_POLICY_AUTO = 3
 } b2nd_exec_policy_t;
 
@@ -329,7 +330,7 @@ typedef struct {
 #define B2ND_EXEC_COMPILER_OPTIONS_API 1
 
 #define B2ND_EXEC_OPTIONS_INITIALIZER \
-  {sizeof(b2nd_exec_options_t), B2ND_EXEC_POLICY_INTERPRET, B2ND_COMPILER_DEFAULT, \
+  {sizeof(b2nd_exec_options_t), B2ND_EXEC_POLICY_AUTO, B2ND_COMPILER_DEFAULT, \
    B2ND_MATH_DEFAULT, B2ND_FP_MODE_DEFAULT, B2ND_ACCURACY_DEFAULT, B2ND_CAST_UNSAFE, \
    false, false, {0}, NULL, NULL, NULL, false, false}
 #define B2ND_EXEC_OPTIONS_V1_SIZE \

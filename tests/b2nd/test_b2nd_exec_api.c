@@ -631,9 +631,11 @@ static void test_graph_compose_lifetimes_and_abi(void) {
          B2ND_EXEC_ERR_INVALID_ARG);
 
   b2nd_exec_options_t v1_opts = B2ND_EXEC_OPTIONS_INITIALIZER;
+  assert(v1_opts.execution == B2ND_EXEC_POLICY_AUTO);
+  v1_opts.execution = B2ND_EXEC_POLICY_INTERPRET;
   v1_opts.struct_size = B2ND_EXEC_OPTIONS_V1_SIZE;
   b2nd_plan_t *v1_plan = NULL;
-  assert(b2nd_plan_from_expr("x", &xspec, 1, &v1_opts, NULL, &v1_plan, &err) ==
+  assert(b2nd_plan_from_expr("def k(x):\n    return x + 1\n", &xspec, 1, &v1_opts, NULL, &v1_plan, &err) ==
          B2ND_EXEC_SUCCESS);
 
   struct {
@@ -646,6 +648,7 @@ static void test_graph_compose_lifetimes_and_abi(void) {
   assert(b2nd_plan_describe(v1_plan, &ext_info.v1) == B2ND_EXEC_SUCCESS);
   assert(ext_info.v1.struct_size == sizeof(ext_info));
   assert(ext_info.v1.dtype == B2ND_DTYPE_FLOAT64);
+  assert(!ext_info.v1.has_jit);
   assert(ext_info.trailing_sentinel == UINT64_C(0x123456789abcdef0));
 
   b2nd_plan_free(v1_plan);
