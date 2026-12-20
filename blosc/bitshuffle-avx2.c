@@ -283,7 +283,7 @@ int64_t bshuf_shuffle_bit_eightelem_AVX(const void* in, void* out, const size_t 
           bt = _mm256_movemask_epi8(ymm);
           ymm = _mm256_slli_epi16(ymm, 1);
           size_t ind = (ii + jj / 8 + (7 - kk) * elem_size);
-          * (int32_t *) &out_b[ind] = bt;
+          memcpy(out_b + ind, &bt, sizeof(bt));
         }
       }
     }

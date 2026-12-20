@@ -25,6 +25,7 @@
 #include "bitshuffle-sse2.h"
 #include "bitshuffle-generic.h"
 #include <stdlib.h>
+#include <string.h>
 
 /* Make sure AVX512 is available for the compilation target and compiler. */
 #if defined(__AVX512F__) && defined (__AVX512BW__)
@@ -41,7 +42,6 @@ int64_t bshuf_trans_bit_byte_AVX512(const void* in, void* out, const size_t size
   size_t nbyte = elem_size * size;
   int64_t count;
 
-  int64_t* out_i64;
   __m512i zmm;
   __mmask64 bt;
   if (nbyte >= 64) {
@@ -52,23 +52,20 @@ int64_t bshuf_trans_bit_byte_AVX512(const void* in, void* out, const size_t size
       for (kk = 0; kk < 8; kk++) {
         bt = _mm512_cmp_epi8_mask(zmm, mask, 1);
         zmm = _mm512_slli_epi16(zmm, 1);
-        out_i64 = (int64_t*) &out_b[((7 - kk) * nbyte + ii) / 8];
-        *out_i64 = (int64_t)bt;
+        memcpy(out_b + ((7 - kk) * nbyte + ii) / 8, &bt, sizeof(bt));
       }
     }
   }
 
   __m256i ymm;
   int32_t bt32;
-  int32_t* out_i32;
   size_t start = nbyte - nbyte % 64;
   for (ii = start; ii + 31 < nbyte; ii += 32) {
     ymm = _mm256_loadu_si256((__m256i *) &in_b[ii]);
     for (kk = 0; kk < 8; kk++) {
       bt32 = _mm256_movemask_epi8(ymm);
       ymm = _mm256_slli_epi16(ymm, 1);
-      out_i32 = (int32_t*) &out_b[((7 - kk) * nbyte + ii) / 8];
-      *out_i32 = bt32;
+      memcpy(out_b + ((7 - kk) * nbyte + ii) / 8, &bt32, sizeof(bt32));
     }
   }
 
@@ -160,7 +157,7 @@ int64_t bshuf_shuffle_bit_eightelem_AVX512(const void* in, void* out, const size
           bt = _mm512_cmp_epi8_mask(zmm, mask, 1);
           zmm = _mm512_slli_epi16(zmm, 1);
           size_t ind = (ii + jj / 8 + (7 - kk) * elem_size);
-          * (int64_t *) &out_b[ind] = bt;
+          memcpy(out_b + ind, &bt, sizeof(bt));
         }
       }
     }
