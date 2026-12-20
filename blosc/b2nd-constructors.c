@@ -330,7 +330,7 @@ static int ramp_create(b2nd_context_t *ctx, b2nd_array_t **out, ramp_state s, bo
   if (rc < 0) goto cleanup;
   blosc2_cparams cp = *ctx->b2_storage->cparams;
   blosc2_prefilter_params pre = {.user_data = &s};
-  bool buffered = b2nd_buffer_output(&cp);
+  bool buffered = b2nd_buffer_output(&cp, false);
   if (!buffered) {
     cp.prefilter = ramp_prefilter;
     cp.preparams = &pre;

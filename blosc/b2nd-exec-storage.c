@@ -1483,9 +1483,8 @@ me_status b2nd_exec_sink_array(const b2nd_exec_schedule *schedule,
         return storage_error(error, ME_ERR_INVALID_ARG, "Inconsistent sink storage geometry");
     }
 
-    /* Source callbacks run on the calling thread. Blizz also needs a real
-     * source buffer because it owns its block transforms. */
-    bool buffered = sources || b2nd_buffer_output(&cparams);
+    /* Callbacks stay on the calling thread. The parallel sink writes into the source chunk. */
+    bool buffered = sources || b2nd_buffer_output(&cparams, true);
     size_t index_bytes = sources ? out_block_items * sizeof(size_t) : 0;
     if (index_bytes > max_gather_bytes || (sources && index_bytes / sizeof(size_t) != out_block_items))
         return storage_error(error, ME_ERR_INVALID_ARG, "Source indices exceed gather budget");

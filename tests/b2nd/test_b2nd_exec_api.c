@@ -14,10 +14,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-static b2nd_array_t *make_1d_f64(const double *data, int64_t n, int32_t chunk, int32_t block) {
+static b2nd_array_t *make_1d_f64(const double *data, int64_t n, int32_t chunk,
+                                 int32_t block, uint8_t codec) {
   blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
   cparams.typesize = sizeof(double);
-  cparams.compcode = BLOSC_LZ4;
+  cparams.compcode = codec;
   cparams.clevel = 1;
   blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
   blosc2_storage storage = {.cparams = &cparams, .dparams = &dparams};
@@ -152,14 +153,43 @@ static b2nd_exec_status_t test_cb_write(void *context, size_t offset_items, size
   return B2ND_EXEC_SUCCESS;
 }
 
+static void test_blizz_output(void) {
+  enum { N = 2049, CHUNK = 1024, BLOCK = 128 };
+  double data[N];
+  for (int i = 0; i < N; i++) data[i] = i;
+  b2nd_array_t *x = make_1d_f64(data, N, CHUNK, BLOCK, BLOSC_BLIZZ);
+  const b2nd_array_t *inputs[] = {x};
+  const char *names[] = {"x"};
+  b2nd_schedule_options_t schedule = B2ND_SCHEDULE_OPTIONS_INITIALIZER;
+  schedule.tile_items = BLOCK;
+  b2nd_run_options_t run = B2ND_RUN_OPTIONS_INITIALIZER;
+  run.workers = 2;
+  b2nd_exec_report_t report = B2ND_EXEC_REPORT_INITIALIZER;
+  b2nd_eval_options_t opts = B2ND_EVAL_OPTIONS_INITIALIZER;
+  opts.run_options = &run;
+  opts.schedule_options = &schedule;
+  opts.report = &report;
+  b2nd_array_t *out = NULL;
+  assert(b2nd_eval("x + 1", names, inputs, 1, &opts, &out, NULL) == B2ND_EXEC_SUCCESS);
+  assert(out->sc->compcode == BLOSC_BLIZZ);
+#ifndef _WIN32
+  /* Each admitted worker owns a decode block, even if one finishes all the work. */
+  assert(report.decode_bytes == run.workers * BLOCK * sizeof(double));
+#endif
+  assert(b2nd_to_cbuffer(out, data, sizeof(data)) == 0);
+  for (int i = 0; i < N; i++) assert(data[i] == i + 1);
+  b2nd_free(out);
+  b2nd_free(x);
+}
+
 static void test_eval_and_reductions(void) {
   double x_vals[10], y_vals[10];
   for (int i = 0; i < 10; i++) {
     x_vals[i] = (double)(i + 1) * 0.25;
     y_vals[i] = (double)(10 - i);
   }
-  b2nd_array_t *x = make_1d_f64(x_vals, 10, 4, 2);
-  b2nd_array_t *y = make_1d_f64(y_vals, 10, 4, 2);
+  b2nd_array_t *x = make_1d_f64(x_vals, 10, 4, 2, BLOSC_LZ4);
+  b2nd_array_t *y = make_1d_f64(y_vals, 10, 4, 2, BLOSC_LZ4);
 
   /* 1. One-shot b2nd_eval with out_ctx == NULL */
   const char *names[2] = {"x", "y"};
@@ -608,7 +638,7 @@ static void test_graph_compose_lifetimes_and_abi(void) {
   double selected[3] = {0};
   b2nd_output_t stored = B2ND_OUTPUT_INITIALIZER;
   stored.kind = B2ND_OUTPUT_ARRAY;
-  stored.as.array = make_1d_f64(selected, 3, 2, 1);
+  stored.as.array = make_1d_f64(selected, 3, 2, 1, BLOSC_LZ4);
   assert(b2nd_schedule_admit(psched, &op_in, 1, &stored, &admitted, &err) == B2ND_EXEC_SUCCESS && admitted);
   b2nd_run_options_t limited = B2ND_RUN_OPTIONS_INITIALIZER;
   limited.max_output_bytes = sizeof(double);
@@ -662,6 +692,7 @@ int main(void) {
     test_compression_only_stubs();
   } else {
     test_eval_and_reductions();
+    test_blizz_output();
     test_graph_compose_lifetimes_and_abi();
   }
   blosc2_destroy();

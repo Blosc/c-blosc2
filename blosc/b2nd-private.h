@@ -25,9 +25,9 @@ static inline bool b2nd_compute_filter(uint8_t filter) {
   return filter <= BLOSC_DELTA || filter == BLOSC_FILTER_BYTEDELTA;
 }
 
-/* Blizz owns both scratch buffers, and DELTA reads a previous unfiltered block. */
-static inline bool b2nd_buffer_output(const blosc2_cparams *cp) {
-  return cp->compcode == BLOSC_BLIZZ || cp->compcode2 || cp->use_dict ||
+/* Blizz needs both scratch buffers. DELTA also needs the previous unfiltered block. */
+static inline bool b2nd_buffer_output(const blosc2_cparams *cp, bool writes_source) {
+  return (cp->compcode == BLOSC_BLIZZ && !writes_source) || cp->compcode2 || cp->use_dict ||
          memchr(cp->filters, BLOSC_DELTA, BLOSC2_MAX_FILTERS);
 }
 
