@@ -36,6 +36,9 @@ int tests_run = 0;
 #define BLOCKSIZE 4096
 #define LOGMAX 256
 
+static int32_t block_start(const uint8_t* chunk, int32_t i) {
+  return sw32_(chunk + BLOSC_EXTENDED_HEADER_LENGTH + i * sizeof(int32_t));
+}
 
 /* --- nonce-checksum outer stand-in (170) -------------------------------- */
 
@@ -361,17 +364,16 @@ static char* test_layout(void) {
      negative csize + token byte), so full blocks carry 20 inner bytes and the
      leftover block a single stream of 5.  Run tokens inside the envelope are
      legal -- the byte-level check is that the outer's input started with one. */
-  int32_t* bstarts = (int32_t*)(chunk + BLOSC_EXTENDED_HEADER_LENGTH);
   mu_assert("expected 5 logged outer calls", outer_nlog == 5);
   for (int32_t i = 0; i < 4; i++) {
     mu_assert("a full block's inner streams must be run tokens", outer_inlen[i] == 20);
     mu_assert("the outer input must start with a run token", outer_first[i] < 0);
     mu_assert("bstarts delta must equal the wrapped block size",
-              bstarts[i + 1] - bstarts[i] == outer_inlen[i] + EXPANSION);
+              block_start(chunk, i + 1) - block_start(chunk, i) == outer_inlen[i] + EXPANSION);
   }
   mu_assert("the leftover block must be a single run-token stream", outer_inlen[4] == 5);
   mu_assert("last bstarts delta must equal the wrapped block size",
-            cbytes - bstarts[4] == outer_inlen[4] + EXPANSION);
+            cbytes - block_start(chunk, 4) == outer_inlen[4] + EXPANSION);
 
   memset(dest, 0, (size_t)isize);
   int dbytes = wrapped_decompress(chunk, cbytes, dest, isize, WRAP_CODEC, 1);
@@ -450,7 +452,7 @@ static char* test_forged_negatives(void) {
   cbytes = wrapped_compress(src2, isize2, chunk, isize2 + 4096, BLOSC_BLOSCLZ, WRAP_CODEC,
                             BLOSC_ALWAYS_SPLIT, 1);
   mu_assert("two-block wrapped compression failed", cbytes > 0);
-  int32_t* bstarts = (int32_t*)(chunk + BLOSC_EXTENDED_HEADER_LENGTH);
+  int32_t bstarts[] = {block_start(chunk, 0), block_start(chunk, 1)};
   int32_t len0 = bstarts[1] - bstarts[0];
   int32_t len1 = cbytes - bstarts[1];
   mu_assert("equal blocks must wrap to equal sizes", len0 == len1);
@@ -1061,8 +1063,8 @@ static char* test_secondary_codecs(void) {
             mu_assert("version 7", chunk[BLOSC2_CHUNK_VERSION] == BLOSC2_VERSION_FORMAT_FLAGS);
             if (crypto) {
               /* Inspect the mock wrapper's tag for block 0, including the on-disk selector. */
-              int start = sw32_(chunk + BLOSC_EXTENDED_HEADER_LENGTH);
-              int end = sw32_(chunk + BLOSC_EXTENDED_HEADER_LENGTH + sizeof(int32_t));
+              int start = block_start(chunk, 0);
+              int end = block_start(chunk, 1);
               int prefix = vl ? (int)sizeof(int32_t) : 0;
               uint8_t aad[5];
               memcpy(aad, chunk + start, (size_t)prefix);
@@ -1081,7 +1083,7 @@ static char* test_secondary_codecs(void) {
                           BLOSC2_ERROR_VERSION_SUPPORT);
               }
               chunk[BLOSC2_CHUNK_BLOSC2_FLAGS2] = (uint8_t)(expected | (vl ? BLOSC2_VL_BLOCKS : 0));
-              _sw32(chunk + sw32_(chunk + BLOSC_EXTENDED_HEADER_LENGTH) + (vl ? 4 : 0), INT32_MAX);
+              _sw32(chunk + block_start(chunk, 0) + (vl ? 4 : 0), INT32_MAX);
               mu_assert("invalid inner length", blosc2_decompress_ctx(decoder, chunk, n, out, bytes) < 0);
             }
           }
