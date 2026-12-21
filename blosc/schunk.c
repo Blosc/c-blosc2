@@ -68,6 +68,25 @@ static int slice_byte_range(const blosc2_schunk *schunk, int64_t start, int64_t 
   return BLOSC2_ERROR_SUCCESS;
 }
 
+/* Add one chunk to the byte counters of `schunk`, refusing to wrap.  The counters of
+   a super-chunk opened from a frame start at the values in its header, which come
+   from the file, so an addition can overflow (undefined behaviour, and a negative
+   counter that later sizes buffers and chunk offsets). */
+static int schunk_counters_add_chunk(blosc2_schunk *schunk, int32_t chunk_nbytes,
+                                     int64_t chunk_cbytes) {
+  int64_t nbytes = 0;
+  int64_t cbytes = 0;
+  if (!blosc2_checked_add_i64_nonneg(schunk->nbytes, (int64_t) chunk_nbytes, &nbytes) ||
+      !blosc2_checked_add_i64_nonneg(schunk->cbytes, chunk_cbytes, &cbytes)) {
+    BLOSC_TRACE_ERROR("The sizes of the super-chunk overflow when adding a chunk of "
+                      "%d bytes.", chunk_nbytes);
+    return BLOSC2_ERROR_CHUNK_APPEND;
+  }
+  schunk->nbytes = nbytes;
+  schunk->cbytes = cbytes;
+  return BLOSC2_ERROR_SUCCESS;
+}
+
 
 static int validate_nchunk(blosc2_schunk *schunk, int64_t nchunk, bool allow_end, const char *func_name) {
   if (nchunk < 0) {
@@ -1244,20 +1263,33 @@ static int64_t schunk_append_chunk_unlocked(blosc2_schunk *schunk, uint8_t *chun
     return BLOSC2_ERROR_CHUNK_APPEND;
   }
 
-  /* Update counters */
+  /* Update counters first: if they would overflow, nothing has been written yet */
+  // A frame codes special chunks in their offsets
+  int64_t cbytes_chunk = (schunk->frame == NULL || !chunk_special_in_offset(chunk, chunk_cbytes))
+                         ? (int64_t) chunk_cbytes : 0;
+  int rc_counters = schunk_counters_add_chunk(schunk, chunk_nbytes, cbytes_chunk);
+  if (rc_counters < 0) {
+    return rc_counters;
+  }
   schunk->current_nchunk = nchunks;
   schunk->nchunks = nchunks + 1;
-  schunk->nbytes += chunk_nbytes;
-  // A frame codes special chunks in their offsets
-  if (schunk->frame == NULL || !chunk_special_in_offset(chunk, chunk_cbytes)) {
-    schunk->cbytes += chunk_cbytes;
-  }
 
   blosc2_frame_s* frame = (blosc2_frame_s*)schunk->frame;
   bool private_copy = chunk_needs_private_copy(frame, how);
   if (private_copy) {
     // Make a copy of the chunk
     uint8_t *chunk_copy = malloc(chunk_cbytes);
+    if (chunk_copy == NULL) {
+      // Nothing has been written yet, so leave the super-chunk as it was
+      BLOSC_TRACE_ERROR("Cannot allocate a private copy of the chunk.");
+      schunk->flags2 = old_flags2;
+      schunk->chunksize = old_chunksize;
+      schunk->current_nchunk = old_current_nchunk;
+      schunk->nchunks = nchunks;
+      schunk->nbytes = old_nbytes;
+      schunk->cbytes = old_cbytes;
+      return BLOSC2_ERROR_MEMORY_ALLOC;
+    }
     memcpy(chunk_copy, chunk, chunk_cbytes);
     chunk = chunk_copy;
   }
@@ -1375,20 +1407,33 @@ static int64_t schunk_insert_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
     return BLOSC2_ERROR_CHUNK_INSERT;
   }
 
-  /* Update counters */
+  /* Update counters first: if they would overflow, nothing has been written yet */
+  // A frame codes special chunks in their offsets
+  int64_t cbytes_chunk = (schunk->frame == NULL || !chunk_special_in_offset(chunk, chunk_cbytes))
+                         ? (int64_t) chunk_cbytes : 0;
+  int rc_counters = schunk_counters_add_chunk(schunk, chunk_nbytes, cbytes_chunk);
+  if (rc_counters < 0) {
+    return rc_counters;
+  }
   schunk->current_nchunk = nchunk;
   schunk->nchunks = nchunks + 1;
-  schunk->nbytes += chunk_nbytes;
-  // A frame codes special chunks in their offsets
-  if (schunk->frame == NULL || !chunk_special_in_offset(chunk, chunk_cbytes)) {
-    schunk->cbytes += chunk_cbytes;
-  }
 
   blosc2_frame_s* frame = (blosc2_frame_s*)schunk->frame;
   bool private_copy = chunk_needs_private_copy(frame, how);
   if (private_copy) {
     // Make a copy of the chunk
     uint8_t *chunk_copy = malloc(chunk_cbytes);
+    if (chunk_copy == NULL) {
+      // Nothing has been written yet, so leave the super-chunk as it was
+      BLOSC_TRACE_ERROR("Cannot allocate a private copy of the chunk.");
+      schunk->flags2 = old_flags2;
+      schunk->chunksize = old_chunksize;
+      schunk->current_nchunk = old_current_nchunk;
+      schunk->nchunks = nchunks;
+      schunk->nbytes = old_nbytes;
+      schunk->cbytes = old_cbytes;
+      return BLOSC2_ERROR_MEMORY_ALLOC;
+    }
     memcpy(chunk_copy, chunk, chunk_cbytes);
     chunk = chunk_copy;
   }
@@ -1529,6 +1574,14 @@ static int64_t schunk_update_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
   if (private_copy) {
     // Make a copy of the chunk
     uint8_t *chunk_copy = malloc(chunk_cbytes);
+    if (chunk_copy == NULL) {
+      // The counters are updated below, so only what the checks above changed is restored
+      BLOSC_TRACE_ERROR("Cannot allocate a private copy of the chunk.");
+      schunk->flags2 = old_flags2;
+      schunk->chunksize = old_chunksize;
+      schunk->current_nchunk = old_current_nchunk;
+      return BLOSC2_ERROR_MEMORY_ALLOC;
+    }
     memcpy(chunk_copy, chunk, chunk_cbytes);
     chunk = chunk_copy;
   }
