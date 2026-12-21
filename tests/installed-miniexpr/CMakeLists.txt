@@ -3,7 +3,10 @@ project(installed_miniexpr_consumer LANGUAGES C)
 
 find_package(Blosc2 CONFIG REQUIRED COMPONENTS COMPUTE)
 if(NOT TARGET miniexpr::core)
-    message(FATAL_ERROR "Blosc2 did not resolve its static miniexpr dependency")
+    find_package(miniexpr CONFIG QUIET)
+endif()
+if(NOT TARGET miniexpr::core)
+    message(FATAL_ERROR "The installed-miniexpr fixtures require the miniexpr::core target")
 endif()
 add_executable(installed_miniexpr_consumer main.c)
 # Prefer the candidate's headers even if a system Blosc2 is already installed.

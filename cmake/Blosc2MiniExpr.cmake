@@ -1,4 +1,5 @@
 # Compute has one numerical core, shared with the embedding application when possible.
+set(BLOSC2_MINIEXPR_FETCHED FALSE)
 if(BLOSC2_USE_PARENT_MINIEXPR AND NOT TARGET miniexpr::core)
     message(FATAL_ERROR "BLOSC2_USE_PARENT_MINIEXPR requires the parent to define miniexpr::core first")
 endif()
@@ -45,13 +46,14 @@ if(NOT TARGET miniexpr::core AND NOT BLOSC2_MINIEXPR_TARGET)
         URL https://github.com/Blosc/miniexpr/archive/6c76356059cf8054b0a403f98ee7b4b31987b514.tar.gz
         URL_HASH SHA256=ce2dbcafc629f48c06d9731d590f778199e1474d1a1ac8dfcf58a6bc9172b8a2)
     FetchContent_MakeAvailable(miniexpr)
+    set(BLOSC2_MINIEXPR_FETCHED TRUE)
     set_target_properties(miniexpr_static PROPERTIES
         POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
 endif()
 
 if(TARGET miniexpr::core)
     set(BLOSC2_MINIEXPR_TARGET miniexpr::core)
-    if(BUILD_STATIC)
+    if(BUILD_STATIC AND NOT BLOSC2_MINIEXPR_FETCHED)
         set(BLOSC2_MINIEXPR_CONFIG_DEPENDENCY ON)
     endif()
 endif()

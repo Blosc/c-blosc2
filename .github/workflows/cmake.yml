@@ -41,6 +41,24 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/blosc-install;$RUNNER_TEMP/me-install"
         cmake --build build-exec-storage --parallel
         ctest --test-dir build-exec-storage --output-on-failure
+    - name: Link a static compute consumer with pkg-config
+      run: |
+        cat > pkg-static.c <<'EOF'
+        #include <b2nd.h>
+        #include <b2nd_exec.h>
+        int main(void) {
+          blosc2_init();
+          int rc = b2nd_exec_available() ? 0 : 1;
+          blosc2_destroy();
+          return rc;
+        }
+        EOF
+        pkgconfig_dir="$(dirname "$(find "$RUNNER_TEMP/blosc-install" -name blosc2.pc -print -quit)")"
+        miniexpr_libdir="$(dirname "$(find "$RUNNER_TEMP/me-install" -name 'libminiexpr.a' -print -quit)")"
+        PKG_CONFIG_PATH="$pkgconfig_dir" cc pkg-static.c \
+          $(PKG_CONFIG_PATH="$pkgconfig_dir" pkg-config --cflags --static --libs blosc2) \
+          -L"$miniexpr_libdir" -o pkg-static
+        ./pkg-static
     - name: Build and install with one parent-provided miniexpr core
       run: |
         cmake -S tests/installed-miniexpr/superbuild -B build-parent \
