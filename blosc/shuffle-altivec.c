@@ -271,9 +271,9 @@ unshuffle16_altivec(uint8_t* const dest, const uint8_t* const src,
     // Do the Job!
     transpose16x16(xmm0);
 
-    /* Store the result vectors*/
+    /* Store the result vectors */
     for (i = 0; i < 16; i++)
-      vec_st(xmm0[i], bytesoftype * (i+j), dest);
+      vec_xst(xmm0[i], bytesoftype * (i+j), dest);
   }
 }
 
