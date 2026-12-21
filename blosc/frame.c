@@ -4594,14 +4594,11 @@ int frame_get_lazychunk(blosc2_frame_s *frame, int64_t nchunk, uint8_t **chunk, 
     *blosc2_flags |= 0x08U;
 
     // Add the trailer (currently, nchunk + offset + block_csizes)
-    if (frame->sframe) {
-      *(int32_t*)(*chunk + trailer_offset) = (int32_t)offset;   // offset is nchunk for sframes
-      *(int64_t*)(*chunk + trailer_offset + sizeof(int32_t)) = offset;
-    }
-    else {
-      *(int32_t*)(*chunk + trailer_offset) = (int32_t)nchunk;
-      *(int64_t*)(*chunk + trailer_offset + sizeof(int32_t)) = header_len + offset;
-    }
+    int32_t trailer_nchunk = frame->sframe ? (int32_t)offset : (int32_t)nchunk;
+    int64_t trailer_chunk_offset = frame->sframe ? offset : header_len + offset;
+    memcpy(*chunk + trailer_offset, &trailer_nchunk, sizeof(trailer_nchunk));
+    memcpy(*chunk + trailer_offset + sizeof(int32_t),
+           &trailer_chunk_offset, sizeof(trailer_chunk_offset));
 
     block_csizes = malloc(nblocks * sizeof(int32_t));
     if (block_csizes == NULL) {
