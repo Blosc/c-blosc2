@@ -66,6 +66,22 @@ static void test_compression_only_stubs(void) {
   assert(b2nd_mask_positions(NULL, 0, &positions) == BLOSC2_ERROR_NOT_FOUND);
   assert(positions.count == 0 && positions.positions == NULL);
   b2nd_index_free(&positions);
+  assert(b2nd_index_lookup(NULL, NULL) == BLOSC2_ERROR_NOT_FOUND);
+  assert(b2nd_summarize(NULL, NULL, 0) == BLOSC2_ERROR_NOT_FOUND);
+  assert(b2nd_merge_index_runs(NULL, NULL, NULL, NULL, B2ND_DTYPE_INT32, NULL, NULL) ==
+         BLOSC2_ERROR_NOT_FOUND);
+  assert(b2nd_order_run(NULL, 0, 0, NULL, NULL, 0) == BLOSC2_ERROR_NOT_FOUND);
+  const size_t offset = 0;
+  const b2nd_exec_dtype_t type = B2ND_DTYPE_INT32;
+  assert(b2nd_argsort(NULL, &offset, &type, 1, NULL, 0, 0) == BLOSC2_ERROR_NOT_FOUND);
+  assert(b2nd_argsort_subset(NULL, &offset, &type, 1, NULL, 0, NULL, 0, 0) ==
+         BLOSC2_ERROR_NOT_FOUND);
+  assert(b2nd_argsort_views(NULL, NULL, 0, NULL, 0, 0) == BLOSC2_ERROR_NOT_FOUND);
+  assert(b2nd_argsort_records(NULL, &offset, &type, 1, NULL, 0, 0) == BLOSC2_ERROR_NOT_FOUND);
+  assert(b2nd_argsort_indexed(NULL, NULL, NULL, 0, B2ND_DTYPE_INT32, NULL, NULL, 0, NULL, 0,
+                              NULL, 0, NULL, 0) == BLOSC2_ERROR_NOT_FOUND);
+  assert(b2nd_argsort_rows(NULL, B2ND_DTYPE_INT32, NULL, 0) == BLOSC2_ERROR_NOT_FOUND);
+  assert(b2nd_argsort_rows_by(NULL, &offset, &type, 1, NULL, 0) == BLOSC2_ERROR_NOT_FOUND);
 
   b2nd_exec_error_t err = B2ND_EXEC_ERROR_INITIALIZER;
   b2nd_plan_t *plan = (b2nd_plan_t *)(uintptr_t)0x1;

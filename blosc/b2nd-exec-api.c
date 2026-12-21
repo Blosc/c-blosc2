@@ -108,12 +108,12 @@ b2nd_exec_status_t b2nd_select_fields(const b2nd_schedule_t *predicate, b2nd_arr
 int b2nd_argsort_rows_by(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
                          size_t nkeys, b2nd_array_t *out, size_t budget) {
   (void)array; (void)offsets; (void)types; (void)nkeys; (void)out; (void)budget;
-  return BLOSC2_ERROR_FAILURE;
+  return BLOSC2_ERROR_NOT_FOUND;
 }
 
 int b2nd_argsort_rows(b2nd_array_t *array, b2nd_exec_dtype_t dtype, b2nd_array_t *out, size_t budget) {
   (void)array; (void)dtype; (void)out; (void)budget;
-  return BLOSC2_ERROR_FAILURE;
+  return BLOSC2_ERROR_NOT_FOUND;
 }
 
 bool b2nd_argsort_extended_available(void) { return false; }
@@ -187,7 +187,7 @@ int b2nd_argsort_records(const b2nd_view_t *v, const size_t *offsets, const b2nd
 int b2nd_argsort_views(const b2nd_view_t *keys, const uint8_t *descending, size_t nkeys,
                        int64_t *positions, size_t capacity, size_t budget) {
   (void)keys; (void)descending; (void)nkeys; (void)positions; (void)capacity; (void)budget;
-  return BLOSC2_ERROR_FAILURE;
+  return BLOSC2_ERROR_NOT_FOUND;
 }
 
 int b2nd_argsort_indexed(b2nd_array_t *array, b2nd_array_t *const *values, b2nd_array_t *const *indices,
@@ -196,7 +196,7 @@ int b2nd_argsort_indexed(b2nd_array_t *array, b2nd_array_t *const *values, b2nd_
                          size_t count, int64_t *out, size_t capacity, size_t *written, size_t budget) {
   (void)array; (void)values; (void)indices; (void)nruns; (void)primary; (void)offsets;
   (void)types; (void)nkeys; (void)subset; (void)count; (void)out; (void)capacity; (void)written; (void)budget;
-  return B2ND_EXEC_ERR_UNSUPPORTED;
+  return BLOSC2_ERROR_NOT_FOUND;
 }
 
 int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
@@ -209,7 +209,7 @@ int b2nd_argsort_subset(b2nd_array_t *array, const size_t *offsets, const b2nd_e
 int b2nd_argsort(b2nd_array_t *array, const size_t *offsets, const b2nd_exec_dtype_t *types,
                  size_t nkeys, int64_t *positions, size_t capacity, size_t scratch_budget) {
   (void)array; (void)offsets; (void)types; (void)nkeys; (void)positions; (void)capacity; (void)scratch_budget;
-  return BLOSC2_ERROR_FAILURE;
+  return BLOSC2_ERROR_NOT_FOUND;
 }
 
 static b2nd_exec_status_t stub_unsupported(b2nd_exec_error_t *error, const char *message) {

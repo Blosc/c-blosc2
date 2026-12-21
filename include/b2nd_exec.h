@@ -13,8 +13,10 @@
  *
  * Self-contained public API over Blosc2's internal array executor. Does not
  * require or include MiniExpr headers. In compression-only C-Blosc2 builds,
- * b2nd_exec_available() returns false and all entry points fail cleanly with
- * B2ND_EXEC_ERR_UNSUPPORTED.
+ * b2nd_exec_available() returns false and all entry points fail cleanly:
+ * b2nd_exec_status_t functions return B2ND_EXEC_ERR_UNSUPPORTED, int functions
+ * return BLOSC2_ERROR_NOT_FOUND, availability queries return false and
+ * release/free helpers are no-ops.
  */
 
 #ifndef BLOSC_PUBLIC_B2ND_EXEC_H
