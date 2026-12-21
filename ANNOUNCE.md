@@ -1,31 +1,29 @@
-# Announcing C-Blosc2 3.10.0
+# Announcing C-Blosc2 3.10.1
 A fast, compressed, and persistent binary data store library for C.
 
 ## What is new?
 
-The main highlight in C-Blosc2 3.10.0 is **Blizz 1.0.0beta1**, a new built-in
-adaptive codec, along with full big-endian support, faster decompression, and
-several stability and portability fixes:
+C-Blosc2 3.10.1 is a maintenance and bug-fix release improving tiled B2ND
+write performance with Blizz, fixing alignment and memory-safety bugs, and
+improving `pkg-config` support for static builds:
 
-- **Blizz 1.0.0beta1** (`BLOSC_BLIZZ`, `"blizz"`): a new opt-in built-in codec
-  that automatically adapts to each block's data—combining shuffle, delta,
-  bitshuffle, LZ, entropy coding, and lossless `bfloat16` packing—with no
-  external dependencies or plugins required. Benchmarks and design notes are in
-  [bench/blizz.md](https://github.com/Blosc/c-blosc2/blob/main/bench/blizz.md).
-- **Big-endian support** (#467): Blosc2 chunks and frames are now fully
-  portable between little-endian and big-endian systems, backed by automated
-  `s390x` testing in CI.
-- **Faster compression and decompression**: updated BloscLZ to 2.7.2, improved
-  parallel decompression load balancing across threads, and refined automatic
-  block sizing for BloscLZ, LZ4, and Blizz.
-- **Security, stability, and portability**: fixed bounds-checking issues in
-  metalayer handling (#898, #908), made the core `blosc/` sources buildable
-  without `plugins/` (#907), improved support for OpenBSD, Android, Cygwin,
-  and CMake consumers, and added an LZ4 dictionary example.
+- **Parallel Blizz block assembly for tiled B2ND writes**: tiled B2ND writes
+  using Blizz (including large partial updates) now assemble blocks in
+  parallel with no change to the stored format.
+- **Strict-alignment fix for lazychunk trailers** (#910): use `memcpy` when
+  writing lazychunk trailer fields in `frame_get_lazychunk()`, fixing
+  `SIGBUS` crashes on strict-alignment RISC-V systems.
+- **Use-after-free fix in `ndcell` and `ndmean` filters** (#911): log invalid
+  `blockshape` diagnostics before freeing the buffer.
+- **Static `pkg-config` metadata in `blosc2.pc`** (#902): populate private
+  static link dependencies when `BUILD_STATIC=ON` and use `libblosc2` for
+  MSVC static-only builds.
 
-Thanks to our external contributors **Farkhalit Rida** (@fr-manvi),
-**Billy Robert O'Neal III** (@BillyONeal), **H. Joe Lee** (@hyoklee), and
-**Lance Uymatiao** (@lanceu0128).
+There are no public API, ABI, or on-disk format changes in this release.
+
+Thanks to our external contributors **Billy Robert O'Neal III**
+(@BillyONeal), **SunBlack** (@SunBlack), **carlos** (@carlosqwqqwq), and
+@requirebuzz.
 
 For more info, see the release notes in:
 

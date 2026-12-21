@@ -4,8 +4,39 @@ Release notes for C-Blosc2
 Changes from 3.10.0 to 3.10.1
 =============================
 
-* Parallelize block assembly for tiled B2ND writes with Blizz, including
-  large partial updates. The stored format is unchanged.
+This is a maintenance and bug-fix release. There are no public API, ABI, or
+on-disk format changes.
+
+* **Parallel Blizz block assembly for tiled B2ND writes**. Assemble Blizz
+  blocks in parallel during tiled B2ND writes, including large partial
+  updates, while preserving untouched bytes on partial writes. The stored
+  format is unchanged.
+* **Strict-alignment fix for lazychunk trailers** (#910). Use `memcpy`
+  instead of direct pointer casts when writing `nchunk` and `offset` in
+  `frame_get_lazychunk()`, avoiding undefined behavior and `SIGBUS` on
+  strict-alignment architectures such as RISC-V without `Zicclsm`.
+* **Fix use-after-free in `ndcell` and `ndmean` error logging** (#911).
+  Log invalid `blockshape` values before freeing `blockshape` in the
+  forward and backward paths of the `ndcell` and `ndmean` filters, and add
+  regression tests.
+* **Complete `blosc2.pc` metadata for static builds** (#902). Populate
+  `Requires.private` and `Libs.private` for external codecs and system
+  libraries when static libraries are built (leaving them empty for
+  shared-only builds), and emit `-llibblosc2` for MSVC static-only
+  installs.
+
+Thanks to our external contributors:
+
+* **Billy Robert O'Neal III** ([@BillyONeal](https://github.com/BillyONeal))
+  and **SunBlack** ([@SunBlack](https://github.com/SunBlack)) for the
+  `blosc2.pc` static dependency and MSVC library-name fixes
+  ([#902](https://github.com/Blosc/c-blosc2/pull/902)).
+* **carlos** ([@carlosqwqqwq](https://github.com/carlosqwqqwq)) for the
+  strict-alignment lazychunk trailer fix
+  ([#910](https://github.com/Blosc/c-blosc2/pull/910)).
+* **[@requirebuzz](https://github.com/requirebuzz)** for fixing the
+  use-after-free in `ndcell` and `ndmean` error trace logging
+  ([#911](https://github.com/Blosc/c-blosc2/pull/911)).
 
 Changes from 3.9.2 to 3.10.0
 ============================
