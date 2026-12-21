@@ -115,10 +115,63 @@ static int expect_rejected(const char *name, int32_t b0, int32_t b1,
   return 0;
 }
 
+/* ndcell_forward must also reject non-positive block dimensions cleanly,
+   including when BLOSC_TRACE is enabled (which evaluates BLOSC_TRACE_ERROR
+   arguments). */
+static int expect_forward_rejected(const char *name, int32_t b0, int32_t b1,
+                                   int32_t length, int32_t typesize, uint8_t cell_shape) {
+  int64_t shape[2]      = { b0, b1 };
+  int32_t chunkshape[2] = { b0, b1 };
+  int32_t blockshape[2] = { b0, b1 };
+  blosc2_schunk *schunk = make_schunk(2, shape, chunkshape, blockshape, typesize);
+  if (schunk == NULL) {
+    printf("  %-30s: could not build schunk -- FAIL\n", name);
+    return -1;
+  }
+
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.typesize = typesize;
+  cparams.schunk = schunk;
+
+  size_t buf_len = (size_t) (length > 0 ? length : 1);
+  uint8_t *input  = calloc(1, buf_len);
+  uint8_t *output = calloc(1, buf_len);
+
+  int rc = ndcell_forward(input, output, length, cell_shape, &cparams, 0);
+
+  free(input);
+  free(output);
+  blosc2_schunk_free(schunk);
+
+  if (rc >= 0) {
+    printf("  %-30s: NOT rejected (rc=%d) -- FAIL\n", name, rc);
+    return -1;
+  }
+  printf("  %-30s: rejected (rc=%d) -- OK\n", name, rc);
+  return 0;
+}
+
+static void set_blosc_trace(int enable) {
+#if defined(_WIN32)
+  _putenv_s("BLOSC_TRACE", enable ? "1" : "");
+#else
+  if (enable) {
+    setenv("BLOSC_TRACE", "1", 1);
+  } else {
+    unsetenv("BLOSC_TRACE");
+  }
+#endif
+}
+
 int main(void) {
   int result = 0;
+  int had_trace = (getenv("BLOSC_TRACE") != NULL);
   blosc2_init();   // mandatory for initializing the plugin mechanism
   printf("NDCELL decompress hardening regression tests:\n");
+
+  /* Enable tracing so BLOSC_TRACE_ERROR arguments are evaluated on rejection
+     paths (catches use-after-free of blockshape under sanitizers). */
+  set_blosc_trace(1);
 
   /* 1*65536*65537 = 0x100010000, low 32 bits = 0x10000 = 65536 == length */
   result |= expect_rejected("32-bit wrap onto length", 65536, 65537, 65536, 1, 2);
@@ -126,6 +179,13 @@ int main(void) {
   result |= expect_rejected("zero block dimension", 0, 64, 256, 1, 2);
   /* a negative block dimension must be invalid input */
   result |= expect_rejected("negative block dimension", -1, 64, 256, 1, 2);
+  /* forward filter must also reject zero and negative block dimensions safely */
+  result |= expect_forward_rejected("forward zero block dimension", 0, 64, 256, 1, 2);
+  result |= expect_forward_rejected("forward negative block dim", -1, 64, 256, 1, 2);
+
+  if (!had_trace) {
+    set_blosc_trace(0);
+  }
 
   if (result == 0) {
     printf("All NDCELL hardening checks passed.\n");

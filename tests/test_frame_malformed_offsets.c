@@ -86,8 +86,9 @@ static char* test_reject_malformed_frame_offsets(void) {
 
   int64_t *malicious_offsets = malloc((size_t)offsets_nbytes);
   mu_assert("Cannot allocate malicious offsets", malicious_offsets != NULL);
+  int64_t bad_offset = INT64_MAX / 4;
   for (int i = 0; i < NCHUNKS; ++i) {
-    malicious_offsets[i] = INT64_MAX / 4;
+    to_little(&malicious_offsets[i], &bad_offset, sizeof(bad_offset));
   }
 
   uint8_t *malicious_off_chunk = malloc((size_t)off_chunk_cbytes);

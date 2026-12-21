@@ -176,7 +176,11 @@ int main(int argc, char *argv[]) {
   }
 
   for (i = 0; i < SIZE; i++) {
-    data[i] = i;
+    uint8_t *p = (uint8_t *)&data[i];
+    p[0] = (uint8_t)i;
+    p[1] = (uint8_t)(i >> 8);
+    p[2] = (uint8_t)(i >> 16);
+    p[3] = (uint8_t)(i >> 24);
   }
 
   if (is_encoding) {
