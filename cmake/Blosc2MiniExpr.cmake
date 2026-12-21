@@ -42,8 +42,8 @@ if(NOT TARGET miniexpr::core AND NOT BLOSC2_MINIEXPR_TARGET)
     set(MINIEXPR_ENABLE_TCC_JIT OFF CACHE BOOL "Enable the MiniExpr TinyCC JIT")
     set(MINIEXPR_USE_SLEEF OFF CACHE BOOL "Enable MiniExpr SLEEF kernels")
     FetchContent_Declare(miniexpr
-        URL https://github.com/Blosc/miniexpr/archive/de0db9550866b70ee068181d9d00138c6bdae504.tar.gz
-        URL_HASH SHA256=2fdc9bb98bd9f9d741dfb1aa92a1449199a51198043386278f1b70a87047fe77)
+        URL https://github.com/Blosc/miniexpr/archive/6c76356059cf8054b0a403f98ee7b4b31987b514.tar.gz
+        URL_HASH SHA256=ce2dbcafc629f48c06d9731d590f778199e1474d1a1ac8dfcf58a6bc9172b8a2)
     FetchContent_MakeAvailable(miniexpr)
     set_target_properties(miniexpr_static PROPERTIES
         POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)

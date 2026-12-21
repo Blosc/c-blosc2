@@ -11,7 +11,7 @@ jobs:
     - name: Build and test an installed static consumer
       run: |
         git clone https://github.com/Blosc/miniexpr.git "$RUNNER_TEMP/miniexpr"
-        git -C "$RUNNER_TEMP/miniexpr" checkout de0db9550866b70ee068181d9d00138c6bdae504
+        git -C "$RUNNER_TEMP/miniexpr" checkout 6c76356059cf8054b0a403f98ee7b4b31987b514
         cmake -S "$RUNNER_TEMP/miniexpr" -B build-me \
           -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/me-install" \
           -DMINIEXPR_BUILD_SHARED=OFF \
@@ -56,7 +56,7 @@ jobs:
     - name: Build and test WASM32 core and installed static consumers
       run: |
         git clone https://github.com/Blosc/miniexpr.git "$RUNNER_TEMP/miniexpr"
-        git -C "$RUNNER_TEMP/miniexpr" checkout de0db9550866b70ee068181d9d00138c6bdae504
+        git -C "$RUNNER_TEMP/miniexpr" checkout 6c76356059cf8054b0a403f98ee7b4b31987b514
         WASM_FLAGS=(
           -G Ninja
           -DCMAKE_BUILD_TYPE=Release
