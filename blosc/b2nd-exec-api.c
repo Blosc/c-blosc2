@@ -2243,7 +2243,7 @@ b2nd_exec_status_t b2nd_plan_from_expr(const char *source, const b2nd_exec_input
     me_inputs[i].dtype = dt;
     me_inputs[i].itemsize = width;
   }
-  me_capture me_captures[B2ND_EXEC_MAX_CAPTURES] = {{0}};
+  me_capture me_captures[B2ND_EXEC_MAX_CAPTURES] = {{{0}, NULL, ME_CAPTURE_TYPED}};
   for (size_t i = 0; i < xopts.ncaptures; i++) {
     const b2nd_exec_capture_t *cap = &xopts.captures[i];
     if (!cap->spec.name || !cap->spec.name[0] || !cap->value) {

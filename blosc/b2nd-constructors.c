@@ -167,7 +167,7 @@ static int ramp_prefilter(blosc2_prefilter_params *p) {
   }
   int ndim = a->ndim;
   int64_t chunk = s->nchunk, block = p->nblock;
-  int64_t base[B2ND_MAX_DIM], valid[B2ND_MAX_DIM];
+  int64_t base[B2ND_MAX_DIM], valid[B2ND_MAX_DIM] = {0};
   int64_t rows = 1;
   int64_t start = 0, stride = 1, flat_strides[B2ND_MAX_DIM];
   bool padded = false;

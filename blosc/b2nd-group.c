@@ -374,7 +374,7 @@ static int64_t group_int(const b2nd_group_column *s, const uint8_t *p) {
 
 static long double group_real(const uint8_t *p, size_t w, bool swap) {
   if (w == 2) return b2nd_widen_half((uint16_t)group_uint(p, 2, swap));
-  uint8_t rev[sizeof(long double)];
+  uint8_t rev[sizeof(long double)] = {0};
   if (swap) {
     for (size_t i = 0; i < w; ++i) rev[i] = p[w - i - 1];
     p = rev;
