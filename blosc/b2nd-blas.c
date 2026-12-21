@@ -117,11 +117,7 @@ static void load_accelerate_controls(void) {
 }
 #endif
 
-static void b2nd_reset_cblas_state(void) {
-    g_b2nd_cblas_initialized = 0;
-    g_b2nd_cblas_available = 0;
-    g_blas_isolated = false;
-    g_b2nd_cblas_path = NULL;
+static void clear_cblas_symbols(void) {
     g_sdot = NULL; g_ddot = NULL;
     g_cgemm = NULL; g_zgemm = NULL;
     g_mkl_local_threads = NULL; g_openblas_threads = NULL;
@@ -129,6 +125,14 @@ static void b2nd_reset_cblas_state(void) {
     g_dgemv = NULL;
     g_b2nd_cblas_sgemm = NULL;
     g_b2nd_cblas_dgemm = NULL;
+}
+
+static void b2nd_reset_cblas_state(void) {
+    g_b2nd_cblas_initialized = 0;
+    g_b2nd_cblas_available = 0;
+    g_blas_isolated = false;
+    g_b2nd_cblas_path = NULL;
+    clear_cblas_symbols();
     if (g_b2nd_cblas_handle != NULL) {
 #if defined(_WIN32)
         FreeLibrary(g_b2nd_cblas_handle);
@@ -171,9 +175,9 @@ int b2nd_add_cblas_candidate(const char *path) {
 }
 
 #if defined(__linux__) && defined(__GLIBC__)
-static void *private_openblas(void *shared, const char *path) {
-    if (!dlsym(shared, "openblas_set_num_threads") || !dlsym(shared, "openblas_get_num_threads"))
-        return NULL;
+static void *private_openblas(const char *path) {
+    /* Load into the private namespace first: loading OpenBLAS in the main
+     * namespace runs its constructor there and leaks when that copy closes. */
     void *handle = dlmopen(LM_ID_NEWLM, path, RTLD_NOW | RTLD_LOCAL);
     if (!handle) return NULL;
     void (*set_threads)(int) = (void (*)(int))dlsym(handle, "openblas_set_num_threads");
@@ -222,18 +226,23 @@ static int init_cblas(void) {
         BLOSC_TRACE_INFO("matmul cblas reject: missing cblas_sgemm/cblas_dgemm in %s", g_b2nd_cblas_candidates[i]);
         FreeLibrary(handle);
 #else
+#if defined(__linux__) && defined(__GLIBC__)
+        /* Own the BLAS pool without changing NumPy's process-global provider. */
+        void *handle = private_openblas(g_b2nd_cblas_candidates[i]);
+        if (handle != NULL) {
+            g_blas_isolated = true;
+        } else {
+            handle = dlopen(g_b2nd_cblas_candidates[i], RTLD_NOW | RTLD_LOCAL);
+            if (handle == NULL) {
+                BLOSC_TRACE_INFO("matmul cblas reject: failed to load %s", g_b2nd_cblas_candidates[i]);
+                continue;
+            }
+        }
+#else
         void *handle = dlopen(g_b2nd_cblas_candidates[i], RTLD_NOW | RTLD_LOCAL);
         if (handle == NULL) {
             BLOSC_TRACE_INFO("matmul cblas reject: failed to load %s", g_b2nd_cblas_candidates[i]);
             continue;
-        }
-#if defined(__linux__) && defined(__GLIBC__)
-        /* Own the BLAS pool without changing NumPy's process-global provider. */
-        void *private_handle = private_openblas(handle, g_b2nd_cblas_candidates[i]);
-        if (private_handle) {
-            dlclose(handle);
-            handle = private_handle;
-            g_blas_isolated = true;
         }
 #endif
         load_cblas_symbols(handle);
@@ -246,9 +255,9 @@ static int init_cblas(void) {
         }
         BLOSC_TRACE_INFO("matmul cblas reject: missing cblas_sgemm/cblas_dgemm in %s", g_b2nd_cblas_candidates[i]);
         dlclose(handle);
+        g_blas_isolated = false;
+        clear_cblas_symbols();
 #endif
-        g_b2nd_cblas_sgemm = NULL;
-        g_b2nd_cblas_dgemm = NULL;
     }
     BLOSC_TRACE_INFO("matmul cblas unavailable after probing %d candidate(s)", g_b2nd_cblas_ncandidates);
     return 0;

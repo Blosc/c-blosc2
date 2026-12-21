@@ -25,9 +25,14 @@ typedef enum b2nd_matmul_backend {
 
 BLOSC_EXPORT int b2nd_has_accelerate(void);
 BLOSC_EXPORT int b2nd_has_cblas(void);
+/* Initialization-time configuration helpers: not thread-safe. Call them
+ * before matrix products execute, not concurrently with each other or with
+ * matmul functions. */
 BLOSC_EXPORT void b2nd_clear_cblas_candidates(void);
 BLOSC_EXPORT int b2nd_add_cblas_candidate(const char *path);
 BLOSC_EXPORT int b2nd_init_cblas(void);
+/* Initialization-time backend selection: not thread-safe. Keep the selected
+ * backend stable while matrix products execute. */
 BLOSC_EXPORT void b2nd_set_matmul_backend(int backend);
 BLOSC_EXPORT int b2nd_get_matmul_backend(void);
 BLOSC_EXPORT int b2nd_get_selected_matmul_backend(void);
