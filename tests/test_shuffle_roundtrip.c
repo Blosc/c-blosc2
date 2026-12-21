@@ -35,6 +35,39 @@ static int test_shuffle_roundtrip(size_t type_size, size_t num_elements,
   int exit_code = memcmp(original, unshuffled, buffer_size) ?
                   EXIT_FAILURE : EXIT_SUCCESS;
 
+  /* Verify unaligned destination/source buffers (e.g. reused TLS scratch
+     buffers in blosc2) do not corrupt output or write outside bounds. */
+  if (exit_code == EXIT_SUCCESS && num_elements <= 8000) {
+    const size_t guard = 16;
+    const size_t offsets[] = {1, 4, 7};
+    const size_t padded_size = buffer_size + 48;
+    uint8_t* shuffled_pad = blosc_test_malloc(16, padded_size);
+    uint8_t* unshuffled_pad = blosc_test_malloc(16, padded_size);
+    for (size_t k = 0; k < sizeof(offsets) / sizeof(offsets[0]) && exit_code == EXIT_SUCCESS; ++k) {
+      size_t base = guard + offsets[k];
+      memset(shuffled_pad, 0xA5, padded_size);
+      memset(unshuffled_pad, 0xA5, padded_size);
+      blosc2_shuffle((int32_t)type_size, (int32_t)buffer_size, original, shuffled_pad + base);
+      blosc2_unshuffle((int32_t)type_size, (int32_t)buffer_size,
+                       shuffled_pad + base, unshuffled_pad + base);
+      if (memcmp(original, unshuffled_pad + base, buffer_size) != 0) {
+        exit_code = EXIT_FAILURE;
+      }
+      for (size_t i = 0; i < base && exit_code == EXIT_SUCCESS; ++i) {
+        if (shuffled_pad[i] != 0xA5 || unshuffled_pad[i] != 0xA5) {
+          exit_code = EXIT_FAILURE;
+        }
+      }
+      for (size_t i = base + buffer_size; i < padded_size && exit_code == EXIT_SUCCESS; ++i) {
+        if (shuffled_pad[i] != 0xA5 || unshuffled_pad[i] != 0xA5) {
+          exit_code = EXIT_FAILURE;
+        }
+      }
+    }
+    blosc_test_free(shuffled_pad);
+    blosc_test_free(unshuffled_pad);
+  }
+
   /* Free allocated memory. */
   blosc_test_free(original);
   blosc_test_free(shuffled);
