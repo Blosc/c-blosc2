@@ -14,11 +14,7 @@
 #include <sys/stat.h>
 
 #include "utils/filesystem.h"
-#if defined(_WIN32)
-#include <windows.h>
-#else
-#include <dirent.h>
-#endif
+#include "utils/string_manipulation.h"
 
 int tests_run = 0;
 
@@ -1690,43 +1686,7 @@ static char* test_dict_store_to_buffer_null_size(void) {
     return EXIT_SUCCESS;
 }
 
-/* Remove every ".b2.*" temporal directory left in the current working directory
-   and return how many were found. Portable across POSIX and Windows. */
-static int s_remove_tmpdirs_in_cwd(void) {
-    int removed = 0;
-#if defined(_WIN32)
-    WIN32_FIND_DATAA find_data;
-    HANDLE handle = FindFirstFileA(".b2.*", &find_data);
-    if (handle == INVALID_HANDLE_VALUE) {
-        return 0;
-    }
-    do {
-        if (strcmp(find_data.cFileName, ".") == 0 || strcmp(find_data.cFileName, "..") == 0) {
-            continue;
-        }
-        remove_dir_recursive((const uint8_t*)find_data.cFileName);
-        removed += 1;
-    } while (FindNextFileA(handle, &find_data));
-    FindClose(handle);
-#else
-    DIR* dir = opendir(".");
-    if (dir == NULL) {
-        return 0;
-    }
-    struct dirent* entry;
-    while ((entry = readdir(dir)) != NULL) {
-        if (strncmp(entry->d_name, ".b2.", 4) == 0) {
-            remove_dir_recursive((const uint8_t*)entry->d_name);
-            removed += 1;
-        }
-    }
-    closedir(dir);
-#endif
-    return removed;
-}
-
 static char* test_dict_store_close_b2z_preserves_original(void) {
-    s_remove_tmpdirs_in_cwd();
     remove((const char*)archive_path);
 
     mu_assert("ERROR: Could not create a b2z dict_store",
@@ -1749,8 +1709,8 @@ static char* test_dict_store_close_b2z_preserves_original(void) {
             &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[3]}) == 0);
 
     /* Sabotage the archive step by removing the store's temporal directory */
-    mu_assert("ERROR: Could not find the dict_store's temporal directory",
-        s_remove_tmpdirs_in_cwd() >= 1);
+    mu_assert("ERROR: Could not remove the dict_store's temporary directory",
+        ds->store_storage.tmpdir != NULL && remove_dir_recursive(ds->store_storage.tmpdir) == 0);
 
     mu_assert("ERROR: close() must fail when the archive cannot be written",
         blosc2_dict_store_close(ds) != 0);
@@ -1824,46 +1784,46 @@ static char* test_dict_store_embed_threshold_key(void) {
     return EXIT_SUCCESS;
 }
 
-static char* test_dict_store_no_leftover_tmpdirs(void) {
-    /* A b2z store relies on a temporal directory internally; it must always be
-       cleaned up, so no ".b2.*" directory is left behind in the working dir. */
-    s_remove_tmpdirs_in_cwd();
+/* Other stores may be using their own .b2.* directories in parallel. */
+static bool s_close_b2z_and_check_cleanup(void) {
+    uint8_t* tmpdir = NULL;
+    if (ds->store_storage.tmpdir != NULL &&
+        string_duplicate(ds->store_storage.tmpdir, &tmpdir) != 0) {
+        return false;
+    }
+    int rc = blosc2_dict_store_close(ds);
+    blosc2_dict_store_free(ds);
+    ds = NULL;
+    bool removed = tmpdir == NULL || fs_file_exists((const char*)tmpdir) == BLOSC2_ERROR_NOT_FOUND;
+    free(tmpdir);
+    return rc == 0 && removed;
+}
 
+static char* test_dict_store_no_leftover_tmpdirs(void) {
     remove((const char*)archive_path);
     mu_assert("ERROR: Could not create a b2z dict_store",
         blosc2_dict_store_new(&ds, archive_path, NULL, -1) == 0);
     mu_assert("ERROR: Could not set a schunk in the b2z dict_store",
         blosc2_dict_store_set(ds, (const uint8_t*)paths[0],
             &(blosc2_store_value){.tag = BLOSC2_STORE_VALUE_SCHUNK, .schunk = b2_schunks[0]}) == 0);
-    mu_assert("ERROR: Could not close the newly created b2z dict_store",
-        blosc2_dict_store_close(ds) == 0);
-    blosc2_dict_store_free(ds);
-    ds = NULL;
+    mu_assert("ERROR: Could not close and clean up the newly created b2z dict_store",
+        s_close_b2z_and_check_cleanup());
 
     mu_assert("ERROR: Could not open the b2z dict_store in RDONLY mode",
         blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDONLY) == 0);
-    mu_assert("ERROR: Could not close the RDONLY b2z dict_store",
-        blosc2_dict_store_close(ds) == 0);
-    blosc2_dict_store_free(ds);
-    ds = NULL;
+    mu_assert("ERROR: Could not close and clean up the RDONLY b2z dict_store",
+        s_close_b2z_and_check_cleanup());
 
     mu_assert("ERROR: Could not open the b2z dict_store in RDWR mode",
         blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_RDWR) == 0);
-    mu_assert("ERROR: Could not close the RDWR b2z dict_store",
-        blosc2_dict_store_close(ds) == 0);
-    blosc2_dict_store_free(ds);
-    ds = NULL;
+    mu_assert("ERROR: Could not close and clean up the RDWR b2z dict_store",
+        s_close_b2z_and_check_cleanup());
 
     remove((const char*)archive_path);
     mu_assert("ERROR: Could not open a new b2z dict_store in WRONLY mode",
         blosc2_dict_store_open(&ds, archive_path, BLOSC2_STORE_OPEN_MODE_WRONLY) == 0);
-    mu_assert("ERROR: Could not close the WRONLY b2z dict_store",
-        blosc2_dict_store_close(ds) == 0);
-    blosc2_dict_store_free(ds);
-    ds = NULL;
-
-    mu_assert("ERROR: A b2z dict_store left a temporal directory behind",
-        s_remove_tmpdirs_in_cwd() == 0);
+    mu_assert("ERROR: Could not close and clean up the WRONLY b2z dict_store",
+        s_close_b2z_and_check_cleanup());
 
     return EXIT_SUCCESS;
 }
