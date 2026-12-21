@@ -5,6 +5,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define B2ND_STATIC_ASSERT(cond, name) _Static_assert(cond, #name)
+#else
+#define B2ND_STATIC_ASSERT(cond, name) typedef char b2nd_static_assert_##name[(cond) ? 1 : -1]
+#endif
+
 extern const char b2nd_numeric_kinds[];
 size_t b2nd_numeric_width(int dtype);
 size_t b2nd_storage_width(unsigned t, char *kind);

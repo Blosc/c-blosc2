@@ -10,6 +10,27 @@
 #include <math.h>
 
 /* The public B2ND dtype IDs and me_dtype share numeric ordering. */
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_AUTO == (int)ME_AUTO, dtype_auto);
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_BOOL == (int)ME_BOOL, dtype_bool);
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_INT8 == (int)ME_INT8, dtype_int8);
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_INT16 == (int)ME_INT16, dtype_int16);
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_INT32 == (int)ME_INT32, dtype_int32);
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_INT64 == (int)ME_INT64, dtype_int64);
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_UINT8 == (int)ME_UINT8, dtype_uint8);
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_UINT16 == (int)ME_UINT16, dtype_uint16);
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_UINT32 == (int)ME_UINT32, dtype_uint32);
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_UINT64 == (int)ME_UINT64, dtype_uint64);
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_FLOAT32 == (int)ME_FLOAT32, dtype_float32);
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_FLOAT64 == (int)ME_FLOAT64, dtype_float64);
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_COMPLEX64 == (int)ME_COMPLEX64, dtype_complex64);
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_COMPLEX128 == (int)ME_COMPLEX128, dtype_complex128);
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_STRING == (int)ME_STRING, dtype_string);
+B2ND_STATIC_ASSERT((int)B2ND_DTYPE_BYTES == (int)ME_BYTES, dtype_bytes);
+B2ND_STATIC_ASSERT((int)B2ND_FP_INVALID == (int)ME_FP_INVALID, fp_invalid);
+B2ND_STATIC_ASSERT((int)B2ND_FP_DIVIDE == (int)ME_FP_DIVIDE, fp_divide);
+B2ND_STATIC_ASSERT((int)B2ND_FP_OVERFLOW == (int)ME_FP_OVERFLOW, fp_overflow);
+B2ND_STATIC_ASSERT((int)B2ND_FP_UNDERFLOW == (int)ME_FP_UNDERFLOW, fp_underflow);
+
 const char b2nd_numeric_kinds[] = " biiiiuuuuffcc";
 
 size_t b2nd_numeric_width(int dtype) {

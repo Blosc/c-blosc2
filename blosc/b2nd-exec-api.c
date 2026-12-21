@@ -421,6 +421,40 @@ b2nd_exec_status_t b2nd_eval_into(const char *source, const char *const *names,
 #include <stdlib.h>
 #include <string.h>
 
+B2ND_STATIC_ASSERT((int)B2ND_EXEC_SUCCESS == (int)ME_SUCCESS, status_success);
+B2ND_STATIC_ASSERT((int)B2ND_EXEC_ERR_INVALID_ARG == (int)ME_ERR_INVALID_ARG, status_invalid_arg);
+B2ND_STATIC_ASSERT((int)B2ND_EXEC_ERR_UNSUPPORTED == (int)ME_ERR_UNSUPPORTED, status_unsupported);
+B2ND_STATIC_ASSERT((int)B2ND_EXEC_ERR_SOURCE == (int)ME_ERR_SOURCE, status_source);
+B2ND_STATIC_ASSERT((int)B2ND_EXEC_ERR_SIGNATURE == (int)ME_ERR_SIGNATURE, status_signature);
+B2ND_STATIC_ASSERT((int)B2ND_EXEC_ERR_EVAL == (int)ME_ERR_EVAL, status_eval);
+B2ND_STATIC_ASSERT((int)B2ND_EXEC_ERR_OOM == (int)ME_ERR_OOM, status_oom);
+B2ND_STATIC_ASSERT((int)B2ND_EXEC_POLICY_INTERPRET == (int)ME_EXEC_INTERPRET, policy_interpret);
+B2ND_STATIC_ASSERT((int)B2ND_EXEC_POLICY_PREFER_JIT == (int)ME_EXEC_PREFER_JIT, policy_prefer_jit);
+B2ND_STATIC_ASSERT((int)B2ND_EXEC_POLICY_REQUIRE_JIT == (int)ME_EXEC_REQUIRE_JIT, policy_require_jit);
+B2ND_STATIC_ASSERT((int)B2ND_EXEC_POLICY_AUTO == (int)ME_EXEC_AUTO, policy_auto);
+B2ND_STATIC_ASSERT((int)B2ND_COMPILER_DEFAULT == (int)ME_COMPILER_DEFAULT, compiler_default);
+B2ND_STATIC_ASSERT((int)B2ND_COMPILER_TCC == (int)ME_COMPILER_TCC, compiler_tcc);
+B2ND_STATIC_ASSERT((int)B2ND_COMPILER_CC == (int)ME_COMPILER_CC, compiler_cc);
+B2ND_STATIC_ASSERT((int)B2ND_MATH_DEFAULT == (int)ME_MATH_DEFAULT, math_default);
+B2ND_STATIC_ASSERT((int)B2ND_MATH_AUTO == (int)ME_MATH_AUTO, math_auto);
+B2ND_STATIC_ASSERT((int)B2ND_MATH_SYSTEM == (int)ME_MATH_SYSTEM, math_system);
+B2ND_STATIC_ASSERT((int)B2ND_MATH_SLEEF == (int)ME_MATH_SLEEF, math_sleef);
+B2ND_STATIC_ASSERT((int)B2ND_MATH_ACCELERATE == (int)ME_MATH_ACCELERATE, math_accelerate);
+B2ND_STATIC_ASSERT((int)B2ND_MATH_SCALAR == (int)ME_MATH_SCALAR, math_scalar);
+B2ND_STATIC_ASSERT((int)B2ND_FP_MODE_DEFAULT == (int)ME_FP_DEFAULT, fp_mode_default);
+B2ND_STATIC_ASSERT((int)B2ND_FP_MODE_STRICT == (int)ME_FP_STRICT, fp_mode_strict);
+B2ND_STATIC_ASSERT((int)B2ND_FP_MODE_CONTRACT == (int)ME_FP_CONTRACT, fp_mode_contract);
+B2ND_STATIC_ASSERT((int)B2ND_FP_MODE_FAST == (int)ME_FP_FAST, fp_mode_fast);
+B2ND_STATIC_ASSERT((int)B2ND_ACCURACY_DEFAULT == (int)ME_ACCURACY_DEFAULT, accuracy_default);
+B2ND_STATIC_ASSERT((int)B2ND_ACCURACY_U10 == (int)ME_ACCURACY_U10, accuracy_u10);
+B2ND_STATIC_ASSERT((int)B2ND_ACCURACY_U35 == (int)ME_ACCURACY_U35, accuracy_u35);
+B2ND_STATIC_ASSERT((int)B2ND_CAST_UNSAFE == (int)ME_CAST_UNSAFE, cast_unsafe);
+B2ND_STATIC_ASSERT((int)B2ND_CAST_SAME_KIND == (int)ME_CAST_SAME_KIND, cast_same_kind);
+B2ND_STATIC_ASSERT((int)B2ND_CAST_SAFE == (int)ME_CAST_SAFE, cast_safe);
+B2ND_STATIC_ASSERT((int)B2ND_CARDINALITY_INFER == (int)ME_CARDINALITY_INFER, cardinality_infer);
+B2ND_STATIC_ASSERT((int)B2ND_CARDINALITY_ELEMENTWISE == (int)ME_ELEMENTWISE, cardinality_elementwise);
+B2ND_STATIC_ASSERT((int)B2ND_CARDINALITY_BLOCK_SCALAR == (int)ME_BLOCK_SCALAR, cardinality_block_scalar);
+
 #if defined(_MSC_VER) && !defined(__clang__)
 #include <intrin.h>
 #endif
