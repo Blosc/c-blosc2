@@ -16,8 +16,15 @@ ctest --test-dir build-compute -R '^test_b2nd_' --output-on-failure
 ```
 
 Compute requires MiniExpr. The bundled build fetches a pinned core with
-SLEEF and the TinyCC JIT off by default. Windows compute builds require
-clang-cl. The optional `sum_linspace` benchmark needs plugins for BYTEDELTA.
+SLEEF and the TinyCC JIT off by default. Disabling TinyCC does not disable
+runtime JIT compilation: the default `AUTO` execution policy (both the
+internal `ME_EXEC_AUTO` and the public `B2ND_EXEC_POLICY_AUTO`) still uses
+the system C compiler (`cc`) to JIT-compile non-SIMD-eligible kernels into
+temporary shared libraries. For strictly interpreter-only execution, for
+example on systems without a compiler toolchain or with exec-restricted
+temporary directories, explicitly select `ME_EXEC_INTERPRET` or
+`B2ND_EXEC_POLICY_INTERPRET`. Windows compute builds require clang-cl. The
+optional `sum_linspace` benchmark needs plugins for BYTEDELTA.
 
 - Set `BLOSC2_MINIEXPR_ROOT` to an installation prefix or a source tree with
   a prebuilt library under `build/`. For a relocatable static installation,

@@ -62,10 +62,12 @@ int main(void) {
     nodes[2].nargs = 1;
     nodes[2].args[0] = 1;
     b2nd_exec_descriptor descriptor = {sizeof(descriptor), nodes, 3, 1, 2};
+    b2nd_exec_options interp = B2ND_EXEC_OPTIONS_INITIALIZER;
+    interp.execution = ME_EXEC_INTERPRET;
     b2nd_exec_plan *plan = NULL;
     b2nd_exec_schedule *schedule = NULL;
     me_error error;
-    assert(b2nd_exec_prepare(&descriptor, NULL, &plan, &error) == ME_SUCCESS);
+    assert(b2nd_exec_prepare(&descriptor, &interp, &plan, &error) == ME_SUCCESS);
     b2nd_exec_input_meta meta = {ME_INT64, 8, 1, {513}};
     assert(b2nd_exec_specialize(plan, &meta, 1, 16, 128, &schedule, &error) == ME_SUCCESS);
     int64_t input[513], output;

@@ -29,6 +29,18 @@ jobs:
           -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/blosc-install;$RUNNER_TEMP/me-install"
         cmake --build build-consumer
         ctest --test-dir build-consumer --output-on-failure
+        cmake -S tests/exec-plan -B build-exec-plan \
+          -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/me-install"
+        cmake --build build-exec-plan --parallel
+        ctest --test-dir build-exec-plan --output-on-failure
+        cmake -S tests/exec-stages -B build-exec-stages \
+          -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/blosc-install;$RUNNER_TEMP/me-install"
+        cmake --build build-exec-stages --parallel
+        ctest --test-dir build-exec-stages --output-on-failure
+        cmake -S tests/exec-storage -B build-exec-storage \
+          -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/blosc-install;$RUNNER_TEMP/me-install"
+        cmake --build build-exec-storage --parallel
+        ctest --test-dir build-exec-storage --output-on-failure
     - name: Build and install with one parent-provided miniexpr core
       run: |
         cmake -S tests/installed-miniexpr/superbuild -B build-parent \

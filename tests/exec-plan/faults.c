@@ -39,6 +39,8 @@ static void *fault_calloc(size_t count, size_t size) {
 #endif
 
 int main(void) {
+    b2nd_exec_options interp = B2ND_EXEC_OPTIONS_INITIALIZER;
+    interp.execution = ME_EXEC_INTERPRET;
     b2nd_exec_node node = {0};
     node.struct_size = sizeof(node);
     node.op = B2ND_EXEC_INPUT;
@@ -50,12 +52,12 @@ int main(void) {
         allocations = 0;
         fail_at = failure;
         b2nd_exec_plan *plan = (void *)(uintptr_t)1;
-        assert(b2nd_exec_prepare(&d, NULL, &plan, &error) == ME_ERR_OOM);
+        assert(b2nd_exec_prepare(&d, &interp, &plan, &error) == ME_ERR_OOM);
         assert(!plan);
     }
     fail_at = 0;
     b2nd_exec_plan *plan = NULL;
-    assert(b2nd_exec_prepare(&d, NULL, &plan, &error) == ME_SUCCESS);
+    assert(b2nd_exec_prepare(&d, &interp, &plan, &error) == ME_SUCCESS);
     b2nd_exec_input_meta meta = {ME_INT64, 8, 1, {17}};
     b2nd_exec_schedule *schedule = (void *)(uintptr_t)1;
     allocations = 0;
@@ -80,7 +82,7 @@ int main(void) {
     d.nnodes = 3;
     d.root = 2;
     fail_at = 0;
-    assert(b2nd_exec_prepare(&d, NULL, &plan, &error) == ME_SUCCESS);
+    assert(b2nd_exec_prepare(&d, &interp, &plan, &error) == ME_SUCCESS);
     assert(b2nd_exec_specialize(plan, &meta, 1, 8, 64, &schedule, &error) == ME_SUCCESS);
     int64_t values[17] = {0}, output[17];
     memset(output, 0x55, sizeof(output));
@@ -138,7 +140,7 @@ int main(void) {
     neg[1].nargs = 1;
     b2nd_exec_descriptor map_d = {sizeof(map_d), neg, 2, 1, 1};
     fail_at = 0;
-    assert(b2nd_exec_prepare(&map_d, NULL, &plan, &error) == ME_SUCCESS);
+    assert(b2nd_exec_prepare(&map_d, &interp, &plan, &error) == ME_SUCCESS);
     b2nd_exec_input_meta map_meta = {ME_INT64, 8, 1, {4}};
     assert(b2nd_exec_specialize(plan, &map_meta, 1, 4, 32, &schedule, &error) == ME_SUCCESS);
     int64_t map_in[4] = {1, 2, 3, 4};
