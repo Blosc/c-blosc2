@@ -6,6 +6,7 @@
 #include "b2nd.h"
 #include "b2nd-blas.h"
 #include "b2nd-cast.h"
+#include "b2nd-private.h"
 #include "blosc-checked.h"
 
 #include <math.h>
@@ -29,12 +30,6 @@ static int native_integer_type(const b2nd_array_t *array) {
   if (width != array->sc->typesize ||
       (width != 1 && (order == '|' || (order == '<' && !little) || (order == '>' && little)))) return 0;
   return *dtype == 'i' ? -width : width;
-}
-
-static bool aliases(const b2nd_array_t *src, const b2nd_array_t *out) {
-  if (src->sc == out->sc) return true;
-  const char *source_path = src->sc->storage->urlpath, *out_path = out->sc->storage->urlpath;
-  return source_path && out_path && strcmp(source_path, out_path) == 0;
 }
 
 static void matrix_box(matrix_tile *tile, int ndim, int64_t row, int64_t col, int64_t rows, int64_t cols) {
@@ -95,7 +90,7 @@ void b2nd_multiply_panel(int backend, char target, int width, int m, int k, int 
 int b2nd_matmul_integer(const b2nd_array_t *left, const b2nd_array_t *right, b2nd_array_t *out) {
   int type = native_integer_type(out);
   if (!type || native_integer_type(left) != type || native_integer_type(right) != type ||
-      aliases(left, out) || aliases(right, out)) return BLOSC2_ERROR_INVALID_PARAM;
+      b2nd_array_may_alias(left, out) || b2nd_array_may_alias(right, out)) return BLOSC2_ERROR_INVALID_PARAM;
   int alo = out->ndim - left->ndim, blo = out->ndim - right->ndim;
   if (alo < 0 || blo < 0 || (alo != 0 && blo != 0)) return BLOSC2_ERROR_INVALID_PARAM;
   const int m_axis = out->ndim-2, n_axis = out->ndim-1;

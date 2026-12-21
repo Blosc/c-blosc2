@@ -167,9 +167,7 @@ static bool contiguous(const b2nd_matmul_view *v) {
 
 static bool aliases(const b2nd_matmul_view *src, const b2nd_matmul_view *dst) {
   if (src->array && dst->array) {
-    if (src->array->sc == dst->array->sc) return true;
-    const char *a = src->array->sc->storage->urlpath, *b = dst->array->sc->storage->urlpath;
-    return a && b && strcmp(a,b) == 0;
+    return b2nd_array_may_alias(src->array, dst->array);
   }
   if (!src->array && !dst->array && src->nbytes && dst->nbytes) {
     uintptr_t a = (uintptr_t)src->data, b = (uintptr_t)dst->data;
