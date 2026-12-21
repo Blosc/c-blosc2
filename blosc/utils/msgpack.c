@@ -72,16 +72,14 @@ static int s_serialize_string(const uint8_t* str, uint8_t* packed_buffer, size_t
     } else if (str_length <= 65535) {
         packed_buffer[packed_index] = (uint8_t)STR_16_TAG;
         packed_index += 1;
-        uint16_t tb = 0;
-        to_big(&tb, &str_length, sizeof(tb));
-        *(uint16_t*)(packed_buffer + packed_index) = tb;
+        uint16_t length = (uint16_t)str_length;
+        to_big(packed_buffer + packed_index, &length, sizeof(length));
         packed_index += 2;
     } else if (str_length <= 2147483647u) {
         packed_buffer[packed_index] = (uint8_t)STR_32_TAG;
         packed_index += 1;
-        uint32_t tb = 0;
-        to_big(&tb, &str_length, sizeof(tb));
-        *(uint32_t*)(packed_buffer + packed_index) = tb;
+        uint32_t length = (uint32_t)str_length;
+        to_big(packed_buffer + packed_index, &length, sizeof(length));
         packed_index += 4;
     } else {
         BLOSC_TRACE_ERROR("String length cannot be serialized in msgpack, too large: %zu", str_length);
@@ -101,9 +99,7 @@ static int s_serialize_uint64(uint64_t value, uint8_t* packed_buffer, size_t* pi
 
     packed_buffer[packed_index] = (uint8_t)UINT_64_TAG;
     packed_index += 1;
-    uint64_t tb = 0;
-    to_big(&tb, &value, sizeof(tb));
-    *((uint64_t*)(packed_buffer + packed_index)) = tb;
+    to_big(packed_buffer + packed_index, &value, sizeof(value));
     packed_index += 8;
 
     *pindex = packed_index;
@@ -124,24 +120,17 @@ static int s_serialize_uint(size_t value, uint8_t* packed_buffer, size_t* pindex
     } else if (value <= 65535ul) {
         packed_buffer[packed_index] = (uint8_t)UINT_16_TAG;
         packed_index += 1;
-        uint16_t tb = 0;
-        to_big(&tb, &value, sizeof(tb));
-        *((uint16_t*)(packed_buffer + packed_index)) = tb;
+        uint16_t v = (uint16_t)value;
+        to_big(packed_buffer + packed_index, &v, sizeof(v));
         packed_index += 2;
     } else if (value <= 4294967295ul) {
         packed_buffer[packed_index] = (uint8_t)UINT_32_TAG;
         packed_index += 1;
-        uint32_t tb = 0;
-        to_big(&tb, &value, sizeof(tb));
-        *((uint32_t*)(packed_buffer + packed_index)) = tb;
+        uint32_t v = (uint32_t)value;
+        to_big(packed_buffer + packed_index, &v, sizeof(v));
         packed_index += 4;
     } else {
-        packed_buffer[packed_index] = (uint8_t)UINT_64_TAG;
-        packed_index += 1;
-        uint64_t tb = 0;
-        to_big(&tb, &value, sizeof(tb));
-        *((uint64_t*)(packed_buffer + packed_index)) = tb;
-        packed_index += 8;
+        return s_serialize_uint64(value, packed_buffer, pindex);
     }
 
     *pindex = packed_index;
@@ -324,9 +313,8 @@ static int s_msgpack_serializer_serialize_embed_store_map(msgpack_serializer* se
     // Serialize 32 bit map
     serial_buffer[serial_index] = (uint8_t)MAP_32_TAG;
     serial_index += 1;
-    uint32_t tb = 0;
-    to_big(&tb, &map_length, sizeof(tb));
-    *(uint32_t*)(serial_buffer + serial_index) = tb;
+    uint32_t count = (uint32_t)map_length;
+    to_big(serial_buffer + serial_index, &count, sizeof(count));
     serial_index += 4;
 
     // Advance the serializer index past the map header so that the entries below are appended

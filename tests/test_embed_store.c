@@ -413,22 +413,25 @@ static char* test_serialize_embed_store() {
     int rc = blosc2_embed_store_new(&es, NULL, s_default_chunksize, s_default_blocksize);
     mu_assert("ERROR: Could not create embed store", rc == 0);
 
-    b2_es_value val = {
-        .f_local = {
-            .offset = 10,
-            .length = 10
-        }
-    };
+    // One entry makes the exact MessagePack bytes independent of hash iteration order.
+    uint8_t key[257] = {0};
+    memset(key, 'k', sizeof(key) - 1);
+    b2_es_value val = {.tag = BLOSC2_STORE_VALUE_SCHUNK, .f_local = {.offset = 0x1234, .length = 0x12345678}};
     embed_store_private* es_private = priv_embed_store_private(es);
-    for (size_t i = 0; i < KEYS_LENGTH; i+=1) {
-        hash_map_set(&es_private->hm, keys[i], &val);
-    }
+    mu_assert("ERROR: Could not insert test key", hash_map_set(&es_private->hm, key, &val) == 0);
 
     uint8_t* packed_buffer = NULL;
     size_t packed_size = 0;
     rc = msgpack_embed_store_serialize(es, &packed_buffer, &packed_size);
-    mu_assert("ERROR: msgpack_embed_store_serialize failed unexpedtedly", rc == 0);
-    //s_write_msgpack("wrote.msgpack", packed_buffer, packed_size);
+    mu_assert("ERROR: Could not serialize the embed store", rc == 0);
+    const uint8_t prefix[] = {0x92, 0xcf, 0, 0, 0, 0, 0, 0, 0, 0,  // array, current offset
+                              0xdf, 0, 0, 0, 1, 0xda, 1, 0};       // map32(1), str16(256)
+    const uint8_t entry[] = {0x92, 0xcd, 0x12, 0x34, 0xce, 0x12, 0x34, 0x56, 0x78};
+    mu_assert("ERROR: Incorrect MessagePack index size",
+              packed_size == sizeof(prefix) + sizeof(key) - 1 + sizeof(entry));
+    mu_assert("ERROR: Incorrect MessagePack map or string length", memcmp(packed_buffer, prefix, sizeof(prefix)) == 0);
+    mu_assert("ERROR: Incorrect MessagePack offset or length",
+              memcmp(packed_buffer + packed_size - sizeof(entry), entry, sizeof(entry)) == 0);
     free(packed_buffer);
     return NULL;
 }
