@@ -123,6 +123,7 @@ struct blosc2_context_s {
   uint8_t* secondary_blocks;  /* Per-block candidates during parallel compression. */
   size_t secondary_stride;
   bool auto_blocksize;                 /* No block size override at compression context creation */
+  uint8_t *prefilter_source;           /* Writable source for an internal full-block generator */
 };
 
 struct b2nd_context_s {

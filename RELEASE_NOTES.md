@@ -8,6 +8,8 @@ Changes from 3.9.2 to 3.9.3
   filters per block and works without Zstd or plugins. See the
   [Blizz guide](bench/blizz.md) for usage and benchmarks. Readers need
   Blizz support to decompress data written with this codec.
+* Parallelize block assembly for tiled B2ND writes with Blizz, including
+  large partial updates. The stored format is unchanged.
 * **BloscLZ 2.7.2** fixes reuse of the match table when a worker switches
   compression levels after level 9. The BloscLZ format is unchanged.
 * **Self-contained `blosc/` sources without `plugins/`**. Move

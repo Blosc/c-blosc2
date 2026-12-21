@@ -1331,10 +1331,10 @@ static int slice_gather_prefilter(blosc2_prefilter_params *params) {
   block_overlap_t overlap;
   bool overlaps = block_slice_overlap(c, params->nblock, &overlap);
   if (!(overlaps && overlap.whole_block)) {
-    if (c->keep_old) {
-      memcpy(params->output, params->input, (size_t) params->output_size);
-    } else {
+    if (!c->keep_old) {
       memset(params->output, 0, (size_t) params->output_size);
+    } else if (params->output != params->input) {
+      memcpy(params->output, params->input, (size_t) params->output_size);
     }
   }
   if (!overlaps) {
@@ -1352,10 +1352,8 @@ static uint8_t *scratch_malloc(const b2nd_array_t *array, int32_t nbytes, size_t
 }
 
 
-// Compress `src` as chunk `nchunk` and store it.  With `gather`, the blocks
-// are assembled by slice_gather_prefilter() and `src` is only read for the
-// old contents of partly overwritten blocks.
-static int compress_update_chunk(b2nd_array_t *array, int64_t nchunk, const uint8_t *src,
+// With gather, src is private chunk scratch holding any items to preserve.
+static int compress_update_chunk(b2nd_array_t *array, int64_t nchunk, uint8_t *src,
                                  int32_t nbytes, slice_chunk_t *gather) {
   int32_t chunk_nbytes = nbytes + BLOSC2_MAX_OVERHEAD;
   size_t chunk_capacity;
@@ -1367,6 +1365,7 @@ static int compress_update_chunk(b2nd_array_t *array, int64_t nchunk, const uint
   blosc2_prefilter_params params;
   blosc2_prefilter_params *saved_preparams = cctx->preparams;
   bool saved_full_write = cctx->prefilter_full_write;
+  uint8_t *saved_source = cctx->prefilter_source;
   if (gather != NULL) {
     memset(&params, 0, sizeof(params));
     params.user_data = gather;
@@ -1375,12 +1374,15 @@ static int compress_update_chunk(b2nd_array_t *array, int64_t nchunk, const uint
     /* The gather callback copies old contents or clears partial/padding blocks;
      * a whole-block slice copy needs no preliminary memset. */
     cctx->prefilter_full_write = true;
+    // Blizz needs both worker scratch buffers, so gather into the private chunk.
+    cctx->prefilter_source = cctx->compcode == BLOSC_BLIZZ ? src : NULL;
   }
   int brc = blosc2_compress_ctx(cctx, src, nbytes, chunk, chunk_nbytes);
   if (gather != NULL) {
     cctx->prefilter = NULL;
     cctx->preparams = saved_preparams;
     cctx->prefilter_full_write = saved_full_write;
+    cctx->prefilter_source = saved_source;
   }
   if (brc < 0) {
     blosc2_tmp_free(chunk, chunk_capacity);
@@ -1687,10 +1689,12 @@ int get_set_slice(void *buffer, int64_t buffersize, const int64_t *start, const 
   // The scatter get path brings its own postfilter, so it cannot serve
   // handles that have one (e.g. python-blosc2's lazy UDFs).
   bool can_scatter = !has_delta && dctx->postfilter == NULL;
-  // Gather needs its own prefilter. Blizz rejects prefilters and DELTA
-  // needs the first block of the compressor input, which gather does not fill.
   blosc2_context *cctx = array->sc->cctx;
-  bool can_gather = cctx->prefilter == NULL && cctx->compcode != BLOSC_BLIZZ &&
+  // Blizz can gather twice on a raw retry. Only pay that cost for parallel writes.
+  bool parallel = cctx->nthreads > 1 && nblocks > 1;
+  // DELTA needs the first block of the compressor input.
+  bool can_gather = cctx->prefilter == NULL &&
+                    (cctx->compcode != BLOSC_BLIZZ || parallel) &&
                     !filters_contain(cctx->filters, BLOSC_DELTA);
 
   // Compute the number of chunks to update
@@ -1871,8 +1875,7 @@ int get_set_slice(void *buffer, int64_t buffersize, const int64_t *start, const 
                                                box_start, box_stop);
       if (can_gather && (!decompress_chunk || 2 * overlap_nitems >= array->extchunknitems)) {
         // Gather path: the compression threads take the new items straight
-        // from the buffer.  Only blocks keeping some old items need the old
-        // chunk, and when there are none `data` stays untouched.
+        // from the buffer.  Decode only blocks that keep some old items.
         if (decompress_chunk) {
           if (block_maskout == NULL) {
             block_maskout = malloc(nblocks);
