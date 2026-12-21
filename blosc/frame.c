@@ -6201,8 +6201,17 @@ static void holes_add(blosc2_frame_s* frame, int64_t offset, int64_t len) {
     return;
   }
   if (frame->nholes == frame->holes_cap) {
-    int64_t cap = frame->holes_cap > 0 ? 2 * frame->holes_cap : 64;
-    int64_t* holes = realloc(frame->holes, (size_t)cap * 2 * sizeof(int64_t));
+    int64_t cap = 64;
+    size_t holes_nbytes;
+    // `cap` is only meaningful once the doubling below has run, so the check that it
+    // fits a size_t has to come after it: before, it tested the initial 64.
+    if ((frame->holes_cap > 0 && !blosc2_checked_mul_i64_nonneg(frame->holes_cap, 2, &cap)) ||
+        (uint64_t) cap > SIZE_MAX ||
+        !blosc2_checked_mul_size((size_t) cap, 2 * sizeof(int64_t), &holes_nbytes)) {
+      frame->holes_lost = true;  // the frame stays valid, just with some dead space
+      return;
+    }
+    int64_t* holes = realloc(frame->holes, holes_nbytes);
     if (holes == NULL) {
       frame->holes_lost = true;  // the frame stays valid, just with some dead space
       return;
@@ -6618,7 +6627,9 @@ static int frame_compact(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   qsort(holes, (size_t)nholes, 2 * sizeof(int64_t), compare_holes);
   for (int64_t k = 0; k < nholes; k++) {
     int64_t next = (k + 1 < nholes) ? holes[2 * (k + 1)] : cbytes;
-    if (holes[2 * k] < 0 || holes[2 * k + 1] <= 0 || holes[2 * k] + holes[2 * k + 1] > next) {
+    int64_t hole_end;
+    if (holes[2 * k] < 0 || holes[2 * k + 1] <= 0 ||
+        !blosc2_checked_add_i64(holes[2 * k], holes[2 * k + 1], &hole_end) || hole_end > next) {
       BLOSC_TRACE_ERROR("Inconsistent holes in the payload of the frame.");
       return BLOSC2_ERROR_DATA;
     }
@@ -6632,8 +6643,14 @@ static int frame_compact(blosc2_frame_s* frame, blosc2_schunk* schunk) {
     BLOSC_TRACE_ERROR("Too many chunks for offsets representation.");
     return BLOSC2_ERROR_DATA;
   }
+  size_t shifts_nbytes;
+  if ((uint64_t) nholes + 1 > SIZE_MAX ||
+      !blosc2_checked_mul_size((size_t) nholes + 1, sizeof(int64_t), &shifts_nbytes)) {
+    BLOSC_TRACE_ERROR("Too many holes to rewrite the chunk offsets.");
+    return BLOSC2_ERROR_DATA;
+  }
   int64_t* offsets = malloc((size_t)off_nbytes);
-  int64_t* shifts = malloc((size_t)(nholes + 1) * sizeof(int64_t));  // shifts[k]: length of the first k holes
+  int64_t* shifts = malloc(shifts_nbytes);  // shifts[k]: length of the first k holes
   uint8_t* off_chunk = NULL;
   blosc2_io_cb* io_cb = NULL;
   void* fp = NULL;
@@ -6643,7 +6660,11 @@ static int frame_compact(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   }
   shifts[0] = 0;
   for (int64_t k = 0; k < nholes; k++) {
-    shifts[k + 1] = shifts[k] + holes[2 * k + 1];
+    if (!blosc2_checked_add_i64(shifts[k], holes[2 * k + 1], &shifts[k + 1])) {
+      BLOSC_TRACE_ERROR("The holes of the frame do not fit in an int64.");
+      rc = BLOSC2_ERROR_DATA;
+      goto out;
+    }
   }
   int32_t coffsets_cbytes = 0;
   uint8_t* coffsets = get_coffsets(frame, header_len, cbytes, nchunks, &coffsets_cbytes);
