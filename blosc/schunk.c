@@ -43,6 +43,31 @@
 
 static int schunk_get_chunk_flags2(blosc2_schunk *schunk, int64_t nchunk, uint8_t *chunk_flags2);
 
+/* Byte range that the items [start, stop) of `schunk` cover, when it fits in an int64.
+   The slice readers and writers used to compute it with plain multiplications, which
+   overflowed (undefined behaviour, and a negative or wrapped length afterwards) for item
+   indexes close to INT64_MAX.  Callers must have checked typesize > 0 already. */
+static int slice_byte_range(const blosc2_schunk *schunk, int64_t start, int64_t stop,
+                            int64_t *byte_start, int64_t *byte_stop, int64_t *slice_nbytes) {
+  int64_t first, last;
+  if (!blosc2_checked_mul_i64_nonneg(start, (int64_t) schunk->typesize, &first) ||
+      !blosc2_checked_mul_i64_nonneg(stop, (int64_t) schunk->typesize, &last) || last < first) {
+    BLOSC_TRACE_ERROR("The slice [%" PRId64 ", %" PRId64 ") does not fit in the byte range of the "
+                      "super-chunk.", start, stop);
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  if (byte_start != NULL) {
+    *byte_start = first;
+  }
+  if (byte_stop != NULL) {
+    *byte_stop = last;
+  }
+  if (slice_nbytes != NULL) {
+    *slice_nbytes = last - first;
+  }
+  return BLOSC2_ERROR_SUCCESS;
+}
+
 
 static int validate_nchunk(blosc2_schunk *schunk, int64_t nchunk, bool allow_end, const char *func_name) {
   if (nchunk < 0) {
@@ -1635,6 +1660,7 @@ static int64_t schunk_delete_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
 
 /* Delete the chunk at a specified position of a super-chunk. */
 int64_t blosc2_schunk_delete_chunk(blosc2_schunk *schunk, int64_t nchunk) {
+  BLOSC_ERROR_NULL(schunk, BLOSC2_ERROR_NULL_POINTER);
   blosc2_frame_s* frame = (blosc2_frame_s*)schunk->frame;
   int rc = frame_lock(frame, true);
   if (rc < 0) {
@@ -2038,6 +2064,11 @@ int schunk_decompress_masked(blosc2_schunk *schunk, int64_t nchunk, const uint8_
 static int masked_slice_read(blosc2_schunk *schunk, uint8_t *chunk, int32_t cbytes, int32_t blocksize,
                              int32_t chunk_start, int32_t nbytes, uint8_t *dest) {
   int32_t chunk_nbytes = sw32_(chunk + BLOSC2_CHUNK_NBYTES);
+  if (chunk_nbytes <= 0 || blocksize <= 0) {
+    // Both sizes come from the chunk header and drive two allocations below
+    BLOSC_TRACE_ERROR("Corrupted chunk sizes (nbytes=%d, blocksize=%d).", chunk_nbytes, blocksize);
+    return BLOSC2_ERROR_DATA;
+  }
   int32_t nblocks = chunk_nbytes / blocksize + (chunk_nbytes % blocksize != 0);
   int32_t nblock_start = chunk_start / blocksize;
   int32_t nblock_stop = (chunk_start + nbytes - 1) / blocksize;
@@ -2070,17 +2101,21 @@ static int schunk_get_slice_buffer_unlocked(blosc2_schunk *schunk, int64_t start
     BLOSC_TRACE_ERROR("schunk must have a positive chunksize and typesize.");
     return BLOSC2_ERROR_INVALID_PARAM;
   }
-  int64_t byte_start = start * schunk->typesize;
-  int64_t byte_stop = stop * schunk->typesize;
+  int64_t byte_start;
+  int64_t slice_nbytes;
+  int rc_range = slice_byte_range(schunk, start, stop, &byte_start, NULL, &slice_nbytes);
+  if (rc_range < 0) {
+    return rc_range;
+  }
   int64_t nchunk_start = byte_start / schunk->chunksize;
-  int32_t chunk_start = (int32_t) (byte_start % schunk->chunksize); // 0 indexed
-  int32_t chunk_stop; // 0 indexed
-  if (byte_stop >= (nchunk_start + 1) * schunk->chunksize) {
-    chunk_stop = schunk->chunksize;
-  }
-  else {
-    chunk_stop = (int32_t) (byte_stop % schunk->chunksize);
-  }
+  int64_t chunk_offset = byte_start % schunk->chunksize;  // 0 <= chunk_offset < chunksize
+  int32_t chunk_start = (int32_t) chunk_offset;  // 0 indexed
+  // 0 indexed: the first chunk is read whole unless the slice ends inside it.  Comparing
+  // against the slice, not against nchunk_start * chunksize, keeps this exact without
+  // multiplying an unbounded item count by the chunk size.
+  int32_t chunk_stop = (slice_nbytes >= (int64_t) schunk->chunksize - chunk_offset)
+                       ? schunk->chunksize
+                       : (int32_t) (chunk_offset + slice_nbytes);
 
   uint8_t *dst_ptr = (uint8_t *) buffer;
   bool needs_free;
@@ -2091,7 +2126,7 @@ static int schunk_get_slice_buffer_unlocked(blosc2_schunk *schunk, int64_t start
   int32_t nbytes;
   int32_t chunksize = schunk->chunksize;
 
-  while (nbytes_read < ((stop - start) * schunk->typesize)) {
+  while (nbytes_read < slice_nbytes) {
     prefetch_batch_wait(prefetch, nchunk);
     cbytes = blosc2_schunk_get_lazychunk(schunk, nchunk, &chunk, &needs_free);
     if (cbytes < 0) {
@@ -2173,12 +2208,10 @@ static int schunk_get_slice_buffer_unlocked(blosc2_schunk *schunk, int64_t start
       free(chunk);
     }
     chunk_start = 0;
-    if (byte_stop >= (nchunk + 1) * chunksize) {
-      chunk_stop = chunksize;
-    }
-    else {
-      chunk_stop = (int32_t)(byte_stop % chunksize);
-    }
+    // What is left of the slice, capped at one chunk: the same as byte_stop % chunksize
+    // without multiplying the next chunk index by the chunk size.
+    int64_t remaining = slice_nbytes - nbytes_read;
+    chunk_stop = remaining >= chunksize ? chunksize : (int32_t) remaining;
   }
 
   return BLOSC2_ERROR_SUCCESS;
@@ -2615,17 +2648,18 @@ static int schunk_set_slice_buffer(blosc2_schunk *schunk, int64_t start, int64_t
     return BLOSC2_ERROR_INVALID_PARAM;
   }
 
-  int64_t byte_start = start * schunk->typesize;
-  int64_t byte_stop = stop * schunk->typesize;
+  int64_t byte_start;
+  int64_t slice_nbytes;
+  int rc_range = slice_byte_range(schunk, start, stop, &byte_start, NULL, &slice_nbytes);
+  if (rc_range < 0) {
+    return rc_range;
+  }
   int64_t nchunk_start = byte_start / schunk->chunksize;
-  int32_t chunk_start = (int32_t) (byte_start % schunk->chunksize);
-  int32_t chunk_stop;
-  if (byte_stop >= (nchunk_start + 1) * schunk->chunksize) {
-    chunk_stop = schunk->chunksize;
-  }
-  else {
-    chunk_stop = (int32_t) (byte_stop % schunk->chunksize);
-  }
+  int64_t chunk_offset = byte_start % schunk->chunksize;  // 0 <= chunk_offset < chunksize
+  int32_t chunk_start = (int32_t) chunk_offset;
+  int32_t chunk_stop = (slice_nbytes >= (int64_t) schunk->chunksize - chunk_offset)
+                       ? schunk->chunksize
+                       : (int32_t) (chunk_offset + slice_nbytes);
 
   uint8_t *src_ptr = (uint8_t *) buffer;
   int64_t nchunk = nchunk_start;
@@ -2639,7 +2673,7 @@ static int schunk_set_slice_buffer(blosc2_schunk *schunk, int64_t start, int64_t
   int64_t nchunks;
   int32_t chunksize = schunk->chunksize;
 
-  while (nbytes_written < ((stop - start) * schunk->typesize)) {
+  while (nbytes_written < slice_nbytes) {
     if (chunksize <= 0) {
       BLOSC_TRACE_ERROR("Corrupted chunksize %d.", chunksize);
       free(data);
@@ -2678,12 +2712,8 @@ static int schunk_set_slice_buffer(blosc2_schunk *schunk, int64_t start, int64_t
     nbytes_written += chunk_stop - chunk_start;
     src_ptr += chunk_stop - chunk_start;
     chunk_start = 0;
-    if (byte_stop >= (nchunk + 1) * schunk->chunksize) {
-      chunk_stop = schunk->chunksize;
-    }
-    else {
-      chunk_stop = (int32_t) (byte_stop % schunk->chunksize);
-    }
+    int64_t remaining = slice_nbytes - nbytes_written;
+    chunk_stop = remaining >= schunk->chunksize ? schunk->chunksize : (int32_t) remaining;
   }
   free(data);
 
@@ -2720,8 +2750,12 @@ int64_t schunk_get_slice_nchunks(blosc2_schunk *schunk, int64_t start, int64_t s
     BLOSC_TRACE_ERROR("schunk_get_slice_nchunks does not support variable-length chunks yet.");
     return BLOSC2_ERROR_INVALID_PARAM;
   }
-  int64_t byte_start = start * schunk->typesize;
-  int64_t byte_stop = stop * schunk->typesize;
+  int64_t byte_start;
+  int64_t byte_stop;
+  int rc_range = slice_byte_range(schunk, start, stop, &byte_start, &byte_stop, NULL);
+  if (rc_range < 0) {
+    return rc_range;
+  }
   int64_t nchunk_start = byte_start / schunk->chunksize;
   int64_t nchunk_stop = byte_stop / schunk->chunksize;
   if (byte_stop % schunk->chunksize != 0) {
@@ -2729,7 +2763,24 @@ int64_t schunk_get_slice_nchunks(blosc2_schunk *schunk, int64_t start, int64_t s
   }
   int64_t nchunk = nchunk_start;
   int64_t nchunks = nchunk_stop - nchunk_start;
-  *chunks_idx = malloc(nchunks * sizeof(int64_t));
+  if (nchunks <= 0) {
+    *chunks_idx = NULL;
+    return 0;
+  }
+  size_t idx_nbytes;
+  /* The cast to size_t below would truncate the count on a 32-bit build, so
+     compare it with what an allocation can hold before casting. */
+  if ((uint64_t) nchunks > SIZE_MAX / sizeof(int64_t) ||
+      !blosc2_checked_mul_size((size_t) nchunks, sizeof(int64_t), &idx_nbytes)) {
+    BLOSC_TRACE_ERROR("The slice [%" PRId64 ", %" PRId64 ") spans too many chunks to index.",
+                      start, stop);
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  *chunks_idx = malloc(idx_nbytes);
+  if (*chunks_idx == NULL) {
+    BLOSC_TRACE_ERROR("Cannot allocate the %" PRId64 " chunk indexes of the slice.", nchunks);
+    return BLOSC2_ERROR_MEMORY_ALLOC;
+  }
   int64_t *ptr = *chunks_idx;
   for (int64_t i = 0; i < nchunks; ++i) {
     ptr[i] = nchunk;
@@ -2740,9 +2791,29 @@ int64_t schunk_get_slice_nchunks(blosc2_schunk *schunk, int64_t start, int64_t s
 
 /* Reorder the chunk offsets of an existing super-chunk. */
 int blosc2_schunk_reorder_offsets(blosc2_schunk *schunk, int64_t *offsets_order) {
-  // Check that the offsets order are correct
-  bool *index_check = (bool *) calloc(schunk->nchunks, sizeof(bool));
-  for (int i = 0; i < schunk->nchunks; ++i) {
+  BLOSC_ERROR_NULL(schunk, BLOSC2_ERROR_NULL_POINTER);
+  BLOSC_ERROR_NULL(offsets_order, BLOSC2_ERROR_NULL_POINTER);
+  if (schunk->nchunks < 0) {
+    BLOSC_TRACE_ERROR("Invalid number of chunks (%" PRId64 ").", schunk->nchunks);
+    return BLOSC2_ERROR_DATA;
+  }
+  size_t index_check_nbytes;
+  if ((uint64_t) schunk->nchunks > SIZE_MAX ||
+      !blosc2_checked_mul_size((size_t) schunk->nchunks, sizeof(bool), &index_check_nbytes)) {
+    BLOSC_TRACE_ERROR("Too many chunks to reorder (%" PRId64 ").", schunk->nchunks);
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  // Check that the offsets order are correct.  An empty super-chunk has nothing to
+  // reorder, so it needs no index: keep accepting it, as it always did.
+  bool *index_check = NULL;
+  if (schunk->nchunks > 0) {
+    index_check = (bool *) calloc((size_t) schunk->nchunks, sizeof(bool));
+    if (index_check == NULL) {
+      BLOSC_TRACE_ERROR("Cannot allocate the index check array.");
+      return BLOSC2_ERROR_MEMORY_ALLOC;
+    }
+  }
+  for (int64_t i = 0; i < schunk->nchunks; ++i) {
     int64_t index = offsets_order[i];
     if (index < 0 || index >= schunk->nchunks) {
       BLOSC_TRACE_ERROR("Index is out of range (negative or >= number of chunks).");
@@ -2772,10 +2843,28 @@ int blosc2_schunk_reorder_offsets(blosc2_schunk *schunk, int64_t *offsets_order)
   uint8_t **offsets = schunk->data;
 
   // Make a copy of the chunk offsets and reorder it
-  uint8_t **offsets_copy = malloc(schunk->data_len);
-  memcpy(offsets_copy, offsets, schunk->data_len);
+  size_t offsets_nbytes;
+  if ((uint64_t) schunk->nchunks > SIZE_MAX ||
+      !blosc2_checked_mul_size((size_t) schunk->nchunks, sizeof(uint8_t *), &offsets_nbytes) ||
+      schunk->data_len < offsets_nbytes) {
+    BLOSC_TRACE_ERROR("Inconsistent chunk offsets storage (%zu bytes for %" PRId64 " chunks).",
+                      schunk->data_len, schunk->nchunks);
+    return BLOSC2_ERROR_DATA;
+  }
+  // An empty super-chunk has no offsets to copy, and its `data` pointer is NULL:
+  // copying a zero length from a NULL source is undefined behaviour that the
+  // sanitizers reject, so build the copy only when there is something in it.
+  uint8_t **offsets_copy = NULL;
+  if (offsets_nbytes > 0) {
+    offsets_copy = malloc(offsets_nbytes);
+    if (offsets_copy == NULL) {
+      BLOSC_TRACE_ERROR("Cannot allocate a copy of the chunk offsets.");
+      return BLOSC2_ERROR_MEMORY_ALLOC;
+    }
+    memcpy(offsets_copy, offsets, offsets_nbytes);
+  }
 
-  for (int i = 0; i < schunk->nchunks; ++i) {
+  for (int64_t i = 0; i < schunk->nchunks; ++i) {
     offsets[i] = offsets_copy[offsets_order[i]];
   }
   free(offsets_copy);
@@ -2793,7 +2882,12 @@ int64_t blosc2_schunk_frame_len(blosc2_schunk* schunk) {
   }
   else {
     // No attached frame, but we can still come with an estimate
-    len = (int64_t) (schunk->cbytes + schunk->nchunks * sizeof(int64_t));
+    int64_t offsets_len;
+    if (!blosc2_checked_mul_i64_nonneg(schunk->nchunks, (int64_t) sizeof(int64_t), &offsets_len) ||
+        !blosc2_checked_add_i64(schunk->cbytes, offsets_len, &len)) {
+      BLOSC_TRACE_ERROR("The frame length estimate does not fit in an int64.");
+      len = INT64_MAX;
+    }
   }
 
   return len;
