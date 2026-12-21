@@ -112,6 +112,11 @@ static void check_public_codec(void) {
   blosc2_schunk_free(sc);
 }
 
+static int copy_prefilter(blosc2_prefilter_params* p) {
+  memcpy(p->output, p->input, p->output_size);
+  return 0;
+}
+
 static int copy_postfilter(blosc2_postfilter_params* params) {
   memcpy(params->output, params->input, params->size);
   return 0;
@@ -777,14 +782,20 @@ int main(void) {
     check_levels(widths[i], 1);
     check_levels(widths[i], 4);
   }
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < 5; ++i) {
     blosc2_cparams cp = params(9, 4);
+    blosc2_prefilter_params pre = {0};
     if (i == 0) cp.filters[BLOSC2_MAX_FILTERS - 1] = BLOSC_SHUFFLE;
     if (i == 1) cp.compcode_meta = 1;
     if (i == 2) cp.splitmode = BLOSC_ALWAYS_SPLIT;
+    if (i == 4) {
+      cp.prefilter = copy_prefilter;
+      cp.preparams = &pre;
+    }
     blosc2_context* cc = blosc2_create_cctx(cp);
     CHECK(cc);
     if (i == 3) CHECK(blosc2_ctx_set_blosc1_format(cc, true) == 0);
+    if (i == 4) CHECK(blosc2_set_prefilter_full_write(cc, true) == 0);
     CHECK(blosc2_compress_ctx(cc, input, N, buf, sizeof(buf)) < 0);
     blosc2_free_ctx(cc);
   }

@@ -4,7 +4,8 @@ Release notes for C-Blosc2
 Changes from 3.10.0 to 3.10.1
 =============================
 
-#XXX version-specific blurb XXX#
+* Parallelize block assembly for tiled B2ND writes with Blizz, including
+  large partial updates. The stored format is unchanged.
 
 Changes from 3.9.2 to 3.10.0
 ============================

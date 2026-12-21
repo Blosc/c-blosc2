@@ -1355,6 +1355,11 @@ static uint8_t* bitshuffle_scratch(struct thread_context* thread_context, int32_
   return NULL;
 }
 
+/* Only an internal full-block generator can leave both Blizz scratch buffers free. */
+static bool prefilter_writes_source(const blosc2_context* context, const void* src) {
+  return context->prefilter_full_write && context->prefilter_source && context->prefilter_source == src;
+}
+
 uint8_t* pipeline_forward(struct thread_context* thread_context, const int32_t bsize,
                           const uint8_t* src, const int32_t offset,
                           uint8_t* dest, uint8_t* tmp) {
@@ -1385,7 +1390,9 @@ uint8_t* pipeline_forward(struct thread_context* thread_context, const int32_t b
       memset(_dest, 0, output_size);
     }
     preparams.input = _src;
-    preparams.output = _dest;
+    /* A generator may keep its output in the source chunk for a raw retry. */
+    bool generate = !memcpyed && prefilter_writes_source(context, src);
+    preparams.output = generate ? context->prefilter_source + offset : _dest;
     preparams.output_size = output_size;
     preparams.output_offset = offset;
     preparams.nblock = offset / context->blocksize;
@@ -1409,7 +1416,7 @@ uint8_t* pipeline_forward(struct thread_context* thread_context, const int32_t b
       // No more filters are required
       return _dest;
     }
-    _cycle_buffers_forward(&_src, &_dest, &_tmp, src + offset);
+    if (!generate) _cycle_buffers_forward(&_src, &_dest, &_tmp, src + offset);
   }
 
   /* Process the filter pipeline */
@@ -3055,8 +3062,8 @@ static int initialize_context_compression(
   }
 
   if (context->compcode == BLOSC_BLIZZ &&
-      (context->compcode_meta != 0 || context->prefilter || last_filter(context, 'c') >= 0 ||
-       context->splitmode == BLOSC_ALWAYS_SPLIT)) {
+      (context->compcode_meta != 0 || (context->prefilter && !prefilter_writes_source(context, src)) ||
+       last_filter(context, 'c') >= 0 || context->splitmode == BLOSC_ALWAYS_SPLIT)) {
     BLOSC_TRACE_ERROR("Blizz requires zero metadata, no outer filters and unsplit blocks.");
     return BLOSC2_ERROR_CODEC_PARAM;
   }
