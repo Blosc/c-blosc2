@@ -26,6 +26,17 @@ static blosc2_cparams params(int level, int ts) {
   return cp;
 }
 
+static int32_t load32(const uint8_t* p) {
+  return (int32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24);
+}
+
+static void store32(uint8_t* p, int32_t v) {
+  p[0] = (uint8_t)v;
+  p[1] = (uint8_t)(v >> 8);
+  p[2] = (uint8_t)(v >> 16);
+  p[3] = (uint8_t)((uint32_t)v >> 24);
+}
+
 static void check_public_codec(void) {
   const char* name;
   CHECK(BLOSC_BLIZZ == 6 && blosc2_compcode_to_compname(6, &name) == 6);
@@ -55,6 +66,31 @@ static void check_public_codec(void) {
 
   buf[BLOSC2_CHUNK_VERSIONLZ]++;
   CHECK(blosc2_decompress(buf, n, output, SIZE) == BLOSC2_ERROR_VERSION_SUPPORT);
+  buf[BLOSC2_CHUNK_VERSIONLZ] = BLOSC_BLIZZ_VERSION_FORMAT;
+
+  // Blizz requires the extended header; reject Blosc1 headers on decompress and getitem.
+  static uint8_t blosc1[SIZE + BLOSC_MIN_HEADER_LENGTH];
+  int32_t diff = BLOSC_EXTENDED_HEADER_LENGTH - BLOSC_MIN_HEADER_LENGTH;
+  int32_t blocksize = load32(buf + BLOSC2_CHUNK_BLOCKSIZE);
+  int32_t nblocks = (SIZE + blocksize - 1) / blocksize;
+  memcpy(blosc1, buf, BLOSC_MIN_HEADER_LENGTH);
+  blosc1[BLOSC2_CHUNK_FLAGS] &= (uint8_t)~(BLOSC_DOSHUFFLE | BLOSC_DOBITSHUFFLE);
+  store32(blosc1 + BLOSC2_CHUNK_CBYTES, n - diff);
+  memcpy(blosc1 + BLOSC_MIN_HEADER_LENGTH, buf + BLOSC_EXTENDED_HEADER_LENGTH,
+         (size_t)(n - BLOSC_EXTENDED_HEADER_LENGTH));
+  for (int32_t j = 0; j < nblocks; ++j) {
+    uint8_t* bp = blosc1 + BLOSC_MIN_HEADER_LENGTH + 4 * j;
+    store32(bp, load32(bp) - diff);
+  }
+  CHECK(blosc2_decompress(blosc1, n - diff, output, SIZE) == BLOSC2_ERROR_INVALID_HEADER);
+  CHECK(blosc2_getitem(blosc1, n - diff, 0, 4, output, 16) == BLOSC2_ERROR_INVALID_HEADER);
+
+  memcpy(blosc1, buf, BLOSC_MIN_HEADER_LENGTH);
+  blosc1[BLOSC2_CHUNK_FLAGS] = (uint8_t)((BLOSC_BLIZZ_FORMAT << 5) | BLOSC_MEMCPYED);
+  store32(blosc1 + BLOSC2_CHUNK_CBYTES, BLOSC_MIN_HEADER_LENGTH + SIZE);
+  memcpy(blosc1 + BLOSC_MIN_HEADER_LENGTH, input, SIZE);
+  CHECK(blosc2_decompress(blosc1, BLOSC_MIN_HEADER_LENGTH + SIZE, output, SIZE) ==
+        BLOSC2_ERROR_INVALID_HEADER);
 
   // Frames use 6 as the escape for the full codec ID.
   blosc2_cparams cp = params(9, 4);
@@ -76,10 +112,6 @@ static void check_public_codec(void) {
   blosc2_schunk_free(sc);
 }
 
-static int32_t load32(const uint8_t* p) {
-  return (int32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24);
-}
-
 static int copy_prefilter(blosc2_prefilter_params* p) {
   memcpy(p->output, p->input, p->output_size);
   return 0;
@@ -87,6 +119,19 @@ static int copy_prefilter(blosc2_prefilter_params* p) {
 
 static int copy_postfilter(blosc2_postfilter_params* params) {
   memcpy(params->output, params->input, params->size);
+  return 0;
+}
+
+static int check_untouched_postfilter(blosc2_postfilter_params* params) {
+  const uint8_t* expected = (const uint8_t*)params->user_data + params->offset;
+  if (memcmp(params->input, expected, (size_t)params->size) != 0) {
+    return 1;
+  }
+  for (int32_t i = 0; i < params->size; ++i) {
+    if (params->output[i] != 0xa5) {
+      return 1;
+    }
+  }
   return 0;
 }
 
@@ -139,9 +184,13 @@ static void check_auto_shuffle(void) {
   dp.postfilter = copy_postfilter;
   dp.postparams = &postparams;
   // L4 guarantees an LZ payload. At L5 a sparse result can make the
-  // second codec unnecessary. Both cases must survive the postfilter.
+  // second codec unnecessary. Both cases must survive the postfilter
+  // without touching dest before the postfilter runs.
   for (int level = 4; level <= 5; ++level) {
     cp.clevel = level;
+    dp.nthreads = 1;
+    dp.postfilter = copy_postfilter;
+    postparams.user_data = NULL;
     cc = blosc2_create_cctx(cp);
     dc = blosc2_create_dctx(dp);
     CHECK(cc && dc);
@@ -150,6 +199,26 @@ static void check_auto_shuffle(void) {
     if (level == 4) CHECK(buf[BLOSC2_CHUNK_BLOSC2_FLAGS2] & BLOSC2_SECONDARY_MASK);
     memset(output, 0, 2 * B);
     CHECK(blosc2_decompress_ctx(dc, buf, n, output, 2 * B) == 2 * B && !memcmp(input, output, 2 * B));
+    blosc2_free_ctx(dc);
+
+    // Decompressing with a postfilter must not touch dest before the postfilter runs.
+    postparams.user_data = input;
+    dp.postfilter = check_untouched_postfilter;
+    for (int16_t threads = 1; threads <= 2; ++threads) {
+      dp.nthreads = threads;
+      dc = blosc2_create_dctx(dp);
+      CHECK(dc);
+      memset(output, 0xa5, 2 * B);
+      CHECK(blosc2_decompress_ctx(dc, buf, n, output, 2 * B) == 2 * B);
+      for (int i = 0; i < 2 * B; ++i) CHECK(output[i] == 0xa5);
+      blosc2_free_ctx(dc);
+    }
+    dp.nthreads = 1;
+    dc = blosc2_create_dctx(dp);
+    CHECK(dc);
+    memset(output, 0xa5, B);
+    CHECK(blosc2_getitem_ctx(dc, buf, n, 0, B / 2, output, B) == B);
+    for (int i = 0; i < B; ++i) CHECK(output[i] == 0xa5);
     blosc2_free_ctx(dc);
     blosc2_free_ctx(cc);
   }

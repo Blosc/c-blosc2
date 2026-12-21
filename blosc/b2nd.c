@@ -3748,6 +3748,11 @@ b2nd_create_ctx(const blosc2_storage *b2_storage, int8_t ndim, const int64_t *sh
     return NULL;
   }
 
+  if (nmetalayers < 0 || nmetalayers > B2ND_MAX_METALAYERS) {
+    BLOSC_TRACE_ERROR("nmetalayers must be in [0, %d]", B2ND_MAX_METALAYERS);
+    return NULL;
+  }
+
   if (ndim > 0) {
     if (shape == NULL || chunkshape == NULL || blockshape == NULL) {
       BLOSC_TRACE_ERROR("shape, chunkshape and blockshape cannot be NULL when ndim > 0");

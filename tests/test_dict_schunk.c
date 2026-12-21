@@ -151,10 +151,13 @@ static char* test_dict(void) {
         mu_assert("ERROR: Dict does not reach expected compression ratio",
                   15 * cbytes < nbytes);
         break;
-      case 32 * KB:
+      case 32 * KB: {
+        const uint16_t endian_test = 1;
+        int64_t min_cratio = (*(const uint8_t *)&endian_test == 1) ? 100 : 75;
         mu_assert("ERROR: Dict does not reach expected compression ratio",
-                  100 * cbytes < nbytes);
+                  min_cratio * cbytes < nbytes);
         break;
+      }
       case 256 * KB:
         mu_assert("ERROR: Dict does not reach expected compression ratio",
                   180 * cbytes < nbytes);

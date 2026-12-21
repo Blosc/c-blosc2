@@ -1,24 +1,29 @@
-# Announcing C-Blosc2 3.9.2
+# Announcing C-Blosc2 3.10.1
 A fast, compressed, and persistent binary data store library for C.
 
 ## What is new?
 
-C-Blosc2 3.9.2 is a hot-fix release addressing an environment-dependent
-prefetch test failure reported in Debian's Salsa CI.
+C-Blosc2 3.10.1 is a maintenance and bug-fix release improving tiled B2ND
+write performance with Blizz, fixing alignment and memory-safety bugs, and
+improving `pkg-config` support for static builds:
 
-- The warm-cache read-count check in `test_b2nd_prefetch` is now diagnostic
-  by default. Cache residency and the ability to query it depend on the
-  environment, and redundant prefetch reads are valid fallback behavior.
-- Controlled runners can retain strict efficiency checking by setting
-  `BLOSC_TEST_PREFETCH_CACHE_EFFICIENCY=1`.
-- Data-correctness and concurrency checks remain mandatory.
+- **Parallel Blizz block assembly for tiled B2ND writes**: tiled B2ND writes
+  using Blizz (including large partial updates) now assemble blocks in
+  parallel with no change to the stored format.
+- **Strict-alignment fix for lazychunk trailers** (#910): use `memcpy` when
+  writing lazychunk trailer fields in `frame_get_lazychunk()`, fixing
+  `SIGBUS` crashes on strict-alignment RISC-V systems.
+- **Use-after-free fix in `ndcell` and `ndmean` filters** (#911): log invalid
+  `blockshape` diagnostics before freeing the buffer.
+- **Static `pkg-config` metadata in `blosc2.pc`** (#902): populate private
+  static link dependencies when `BUILD_STATIC=ON` and use `libblosc2` for
+  MSVC static-only builds.
 
-There are no library implementation, public API, ABI, or on-disk format
-changes in this release.
+There are no public API, ABI, or on-disk format changes in this release.
 
-Thanks to **Antonio Valentino** ([@avalentino](https://github.com/avalentino))
-for reporting the Debian CI failure
-([#896](https://github.com/Blosc/c-blosc2/issues/896)).
+Thanks to our external contributors **Billy Robert O'Neal III**
+(@BillyONeal), **SunBlack** (@SunBlack), **carlos** (@carlosqwqqwq), and
+@requirebuzz.
 
 For more info, see the release notes in:
 
@@ -29,7 +34,7 @@ https://github.com/Blosc/c-blosc2/blob/main/RELEASE_NOTES.md
 Blosc2 is a high-performance data container optimized for binary data.
 Blosc2 is the next generation of Blosc, an
 [award-winning library](https://www.blosc.org/posts/prize-push-Blosc2)
-that has been around for more than a decade.
+that has been around for almost two decades trying to make things lighter :-)
 
 Blosc2 expands the capabilities of Blosc by providing a higher level
 container that is able to store many chunks on it (hence the super-chunk name).

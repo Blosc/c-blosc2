@@ -2489,6 +2489,15 @@ blosc2_frame_s* frame_from_cframe(uint8_t *cframe, int64_t len, bool copy) {
 }
 
 
+static void offsets_swap_le(int64_t* offsets, int64_t nchunks) {
+  if (!is_little_endian()) {
+    for (int64_t i = 0; i < nchunks; i++) {
+      int64_t v = offsets[i];
+      to_little(&offsets[i], &v, sizeof(v));
+    }
+  }
+}
+
 static int32_t compress_offsets(const int64_t* offsets, int32_t off_nbytes, int32_t dest_nbytes,
                                 uint8_t** off_chunk);
 
@@ -2893,6 +2902,7 @@ int64_t* blosc2_frame_get_offsets(blosc2_schunk *schunk) {
     BLOSC_TRACE_ERROR("Cannot decompress the offsets chunk.");
     return NULL;
   }
+  offsets_swap_le(offsets, prev_nbytes / (int32_t)sizeof(int64_t));
   return offsets;
 }
 
@@ -3548,6 +3558,7 @@ static int validate_offsets_chunk(blosc2_frame_s* frame, int32_t header_len, int
     BLOSC_TRACE_ERROR("Cannot decompress offsets chunk.");
     return BLOSC2_ERROR_DATA;
   }
+  offsets_swap_le(offsets, nchunks);
 
   for (int64_t i = 0; i < nchunks; ++i) {
     int64_t offset = offsets[i];
@@ -3736,6 +3747,7 @@ blosc2_schunk* frame_to_schunk(blosc2_frame_s* frame, bool copy, const blosc2_io
     BLOSC_TRACE_ERROR("Cannot decompress the offsets chunk.");
     goto error;
   }
+  offsets_swap_le(offsets, off_nbytes / (int32_t)sizeof(int64_t));
 
   // We want the contiguous schunk, so create the actual data chunks (and, while doing this,
   // get a guess at the blocksize used in this frame)
@@ -3986,22 +3998,25 @@ int get_coffset(blosc2_frame_s* frame, int32_t header_len, int64_t cbytes,
   int rc = blosc2_getitem(coffsets, off_cbytes, (int32_t)nchunk, 1, offset, (int32_t)sizeof(int64_t));
   if (rc < 0) {
     BLOSC_TRACE_ERROR("Problems retrieving a chunk offset.");
-  } else if (!frame->sframe && *offset >= 0) {
-    if (cbytes < 0 || cbytes > INT64_MAX - header_len) {
-      BLOSC_TRACE_ERROR("Invalid compressed size in frame header.");
-      return BLOSC2_ERROR_INVALID_HEADER;
-    }
-    if (*offset > INT64_MAX - header_len) {
-      BLOSC_TRACE_ERROR("Offset for chunk %" PRId64 " overflows frame position.", nchunk);
-      return BLOSC2_ERROR_INVALID_HEADER;
-    }
-    int64_t chunk_pos = header_len + *offset;
-    int64_t data_limit = header_len + cbytes;
-    if (chunk_pos < header_len ||
-        chunk_pos > data_limit - BLOSC_EXTENDED_HEADER_LENGTH ||
-        chunk_pos > frame->len - BLOSC_EXTENDED_HEADER_LENGTH) {
-      BLOSC_TRACE_ERROR("Cannot read chunk %" PRId64 " outside of frame boundary.", nchunk);
-      return BLOSC2_ERROR_INVALID_HEADER;
+  } else {
+    from_little(offset, offset, sizeof(*offset));
+    if (!frame->sframe && *offset >= 0) {
+      if (cbytes < 0 || cbytes > INT64_MAX - header_len) {
+        BLOSC_TRACE_ERROR("Invalid compressed size in frame header.");
+        return BLOSC2_ERROR_INVALID_HEADER;
+      }
+      if (*offset > INT64_MAX - header_len) {
+        BLOSC_TRACE_ERROR("Offset for chunk %" PRId64 " overflows frame position.", nchunk);
+        return BLOSC2_ERROR_INVALID_HEADER;
+      }
+      int64_t chunk_pos = header_len + *offset;
+      int64_t data_limit = header_len + cbytes;
+      if (chunk_pos < header_len ||
+          chunk_pos > data_limit - BLOSC_EXTENDED_HEADER_LENGTH ||
+          chunk_pos > frame->len - BLOSC_EXTENDED_HEADER_LENGTH) {
+        BLOSC_TRACE_ERROR("Cannot read chunk %" PRId64 " outside of frame boundary.", nchunk);
+        return BLOSC2_ERROR_INVALID_HEADER;
+      }
     }
   }
 
@@ -4073,6 +4088,7 @@ static int frame_read_index_span(blosc2_frame_s *frame, const int64_t *nchunks, 
     *off = NULL;
     return rc;
   }
+  offsets_swap_le(*off, *span_end - *lo);
   return BLOSC2_ERROR_SUCCESS;
 }
 
@@ -4689,7 +4705,9 @@ int frame_get_lazychunk(blosc2_frame_s *frame, int64_t nchunk, uint8_t **chunk, 
     else {
       // In regular, compressed chunks, we need to sort the bstarts (they can be out
       // of order because of multi-threading), and get a reverse index too.
-      memcpy(block_csizes, *chunk + BLOSC_EXTENDED_HEADER_LENGTH, nblocks * sizeof(int32_t));
+      for (size_t n = 0; n < nblocks; n++) {
+        block_csizes[n] = sw32_(*chunk + BLOSC_EXTENDED_HEADER_LENGTH + n * sizeof(int32_t));
+      }
       // Helper structure to keep track of original indexes
       csize_idx = malloc(nblocks * sizeof(struct csize_idx));
       if (csize_idx == NULL) {
@@ -5015,7 +5033,9 @@ int64_t frame_fill_special(blosc2_frame_s* frame, int64_t nitems, int special_va
     BLOSC_TRACE_ERROR("Too many chunks for offsets representation.");
     return BLOSC2_ERROR_FRAME_SPECIAL;
   }
-  rc = blosc2_chunk_repeatval(*cparams, special_nbytes, off_chunk, new_off_cbytes, &offset_value);
+  uint64_t offset_value_le;
+  to_little(&offset_value_le, &offset_value, sizeof(offset_value_le));
+  rc = blosc2_chunk_repeatval(*cparams, special_nbytes, off_chunk, new_off_cbytes, &offset_value_le);
   free(cparams);
   if (rc < 0) {
     BLOSC_TRACE_ERROR("Error creating a special offsets chunk");
@@ -5130,7 +5150,22 @@ static int32_t compress_offsets(const int64_t* offsets, int32_t off_nbytes, int3
     BLOSC_TRACE_ERROR("Cannot allocate memory for the offsets chunk.");
     return BLOSC2_ERROR_MEMORY_ALLOC;
   }
-  int32_t off_cbytes = blosc2_compress_ctx(cctx, offsets, off_nbytes, chunk, dest_nbytes);
+  const int64_t* src_offsets = offsets;
+  int64_t* le_offsets = NULL;
+  if (!is_little_endian()) {
+    le_offsets = malloc((size_t)off_nbytes);
+    if (le_offsets == NULL) {
+      free(chunk);
+      blosc2_free_ctx(cctx);
+      BLOSC_TRACE_ERROR("Cannot allocate memory for little-endian offsets.");
+      return BLOSC2_ERROR_MEMORY_ALLOC;
+    }
+    memcpy(le_offsets, offsets, (size_t)off_nbytes);
+    offsets_swap_le(le_offsets, off_nbytes / (int32_t)sizeof(int64_t));
+    src_offsets = le_offsets;
+  }
+  int32_t off_cbytes = blosc2_compress_ctx(cctx, src_offsets, off_nbytes, chunk, dest_nbytes);
+  free(le_offsets);
   blosc2_free_ctx(cctx);
   if (off_cbytes < 0) {
     free(chunk);
@@ -5144,7 +5179,7 @@ static int32_t compress_offsets(const int64_t* offsets, int32_t off_nbytes, int3
 /* Code a chunk of special values (see chunk_special_in_offset()) in its offset */
 static void special_offset(int64_t* offset, int special_value) {
   uint64_t offset_value = ((uint64_t)1 << 63) + ((uint64_t)special_value << (8 * 7));
-  to_little(offset, &offset_value, sizeof(uint64_t));
+  *offset = (int64_t)offset_value;
 }
 
 /* Whether a frame whose header has `chunksize` and `nchunks` chunks of `nbytes`
@@ -5255,6 +5290,7 @@ void* frame_append_chunk(blosc2_frame_s* frame, void* chunk, blosc2_schunk* schu
       BLOSC_TRACE_ERROR("Cannot decompress the offsets chunk.");
       return NULL;
     }
+    offsets_swap_le(offsets, prev_nbytes / (int32_t)sizeof(int64_t));
   }
 
   // Add the new offset
@@ -5993,6 +6029,7 @@ void* frame_insert_chunk(blosc2_frame_s* frame, int64_t nchunk, void* chunk, blo
       BLOSC_TRACE_ERROR("Cannot decompress the offsets chunk.");
       return NULL;
     }
+    offsets_swap_le(offsets, prev_nbytes / (int32_t)sizeof(int64_t));
   }
 
   // TODO: Improvement: Check if new chunk is smaller than previous one
@@ -6390,6 +6427,7 @@ void* frame_update_chunk(blosc2_frame_s* frame, int64_t nchunk, void* chunk, blo
       BLOSC_TRACE_ERROR("Cannot decompress the offsets chunk.");
       goto failed;
     }
+    offsets_swap_le(offsets, prev_nbytes / (int32_t)sizeof(int64_t));
   }
   int64_t old_offset = 0;
   if (!frame->sframe) {
@@ -6717,6 +6755,7 @@ static int frame_compact(blosc2_frame_s* frame, blosc2_schunk* schunk) {
     BLOSC_TRACE_ERROR("Cannot decompress the offsets chunk.");
     goto out;
   }
+  offsets_swap_le(offsets, rc / (int32_t)sizeof(int64_t));
 
   // A stored chunk moves by the length of the holes before it
   for (int64_t i = 0; i < nchunks; i++) {
@@ -6915,6 +6954,7 @@ void* frame_delete_chunk(blosc2_frame_s* frame, int64_t nchunk, blosc2_schunk* s
       BLOSC_TRACE_ERROR("Cannot decompress the offsets chunk.");
       goto failed;
     }
+    offsets_swap_le(offsets, prev_nbytes / (int32_t)sizeof(int64_t));
   }
 
   // Delete the new offset
@@ -7091,6 +7131,7 @@ int frame_reorder_offsets(blosc2_frame_s* frame, const int64_t* offsets_order, b
     BLOSC_TRACE_ERROR("Cannot decompress the offsets chunk.");
     return prev_nbytes;
   }
+  offsets_swap_le(offsets, prev_nbytes / (int32_t)sizeof(int64_t));
 
   // Make a copy of the chunk offsets and reorder it
   int64_t *offsets_copy = malloc(prev_nbytes);
