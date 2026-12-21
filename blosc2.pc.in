@@ -7,5 +7,7 @@ URL: https://blosc.org/
 Version: @BLOSC2_VERSION_STRING@
 
 Requires:
-Libs: -L${libdir} -lblosc2
+Requires.private: @BLOSC2_PC_REQUIRES_PRIVATE@
+Libs: -L${libdir} -l@BLOSC2_PC_LIB_NAME@
+Libs.private: @BLOSC2_PC_LIBS_PRIVATE@
 Cflags: -I${includedir}
