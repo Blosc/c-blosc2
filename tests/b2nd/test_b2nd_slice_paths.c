@@ -11,7 +11,7 @@
 /* Slice reads and writes through each internal path of get_set_slice():
    whole chunks decompressed into (compressed from) the buffer, chunks
    scattered to (gathered from) the buffer by the worker threads, and the
-   chunk-sized scratch fallback (DELTA and Blizz).  Chunk shapes with edge padding,
+   chunk-sized scratch fallback (DELTA).  Chunk shapes with edge padding,
    blocks that do not divide the chunks, multi-chunk and partial slices,
    buffers larger than the slice, one and several threads. */
 
@@ -194,18 +194,25 @@ CUTEST_TEST_TEST(slice_paths) {
 
   /* A compression failure must not leave the temporary gather callback or its
    * initialization opt-in attached to the shared compression context. */
-  if (!params.delta && params.codec != BLOSC_BLIZZ) {
+  if (!params.delta) {
     blosc2_context *cctx = array->sc->cctx;
+    CUTEST_ASSERT("gather leaked its writable source", cctx->prefilter_source == NULL);
     int saved_compcode = cctx->compcode;
     blosc2_prefilter_params *saved_preparams = cctx->preparams;
-    cctx->compcode = -1;
+    if (params.codec == BLOSC_BLIZZ) {
+      cctx->compcode_meta = 1;
+    } else {
+      cctx->compcode = -1;
+    }
     int rc = b2nd_set_slice_cbuffer(ref, shapes.shape, nitems * typesize,
                                   shapes.start[1], shapes.stop[1], array);
     cctx->compcode = saved_compcode;
+    cctx->compcode_meta = cparams.compcode_meta;
     CUTEST_ASSERT("invalid codec did not fail the slice write", rc < 0);
     CUTEST_ASSERT("failed gather leaked its prefilter", cctx->prefilter == NULL);
     CUTEST_ASSERT("failed gather leaked its parameters", cctx->preparams == saved_preparams);
     CUTEST_ASSERT("failed gather leaked its full-write opt-in", !cctx->prefilter_full_write);
+    CUTEST_ASSERT("failed gather leaked its writable source", cctx->prefilter_source == NULL);
   }
 
   for (int s = 0; s < NSLICES; ++s) {
