@@ -1522,8 +1522,14 @@ int get_header_info(blosc2_frame_s *frame, int32_t *header_len, int64_t *frame_l
         *nchunks += 1;
       }
 
-      // Sanity check for compressed sizes
-      if ((*cbytes < 0) || ((int64_t)*nchunks * *chunksize < *nbytes)) {
+      // Sanity check for compressed sizes.  `nchunks` and `chunksize` come straight
+      // from the header, so the product overflows for a crafted one (undefined
+      // behaviour, and a wrapped comparison that accepts the frame): multiply through
+      // the checked helper and reject the header instead.
+      int64_t total_nbytes = 0;
+      if ((*cbytes < 0) ||
+          !blosc2_checked_mul_i64_nonneg(*nchunks, *chunksize, &total_nbytes) ||
+          total_nbytes < *nbytes) {
         BLOSC_TRACE_ERROR("Invalid compressed size in frame header.");
         return BLOSC2_ERROR_INVALID_HEADER;
       }
@@ -1553,6 +1559,30 @@ int get_header_info(blosc2_frame_s *frame, int32_t *header_len, int64_t *frame_l
     if (!blosc2_nchunks_to_offsets_nbytes(*nchunks, &off_nbytes)) {
       BLOSC_TRACE_ERROR("Invalid number of chunks in frame header.");
       return BLOSC2_ERROR_INVALID_HEADER;
+    }
+    if (*cbytes < 0) {
+      BLOSC_TRACE_ERROR("Negative compressed size (%" PRId64 ") in frame header.", *cbytes);
+      return BLOSC2_ERROR_INVALID_HEADER;
+    }
+    /* Cross-validate the compressed size against the geometry the same header declares:
+       the cbytes of a chunk is stored as an int32, so a sparse frame of *nchunks chunks
+       cannot be larger than the product, and above it the header is corrupt or crafted.
+       A sparse frame needs this check because its `cbytes` is not a position in any
+       file, so the guards that keep it from overflowing a file offset (see
+       get_coffsets() and get_coffsets_nbytes()) skip it on purpose, and it is later
+       used to size the copy of the frame (frame_fill_from_schunk()) and to accumulate
+       the super-chunk counters.  A contiguous frame is different: its `cbytes` is the
+       length of the payload, which keeps the space of the chunks that were deleted, so
+       a valid frame of few chunks can well exceed nchunks * INT32_MAX.  Its cbytes is
+       bounded against the file positions by the checks of #889 instead. */
+    if (frame->sframe) {
+      int64_t max_cbytes = 0;
+      if (!blosc2_checked_mul_i64_nonneg(*nchunks, (int64_t) INT32_MAX, &max_cbytes) ||
+          *cbytes > max_cbytes) {
+        BLOSC_TRACE_ERROR("Compressed size (%" PRId64 ") does not fit the %" PRId64
+                          " chunks declared in frame header.", *cbytes, *nchunks);
+        return BLOSC2_ERROR_INVALID_HEADER;
+      }
     }
   }
 
@@ -2061,6 +2091,7 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   // Sanity check
   ptrdiff_t actual_trailer_len = ptrailer - trailer;
   if (actual_trailer_len < 0 || (uint64_t)actual_trailer_len != (uint64_t)trailer_len) {
+    free(trailer);
     return BLOSC2_ERROR_DATA;
   }
 
@@ -2077,6 +2108,7 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
                             frame->schunk->storage->io);
   if (ret < 0) {
     BLOSC_TRACE_ERROR("Unable to get meta info from frame.");
+    free(trailer);
     return ret;
   }
 
@@ -2084,12 +2116,14 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
 
   if (trailer_offset < BLOSC_EXTENDED_HEADER_LENGTH) {
     BLOSC_TRACE_ERROR("Unable to get trailer offset in frame.");
+    free(trailer);
     return BLOSC2_ERROR_READ_BUFFER;
   }
 
   blosc2_io_cb *io_cb = blosc2_get_io_cb(frame->schunk->storage->io->id);
   if (io_cb == NULL) {
     BLOSC_TRACE_ERROR("Error getting the input/output API");
+    free(trailer);
     return BLOSC2_ERROR_PLUGIN_IO;
   }
   // Update the trailer.  As there are no internal offsets to the trailer section,
@@ -5173,7 +5207,12 @@ void* frame_append_chunk(blosc2_frame_s* frame, void* chunk, blosc2_schunk* schu
   }
 
   // Get the current offsets and add one more
-  int32_t off_nbytes = (int32_t) ((nchunks + 1) * sizeof(int64_t));
+  int32_t off_nbytes;
+  if (nchunks < 0 || !blosc2_nchunks_to_offsets_nbytes(nchunks + 1, &off_nbytes)) {
+    // The offsets plus the room for one more have to fit in the int32 the frame stores
+    BLOSC_TRACE_ERROR("Too many chunks for the offsets representation.");
+    return NULL;
+  }
   int64_t* offsets = (int64_t *) malloc((size_t)off_nbytes);
   if (offsets == NULL) {
     BLOSC_TRACE_ERROR("Cannot allocate memory for offsets.");
@@ -5634,8 +5673,22 @@ static int fill_from_schunk_unlocked(blosc2_frame_s* frame, blosc2_schunk* schun
   blosc2_io_cb* io_cb = NULL;
   void* fp = NULL;
   if (frame->cframe != NULL) {
-    capacity = header_len + (src->schunk->cbytes > 0 ? src->schunk->cbytes : 0) +
-               nchunks * (int64_t)sizeof(int64_t) + BLOSC2_MAX_OVERHEAD + frame->trailer_len;
+    // Every addend here is derived from the frame header, so add them through the
+    // checked helpers: a crafted `cbytes` used to wrap the sum into a negative
+    // capacity that was then cast back to a huge size_t for realloc().
+    int64_t off_bytes = 0;
+    int64_t capacity64 = 0;
+    int64_t cbytes64 = src->schunk->cbytes > 0 ? src->schunk->cbytes : 0;
+    if (!blosc2_checked_mul_i64_nonneg(nchunks, (int64_t)sizeof(int64_t), &off_bytes) ||
+        !blosc2_checked_add_i64_nonneg((int64_t) header_len, cbytes64, &capacity64) ||
+        !blosc2_checked_add_i64_nonneg(capacity64, off_bytes, &capacity64) ||
+        !blosc2_checked_add_i64_nonneg(capacity64, (int64_t) BLOSC2_MAX_OVERHEAD, &capacity64) ||
+        !blosc2_checked_add_i64_nonneg(capacity64, (int64_t) frame->trailer_len, &capacity64)) {
+      BLOSC_TRACE_ERROR("The size of the frame being copied overflows.");
+      free(tally.offsets);
+      return BLOSC2_ERROR_INVALID_HEADER;
+    }
+    capacity = capacity64;
     uint8_t* cframe = realloc(frame->cframe, (size_t)capacity);
     if (cframe == NULL) {
       BLOSC_TRACE_ERROR("Cannot realloc space for the frame.");
@@ -5909,7 +5962,12 @@ void* frame_insert_chunk(blosc2_frame_s* frame, int64_t nchunk, void* chunk, blo
   }
 
   // Get the current offsets
-  int32_t off_nbytes = (int32_t) ((nchunks + 1) * sizeof(int64_t));
+  int32_t off_nbytes;
+  if (nchunks < 0 || !blosc2_nchunks_to_offsets_nbytes(nchunks + 1, &off_nbytes)) {
+    // The offsets plus the room for one more have to fit in the int32 the frame stores
+    BLOSC_TRACE_ERROR("Too many chunks for the offsets representation.");
+    return NULL;
+  }
   int64_t* offsets = (int64_t *) malloc((size_t)off_nbytes);
   if (offsets == NULL) {
     BLOSC_TRACE_ERROR("Cannot allocate memory for offsets.");
@@ -6201,8 +6259,17 @@ static void holes_add(blosc2_frame_s* frame, int64_t offset, int64_t len) {
     return;
   }
   if (frame->nholes == frame->holes_cap) {
-    int64_t cap = frame->holes_cap > 0 ? 2 * frame->holes_cap : 64;
-    int64_t* holes = realloc(frame->holes, (size_t)cap * 2 * sizeof(int64_t));
+    int64_t cap = 64;
+    size_t holes_nbytes;
+    // `cap` is only meaningful once the doubling below has run, so the check that it
+    // fits a size_t has to come after it: before, it tested the initial 64.
+    if ((frame->holes_cap > 0 && !blosc2_checked_mul_i64_nonneg(frame->holes_cap, 2, &cap)) ||
+        (uint64_t) cap > SIZE_MAX ||
+        !blosc2_checked_mul_size((size_t) cap, 2 * sizeof(int64_t), &holes_nbytes)) {
+      frame->holes_lost = true;  // the frame stays valid, just with some dead space
+      return;
+    }
+    int64_t* holes = realloc(frame->holes, holes_nbytes);
     if (holes == NULL) {
       frame->holes_lost = true;  // the frame stays valid, just with some dead space
       return;
@@ -6618,7 +6685,9 @@ static int frame_compact(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   qsort(holes, (size_t)nholes, 2 * sizeof(int64_t), compare_holes);
   for (int64_t k = 0; k < nholes; k++) {
     int64_t next = (k + 1 < nholes) ? holes[2 * (k + 1)] : cbytes;
-    if (holes[2 * k] < 0 || holes[2 * k + 1] <= 0 || holes[2 * k] + holes[2 * k + 1] > next) {
+    int64_t hole_end;
+    if (holes[2 * k] < 0 || holes[2 * k + 1] <= 0 ||
+        !blosc2_checked_add_i64(holes[2 * k], holes[2 * k + 1], &hole_end) || hole_end > next) {
       BLOSC_TRACE_ERROR("Inconsistent holes in the payload of the frame.");
       return BLOSC2_ERROR_DATA;
     }
@@ -6632,8 +6701,14 @@ static int frame_compact(blosc2_frame_s* frame, blosc2_schunk* schunk) {
     BLOSC_TRACE_ERROR("Too many chunks for offsets representation.");
     return BLOSC2_ERROR_DATA;
   }
+  size_t shifts_nbytes;
+  if ((uint64_t) nholes + 1 > SIZE_MAX ||
+      !blosc2_checked_mul_size((size_t) nholes + 1, sizeof(int64_t), &shifts_nbytes)) {
+    BLOSC_TRACE_ERROR("Too many holes to rewrite the chunk offsets.");
+    return BLOSC2_ERROR_DATA;
+  }
   int64_t* offsets = malloc((size_t)off_nbytes);
-  int64_t* shifts = malloc((size_t)(nholes + 1) * sizeof(int64_t));  // shifts[k]: length of the first k holes
+  int64_t* shifts = malloc(shifts_nbytes);  // shifts[k]: length of the first k holes
   uint8_t* off_chunk = NULL;
   blosc2_io_cb* io_cb = NULL;
   void* fp = NULL;
@@ -6643,7 +6718,11 @@ static int frame_compact(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   }
   shifts[0] = 0;
   for (int64_t k = 0; k < nholes; k++) {
-    shifts[k + 1] = shifts[k] + holes[2 * k + 1];
+    if (!blosc2_checked_add_i64(shifts[k], holes[2 * k + 1], &shifts[k + 1])) {
+      BLOSC_TRACE_ERROR("The holes of the frame do not fit in an int64.");
+      rc = BLOSC2_ERROR_DATA;
+      goto out;
+    }
   }
   int32_t coffsets_cbytes = 0;
   uint8_t* coffsets = get_coffsets(frame, header_len, cbytes, nchunks, &coffsets_cbytes);
