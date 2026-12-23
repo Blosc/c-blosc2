@@ -33,8 +33,11 @@
 #include "b2nd.h"
 #include "blosc2/codecs-registry.h"
 #include "blosc2.h"
+#include "ndlz.h"
 
 #include <inttypes.h>
+#include <limits.h>
+#include <string.h>
 #include <stdio.h>
 
 static int test_ndlz_4(blosc2_schunk *schunk) {
@@ -309,6 +312,36 @@ int some_matches() {
 }
 
 
+
+static int invalid_blockshape(void) {
+  blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
+  uint8_t out[16];
+  const int32_t cases[][2] = {
+      {INT32_MAX, 1},
+      {INT32_MAX, 0},
+      {1, 0},
+  };
+  const uint8_t metas[] = {4, 8};
+
+  for (size_t m = 0; m < sizeof(metas) / sizeof(metas[0]); m++) {
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+      uint8_t in[9];
+      in[0] = 2;
+      memcpy(in + 1, &cases[c][0], sizeof(int32_t));
+      memcpy(in + 5, &cases[c][1], sizeof(int32_t));
+      int rc = ndlz_decompress(in, (int32_t) sizeof(in), out, (int32_t) sizeof(out),
+                               metas[m], &dparams, NULL);
+      bool ok = (cases[c][0] <= 0 || cases[c][1] <= 0) ? (rc < 0) : (rc <= 0);
+      if (!ok) {
+        printf("ndlz%u accepted invalid blockshape (%d, %d): rc=%d\n",
+               metas[m], cases[c][0], cases[c][1], rc);
+        return -1;
+      }
+    }
+  }
+  return 0;
+}
+
 int main(void) {
 
   int result;
@@ -325,6 +358,9 @@ int main(void) {
   if (result < 0)
     return result;
   printf("some_matches: %d obtained \n \n", result);
+  result = invalid_blockshape();
+  if (result < 0)
+    return result;
   blosc2_destroy();
 
   return BLOSC2_ERROR_SUCCESS;
