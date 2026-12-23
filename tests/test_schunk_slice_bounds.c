@@ -82,11 +82,11 @@ CUTEST_TEST_TEST(schunk_slice_bounds) {
   CUTEST_ASSERT("refused slice must not hand back an index array", chunks_idx == NULL);
 
   /* The same through the public slice read and write entry points. */
-  uint8_t small[64] = {0};
+  uint8_t buffer[64] = {0};
   CUTEST_ASSERT("a slice read of 2^61 items must fail",
-                blosc2_schunk_get_slice_buffer(schunk, 0, stop, small) < 0);
+                blosc2_schunk_get_slice_buffer(schunk, 0, stop, buffer) < 0);
   CUTEST_ASSERT("a slice write of 2^61 items must fail",
-                blosc2_schunk_set_slice_buffer(schunk, 0, stop, small) < 0);
+                blosc2_schunk_set_slice_buffer(schunk, 0, stop, buffer) < 0);
 
   /* INT64_MAX / 2 items: the byte range still fits, but indexes 2^62 chunks. */
   stop = INT64_MAX / 2;
@@ -105,9 +105,9 @@ CUTEST_TEST_TEST(schunk_slice_bounds) {
   CUTEST_ASSERT("a slice whose byte range overflows an int64 must be refused", nchunks < 0);
   CUTEST_ASSERT("refused slice must not hand back an index array", chunks_idx == NULL);
   CUTEST_ASSERT("the overflowing slice read must fail",
-                blosc2_schunk_get_slice_buffer(wide, start, stop, small) < 0);
+                blosc2_schunk_get_slice_buffer(wide, start, stop, buffer) < 0);
   CUTEST_ASSERT("the overflowing slice write must fail",
-                blosc2_schunk_set_slice_buffer(wide, start, stop, small) < 0);
+                blosc2_schunk_set_slice_buffer(wide, start, stop, buffer) < 0);
 
   /* In-range slices keep working exactly as before, including the ones that cross chunks. */
   blosc2_schunk *items = plain_schunk(1, 4, 4);  /* 16 items of 1 byte, 4 per chunk */
