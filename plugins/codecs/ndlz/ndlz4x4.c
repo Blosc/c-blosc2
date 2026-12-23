@@ -533,7 +533,6 @@ int ndlz4_decompress(const uint8_t *input, int32_t input_len, uint8_t *output, i
   uint8_t *op = (uint8_t *) output;
   uint8_t ndim;
   int32_t blockshape[2];
-  int32_t eshape[2];
   uint8_t *buffercpy;
   uint8_t local_buffer[16];
   uint8_t token;
@@ -579,13 +578,10 @@ int ndlz4_decompress(const uint8_t *input, int32_t input_len, uint8_t *output, i
   ip += 4;
 
   // Sanity check.  See https://www.cve.org/CVERecord?id=CVE-2024-3204
-  if (output_len < 0 || blockshape[0] < 0 || blockshape[1] < 0) {
-    BLOSC_TRACE_ERROR("Output length or blockshape is negative");
+  if (output_len < 0 || blockshape[0] <= 0 || blockshape[1] <= 0) {
+    BLOSC_TRACE_ERROR("Output length is negative or blockshape is non-positive");
     return BLOSC2_ERROR_FAILURE;
   }
-
-  eshape[0] = ((blockshape[0] + 3) / 4) * 4;
-  eshape[1] = ((blockshape[1] + 3) / 4) * 4;
 
   if (NDLZ_UNEXPECT_CONDITIONAL((int64_t)output_len < (int64_t)blockshape[0] * (int64_t)blockshape[1])) {
     BLOSC_TRACE_ERROR("The blockshape is bigger than the output buffer");
@@ -595,7 +591,7 @@ int ndlz4_decompress(const uint8_t *input, int32_t input_len, uint8_t *output, i
 
   uint32_t i_stop[2];
   for (int i = 0; i < 2; ++i) {
-    i_stop[i] = eshape[i] / 4;
+    i_stop[i] = (uint32_t)((blockshape[i] - 1) / 4 + 1);
   }
 
   /* main loop */
