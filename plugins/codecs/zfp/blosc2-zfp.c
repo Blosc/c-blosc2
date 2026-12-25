@@ -80,6 +80,23 @@ static int zfp_check_output_size(int deserialize_rc, int8_t ndim,
   return BLOSC2_ERROR_SUCCESS;
 }
 
+static int zfp_check_input_block_size(int8_t ndim, const int32_t *blockshape,
+                                      int32_t typesize, int32_t input_len) {
+  if (typesize <= 0 || input_len < 0) {
+    return 0;
+  }
+  const int64_t cap = (int64_t) input_len;
+  int64_t block_nbytes = (int64_t) typesize;
+  for (int i = 0; i < ndim; i++) {
+    int32_t dim = blockshape[i];
+    if (dim <= 0 || block_nbytes > cap / dim) {
+      return 0;
+    }
+    block_nbytes *= dim;
+  }
+  return block_nbytes == cap;
+}
+
 /* Allocate a word-aligned, zero-padded input buffer sized to zfp_stream_maximum_size()
  * and open a bitstream on it to guard against zfp's unbounded word reads. */
 static int zfp_open_padded_stream(const uint8_t *input, int32_t input_len,
@@ -198,17 +215,11 @@ int zfp_acc_compress(const uint8_t *input, int32_t input_len, uint8_t *output,
    * partial buffer, input_len is smaller than the block: compressing would
    * overread the input, and the result would decompress to more bytes than the
    * stream slot it came from.  Store uncompressed in that case. */
-  {
-    int64_t block_nbytes = cparams->typesize;
-    for (int i = 0; i < ndim; i++) {
-      block_nbytes *= blockshape[i];
-    }
-    if ((int64_t) input_len != block_nbytes) {
-      free(shape);
-      free(chunkshape);
-      free(blockshape);
-      return 0;
-    }
+  if (!zfp_check_input_block_size(ndim, blockshape, cparams->typesize, input_len)) {
+    free(shape);
+    free(chunkshape);
+    free(blockshape);
+    return 0;
   }
 
   zfp_type type;     /* array scalar type */
@@ -264,10 +275,26 @@ int zfp_acc_compress(const uint8_t *input, int32_t input_len, uint8_t *output,
       return BLOSC2_ERROR_FAILURE;
   }
 
-  int zfp_maxout = (int) zfp_stream_maximum_size(zfp, field);
+  size_t zfp_maxout = zfp_stream_maximum_size(zfp, field);
   zfp_stream_close(zfp);
   stream_close(stream);
+  if (zfp_maxout == 0 || zfp_maxout > (size_t) INT32_MAX) {
+    zfp_field_free(field);
+    free(shape);
+    free(chunkshape);
+    free(blockshape);
+    BLOSC_TRACE_ERROR("ZFP: invalid auxiliary output buffer size (%zu bytes)", zfp_maxout);
+    return BLOSC2_ERROR_FAILURE;
+  }
   uint8_t *aux_out = malloc(zfp_maxout);
+  if (aux_out == NULL) {
+    zfp_field_free(field);
+    free(shape);
+    free(chunkshape);
+    free(blockshape);
+    BLOSC_TRACE_ERROR("ZFP: cannot allocate auxiliary output buffer (%zu bytes)", zfp_maxout);
+    return BLOSC2_ERROR_MEMORY_ALLOC;
+  }
   zfp_aux = zfp_stream_open(NULL);
   zfp_stream_set_accuracy(zfp_aux, tolerance);
   stream_aux = stream_open(aux_out, zfp_maxout);
@@ -475,17 +502,11 @@ int zfp_prec_compress(const uint8_t *input, int32_t input_len, uint8_t *output,
    * partial buffer, input_len is smaller than the block: compressing would
    * overread the input, and the result would decompress to more bytes than the
    * stream slot it came from.  Store uncompressed in that case. */
-  {
-    int64_t block_nbytes = cparams->typesize;
-    for (int i = 0; i < ndim; i++) {
-      block_nbytes *= blockshape[i];
-    }
-    if ((int64_t) input_len != block_nbytes) {
-      free(shape);
-      free(chunkshape);
-      free(blockshape);
-      return 0;
-    }
+  if (!zfp_check_input_block_size(ndim, blockshape, cparams->typesize, input_len)) {
+    free(shape);
+    free(chunkshape);
+    free(blockshape);
+    return 0;
   }
 
   zfp_type type;     /* array scalar type */
@@ -566,10 +587,26 @@ int zfp_prec_compress(const uint8_t *input, int32_t input_len, uint8_t *output,
       return BLOSC2_ERROR_FAILURE;
   }
 
-  int zfp_maxout = (int) zfp_stream_maximum_size(zfp, field);
+  size_t zfp_maxout = zfp_stream_maximum_size(zfp, field);
   zfp_stream_close(zfp);
   stream_close(stream);
+  if (zfp_maxout == 0 || zfp_maxout > (size_t) INT32_MAX) {
+    zfp_field_free(field);
+    free(shape);
+    free(chunkshape);
+    free(blockshape);
+    BLOSC_TRACE_ERROR("ZFP: invalid auxiliary output buffer size (%zu bytes)", zfp_maxout);
+    return BLOSC2_ERROR_FAILURE;
+  }
   uint8_t *aux_out = malloc(zfp_maxout);
+  if (aux_out == NULL) {
+    zfp_field_free(field);
+    free(shape);
+    free(chunkshape);
+    free(blockshape);
+    BLOSC_TRACE_ERROR("ZFP: cannot allocate auxiliary output buffer (%zu bytes)", zfp_maxout);
+    return BLOSC2_ERROR_MEMORY_ALLOC;
+  }
   zfp_aux = zfp_stream_open(NULL);
   zfp_stream_set_precision(zfp_aux, prec);
   stream_aux = stream_open(aux_out, zfp_maxout);
@@ -802,17 +839,11 @@ int zfp_rate_compress(const uint8_t *input, int32_t input_len, uint8_t *output,
    * partial buffer, input_len is smaller than the block: compressing would
    * overread the input, and the result would decompress to more bytes than the
    * stream slot it came from.  Store uncompressed in that case. */
-  {
-    int64_t block_nbytes = cparams->typesize;
-    for (int i = 0; i < ndim; i++) {
-      block_nbytes *= blockshape[i];
-    }
-    if ((int64_t) input_len != block_nbytes) {
-      free(shape);
-      free(chunkshape);
-      free(blockshape);
-      return 0;
-    }
+  if (!zfp_check_input_block_size(ndim, blockshape, cparams->typesize, input_len)) {
+    free(shape);
+    free(chunkshape);
+    free(blockshape);
+    return 0;
   }
 
   zfp_type type;     /* array scalar type */
@@ -833,6 +864,9 @@ int zfp_rate_compress(const uint8_t *input, int32_t input_len, uint8_t *output,
       type = zfp_type_double;
       break;
     default:
+      free(shape);
+      free(chunkshape);
+      free(blockshape);
       BLOSC_TRACE_ERROR("ZFP is not available for typesize: %d", typesize);
       return BLOSC2_ERROR_FAILURE;
   }
@@ -879,10 +913,26 @@ int zfp_rate_compress(const uint8_t *input, int32_t input_len, uint8_t *output,
       return BLOSC2_ERROR_FAILURE;
   }
 
-  int zfp_maxout = (int) zfp_stream_maximum_size(zfp, field);
+  size_t zfp_maxout = zfp_stream_maximum_size(zfp, field);
   zfp_stream_close(zfp);
   stream_close(stream);
+  if (zfp_maxout == 0 || zfp_maxout > (size_t) INT32_MAX) {
+    zfp_field_free(field);
+    free(shape);
+    free(chunkshape);
+    free(blockshape);
+    BLOSC_TRACE_ERROR("ZFP: invalid auxiliary output buffer size (%zu bytes)", zfp_maxout);
+    return BLOSC2_ERROR_FAILURE;
+  }
   uint8_t *aux_out = malloc(zfp_maxout);
+  if (aux_out == NULL) {
+    zfp_field_free(field);
+    free(shape);
+    free(chunkshape);
+    free(blockshape);
+    BLOSC_TRACE_ERROR("ZFP: cannot allocate auxiliary output buffer (%zu bytes)", zfp_maxout);
+    return BLOSC2_ERROR_MEMORY_ALLOC;
+  }
   zfp_aux = zfp_stream_open(NULL);
   stream_aux = stream_open(aux_out, zfp_maxout);
   zfp_stream_set_bit_stream(zfp_aux, stream_aux);
