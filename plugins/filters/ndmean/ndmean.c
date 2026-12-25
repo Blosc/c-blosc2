@@ -151,10 +151,10 @@ int ndmean_forward(const uint8_t *input, uint8_t *output, int32_t length, uint8_
   int64_t ii[NDMEAN_MAX_DIM];
   for (int cell_ind = 0; cell_ind < ncells; cell_ind++) {      // for each cell
     blosc2_unidim_to_multidim(ndim, i_shape, cell_ind, ii);
-    uint32_t orig = 0;
-    int64_t nd_aux = (int64_t) (cellshape[0]);
+    int64_t orig = 0;
+    int64_t nd_aux = 1;
     for (int i = ndim - 1; i >= 0; i--) {
-      orig += ii[i] * nd_aux;
+      orig += ii[i] * (int64_t) cellshape[i] * nd_aux;
       nd_aux *= blockshape[i];
     }
 
@@ -306,15 +306,15 @@ int ndmean_backward(const uint8_t *input, uint8_t *output, int32_t length, uint8
     }
   }
 
-  int8_t typesize = (int8_t) schunk->typesize;
+  int32_t typesize = schunk->typesize;
   uint8_t *ip = (uint8_t *) input;
   uint8_t *ip_limit = ip + length;
   uint8_t *op = (uint8_t *) output;
-  if (typesize <= 0) {
+  if ((typesize != 4) && (typesize != 8)) {
     free(shape);
     free(chunkshape);
     free(blockshape);
-    BLOSC_TRACE_ERROR("Invalid typesize %d", typesize);
+    BLOSC_TRACE_ERROR("This filter only works for float or double");
     return BLOSC2_ERROR_FAILURE;
   }
   // The block geometry (blockshape) comes from the attacker-controlled "b2nd"
@@ -384,10 +384,10 @@ int ndmean_backward(const uint8_t *input, uint8_t *output, int32_t length, uint8
       return BLOSC2_ERROR_FAILURE;
     }
     blosc2_unidim_to_multidim(ndim, i_shape, cell_ind, ii);
-    uint32_t orig = 0;
-    int64_t nd_aux = (int64_t) (cellshape[0]);
+    int64_t orig = 0;
+    int64_t nd_aux = 1;
     for (int i = ndim - 1; i >= 0; i--) {
-      orig += ii[i] * nd_aux;
+      orig += ii[i] * (int64_t) cellshape[i] * nd_aux;
       nd_aux *= blockshape[i];
     }
 
