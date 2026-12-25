@@ -341,6 +341,139 @@ int some_matches() {
 }
 
 
+static int test_ndmean_typesize_validation() {
+  int64_t shape[2] = {2, 2};
+  int32_t chunkshape[2] = {2, 2};
+  int32_t blockshape[2] = {2, 2};
+  const int32_t cases[][2] = {
+      {257, 16},
+      {260, 64},
+      {1, 4},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    int32_t typesize = cases[i][0];
+    int32_t length = cases[i][1];
+    blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+    blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+    cparams.typesize = typesize;
+    storage.cparams = &cparams;
+    blosc2_schunk *schunk = blosc2_schunk_new(&storage);
+    if (schunk == NULL) {
+      return -1;
+    }
+    uint8_t *smeta = NULL;
+    int smeta_len = b2nd_serialize_meta(2, shape, chunkshape, blockshape, "<f4", 0, &smeta);
+    if (smeta_len < 0) {
+      blosc2_schunk_free(schunk);
+      return -1;
+    }
+    int rc = blosc2_meta_add(schunk, "b2nd", smeta, smeta_len);
+    free(smeta);
+    if (rc < 0) {
+      blosc2_schunk_free(schunk);
+      return -1;
+    }
+    blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
+    dparams.schunk = schunk;
+    uint8_t *in = calloc(1, (size_t) length);
+    uint8_t *out = calloc(1, (size_t) length);
+    rc = ndmean_backward(in, out, length, 2, &dparams, 0);
+    free(in);
+    free(out);
+    blosc2_schunk_free(schunk);
+    if (rc >= 0) {
+      fprintf(stderr, "ndmean_backward failed to reject typesize=%d (len=%d), rc=%d\n",
+              typesize, length, rc);
+      return -1;
+    }
+  }
+  printf("typesize_validation: OK\n\n");
+  return 1;
+}
+
+static int test_ndmean_asymmetric_cellshape() {
+  /* blockshape={2, 8}, meta=4 -> cellshape={2, 4} (cellshape[0] != cellshape[1]) */
+  int64_t shape[2] = {2, 8};
+  int32_t chunkshape[2] = {2, 8};
+  int32_t blockshape[2] = {2, 8};
+  const int32_t typesize = 4;
+  const int32_t nelems = 16;
+  const int32_t nbytes = nelems * typesize;
+
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.typesize = typesize;
+  storage.cparams = &cparams;
+  blosc2_schunk *schunk = blosc2_schunk_new(&storage);
+  if (schunk == NULL) {
+    return -1;
+  }
+  uint8_t *smeta = NULL;
+  int smeta_len = b2nd_serialize_meta(2, shape, chunkshape, blockshape, "<f4", 0, &smeta);
+  if (smeta_len < 0) {
+    blosc2_schunk_free(schunk);
+    return -1;
+  }
+  int rc = blosc2_meta_add(schunk, "b2nd", smeta, smeta_len);
+  free(smeta);
+  if (rc < 0) {
+    blosc2_schunk_free(schunk);
+    return -1;
+  }
+
+  float input[16];
+  float mid[16] = {0};
+  float output[16] = {0};
+  for (int i = 0; i < nelems; i++) {
+    input[i] = (float) i;
+  }
+
+  cparams.schunk = schunk;
+  rc = ndmean_forward((const uint8_t *) input, (uint8_t *) mid, nbytes, 4, &cparams, 0);
+  if (rc != BLOSC2_ERROR_SUCCESS) {
+    fprintf(stderr, "ndmean_forward failed on asymmetric cellshape: rc=%d\n", rc);
+    blosc2_schunk_free(schunk);
+    return -1;
+  }
+
+  /* Cell 0 covers {0..3, 8..11} -> mean 5.5; Cell 1 covers {4..7, 12..15} -> mean 9.5 */
+  for (int i = 0; i < 8; i++) {
+    if (fabsf(mid[i] - 5.5f) > 1e-6f) {
+      fprintf(stderr, "cell 0 mid[%d]=%.6f expected 5.5\n", i, mid[i]);
+      blosc2_schunk_free(schunk);
+      return -1;
+    }
+    if (fabsf(mid[8 + i] - 9.5f) > 1e-6f) {
+      fprintf(stderr, "cell 1 mid[%d]=%.6f expected 9.5\n", 8 + i, mid[8 + i]);
+      blosc2_schunk_free(schunk);
+      return -1;
+    }
+  }
+
+  blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
+  dparams.schunk = schunk;
+  rc = ndmean_backward((const uint8_t *) mid, (uint8_t *) output, nbytes, 4, &dparams, 0);
+  blosc2_schunk_free(schunk);
+  if (rc != BLOSC2_ERROR_SUCCESS) {
+    fprintf(stderr, "ndmean_backward failed on asymmetric cellshape: rc=%d\n", rc);
+    return -1;
+  }
+
+  for (int r = 0; r < 2; r++) {
+    for (int c = 0; c < 8; c++) {
+      float expected = (c < 4) ? 5.5f : 9.5f;
+      if (fabsf(output[r * 8 + c] - expected) > 1e-6f) {
+        fprintf(stderr, "output[%d][%d]=%.6f expected %.6f\n", r, c, output[r * 8 + c], expected);
+        return -1;
+      }
+    }
+  }
+
+  printf("asymmetric_cellshape: OK\n\n");
+  return 1;
+}
+
+
 int main(void) {
 
   int result;
@@ -355,6 +488,12 @@ int main(void) {
     return -1;
   result = some_matches();
   printf("some_matches: %d obtained \n \n", result);
+  if (result <= 0)
+    return -1;
+  result = test_ndmean_typesize_validation();
+  if (result <= 0)
+    return -1;
+  result = test_ndmean_asymmetric_cellshape();
   if (result <= 0)
     return -1;
   blosc2_destroy();
