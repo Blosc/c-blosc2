@@ -12,7 +12,33 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 
+
+/* Copy the trailing bytes of a block that do not fill a whole type element.
+   Without this, the encoder left them unwritten in the (scratch) destination
+   buffer, so the compressed stream carried stale bytes and the decoder
+   returned them as payload: silent corruption of the tail of every block whose
+   size is not a multiple of the type size. */
+static void delta_copy_tail(const uint8_t* src, uint8_t* dest,
+                            int32_t nbytes, int32_t typesize) {
+  /* The element granularity the encoder actually used: typesizes above 8 are
+     handled through the 8-byte path when they are a multiple of 8, and through
+     the byte path otherwise (which already covers every byte). */
+  int32_t gran = 1;
+  if (typesize == 2 || typesize == 4 || typesize == 8) {
+    gran = typesize;
+  }
+  else if (typesize > 8 && (typesize % 8) == 0) {
+    gran = 8;
+  }
+  int32_t tail = gran > 1 ? nbytes % gran : 0;
+  if (tail <= 0) {
+    return;
+  }
+  int32_t start = nbytes - tail;
+  memcpy(dest + start, src + start, (size_t)tail);
+}
 
 /* Apply the delta filters to src.  This can never fail. */
 void delta_encoder(const uint8_t* dref, int32_t offset, int32_t nbytes, int32_t typesize,
