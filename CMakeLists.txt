@@ -37,6 +37,8 @@
 #       do not include support for the Zstd library
 #   WITH_ZLIB_OPTIM: default ON
 #       set WITH_OPTIM when building the fetched zlib-ng library; setting OFF is useful for wasm32 targets
+#   ENABLE_SANITIZERS: default OFF
+#       enable ASan and UBSan with alignment checks excluded
 #   PREFER_EXTERNAL_LZ4: default OFF
 #       when found, use the installed LZ4 libs instead of fetching upstream sources
 #   PREFER_EXTERNAL_ZLIB: default OFF
@@ -135,6 +137,8 @@ option(PREFER_EXTERNAL_ZFP
     "Find and use external ZFP library instead of fetching sources." OFF)
 option(WITH_ZLIB_OPTIM
     "Set WITH_OPTIM for ZLIB, turning off is useful for compiling for wasm32 targets." ON)
+option(ENABLE_SANITIZERS
+    "Enable AddressSanitizer (ASan) and UndefinedBehaviorSanitizer (UBSan), excluding alignment checks" OFF)
 
 set(BLOSC_DEPENDENCY_MODE "BUNDLED" CACHE STRING
     "Dependency resolution mode: BUNDLED uses fetched dependencies, EXTERNAL requires system dependencies, AUTO tries system dependencies before fetching.")
@@ -170,9 +174,9 @@ if(MINGW)
     endif()
 endif()
 
-if(ENABLE_ASAN)
-    message(STATUS "Enabling ASAN")
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -g -Os -fno-omit-frame-pointer -fsanitize=address")
+if(ENABLE_SANITIZERS)
+    message(STATUS "Enabling ASan and UBSan")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=undefined")
 endif()
 
 if(BUILD_PLUGINS AND BUILD_LITE)
