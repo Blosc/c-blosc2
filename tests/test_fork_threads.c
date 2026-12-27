@@ -101,7 +101,7 @@ static int run_in_child(int (*fn)(void), const char *name) {
     if (rc == 0) {
       blosc2_destroy();
     }
-    exit(rc);
+    _exit(rc);
   }
   int status;
   if (pid < 0 || waitpid(pid, &status, 0) != pid) {
