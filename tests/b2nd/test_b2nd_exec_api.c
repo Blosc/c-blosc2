@@ -837,8 +837,11 @@ int main(void) {
     test_blizz_output();
     test_graph_compose_lifetimes_and_abi();
 #ifndef _WIN32
+#ifndef __EMSCRIPTEN__
+    /* Emscripten's MEMFS does not implement hard links. */
     test_alias_sink_rejection("test_b2nd_exec_alias.b2frame",
                               "test_b2nd_exec_alias_hard.b2frame", false);
+#endif
     test_alias_sink_rejection("test_b2nd_exec_alias.b2frame",
                               "test_b2nd_exec_alias_sym.b2frame", true);
 #endif
