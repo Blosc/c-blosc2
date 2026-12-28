@@ -85,7 +85,7 @@ jobs:
             os: ubuntu-latest
             compiler: clang
             # Use prebuilt ZFP to avoid bundled ZFP reporting its own UBSan findings
-            packages: libzfp-dev
+            packages: libzfp-dev libomp-dev
             build-config: Debug
             cmake-args: -D ENABLE_SANITIZERS=ON -D PREFER_EXTERNAL_ZFP=ON -D BLOSC_ENABLE_ZFP=ON
 
