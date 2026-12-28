@@ -53,15 +53,15 @@
 #define CUTEST_TEST_TEST(sname)   \
     CUTEST_TEST_SETUP(sname);     \
     CUTEST_TEST_TEARDOWN(sname);  \
-    int sname##_test();           \
-    int sname##_test()
+    int sname##_test(void);       \
+    int sname##_test(void)
 
 
 #define CUTEST_TEST_RUN(sname)                                \
         do {                                                  \
           _cutest_setup();                                    \
           sname##_setup();                                    \
-          int rc = _cutest_run((int (*)(void)) sname##_test,  \
+          int rc = _cutest_run(sname##_test,                  \
                                #sname);                       \
           sname##_teardown();                                 \
           _cutest_teardown();                                 \

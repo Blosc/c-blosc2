@@ -58,6 +58,9 @@
     CUTEST_TEST_SETUP(sname);                        \
     CUTEST_TEST_TEARDOWN(sname);                     \
     int sname##_test(struct sname##_data* data);     \
+    static int sname##_test_adapter(void *data) {    \
+      return sname##_test((struct sname##_data *)data); \
+    }                                               \
     int sname##_test(struct sname##_data* data)
 
 
@@ -65,7 +68,7 @@
         do {                                                                            \
           _cutest_setup();                                     \
           sname##_setup(&test_##sname##_data);                 \
-          int rc = _cutest_run((int (*)(void *)) sname##_test, \
+          int rc = _cutest_run(sname##_test_adapter, \
                                (void *) &test_##sname##_data,  \
                                #sname);                        \
           sname##_teardown(&test_##sname##_data);              \
