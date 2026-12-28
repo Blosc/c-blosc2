@@ -81,6 +81,14 @@ jobs:
             os: ubuntu-latest
             compiler: clang
 
+          - name: Ubuntu Clang ASan UBSan
+            os: ubuntu-latest
+            compiler: clang
+            # Use prebuilt ZFP to avoid bundled ZFP reporting its own UBSan findings
+            packages: libzfp-dev
+            build-config: Debug
+            cmake-args: -D ENABLE_SANITIZERS=ON -D PREFER_EXTERNAL_ZFP=ON -D BLOSC_ENABLE_ZFP=ON
+
           - name: Ubuntu Clang No AVX2
             os: ubuntu-latest
             compiler: clang
@@ -158,7 +166,7 @@ jobs:
       run: cmake --build ${{ matrix.build-dir || '.' }} --config ${{ matrix.build-config || 'Release' }} --parallel 4
 
     - name: Run test cases
-      run: ctest -C Release -j 4 --output-on-failure --max-width 120
+      run: ctest -C ${{ matrix.build-config || 'Release' }} -j 4 --output-on-failure --max-width 120
       working-directory: ${{ matrix.build-dir || '.' }}
 
   ci-cygwin:
