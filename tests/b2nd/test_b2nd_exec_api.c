@@ -13,6 +13,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 static b2nd_array_t *make_1d_f64(const double *data, int64_t n, int32_t chunk,
                                  int32_t block, uint8_t codec) {
@@ -747,6 +750,83 @@ static void test_graph_compose_lifetimes_and_abi(void) {
   b2nd_plan_free(map_plan);
 }
 
+#ifndef _WIN32
+static b2nd_array_t *make_contiguous_1d_f64(const double *data, int64_t n, int32_t chunk,
+                                            int32_t block) {
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.typesize = sizeof(double);
+  cparams.compcode = BLOSC_LZ4;
+  cparams.clevel = 1;
+  blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
+  blosc2_storage storage = {.cparams = &cparams, .dparams = &dparams, .contiguous = true};
+  int64_t shape[1] = {n};
+  int32_t chunkshape[1] = {chunk};
+  int32_t blockshape[1] = {block};
+  b2nd_context_t *ctx = b2nd_create_ctx(&storage, 1, shape, chunkshape, blockshape,
+                                        "<f8", DTYPE_NUMPY_FORMAT, NULL, 0);
+  assert(ctx != NULL);
+  b2nd_array_t *arr = NULL;
+  assert(b2nd_from_cbuffer(ctx, &arr, data, n * (int64_t)sizeof(double)) == BLOSC2_ERROR_SUCCESS);
+  b2nd_free_ctx(ctx);
+  return arr;
+}
+
+static void test_alias_sink_rejection(const char *path, const char *alias_path,
+                                      bool symlink_alias) {
+  enum { N = 4 };
+  const double values[N] = {1.0, 2.0, 3.0, 4.0};
+  b2nd_array_t *source = make_contiguous_1d_f64(values, N, N, 2);
+  assert(source != NULL);
+  unlink(path);
+  unlink(alias_path);
+  assert(b2nd_save(source, (char *)path) == BLOSC2_ERROR_SUCCESS);
+  b2nd_free(source);
+  assert((symlink_alias ? symlink(path, alias_path) : link(path, alias_path)) == 0);
+
+  b2nd_array_t *input = NULL;
+  b2nd_array_t *output = NULL;
+  assert(b2nd_open(alias_path, &input) == BLOSC2_ERROR_SUCCESS);
+  assert(b2nd_open(path, &output) == BLOSC2_ERROR_SUCCESS);
+
+  b2nd_operand_t op = B2ND_OPERAND_INITIALIZER;
+  op.kind = B2ND_OPERAND_ARRAY;
+  op.as.array = input;
+  b2nd_output_t out = B2ND_OUTPUT_INITIALIZER;
+  out.kind = B2ND_OUTPUT_ARRAY;
+  out.as.array = output;
+  const char *names[] = {"a"};
+  b2nd_exec_error_t err = B2ND_EXEC_ERROR_INITIALIZER;
+  assert(b2nd_eval_into("a + 1", names, &op, 1, NULL, &out, &err) ==
+         B2ND_EXEC_ERR_UNSUPPORTED);
+
+  b2nd_exec_input_spec_t spec = {"a", B2ND_DTYPE_FLOAT64, 0};
+  b2nd_plan_t *plan = NULL;
+  assert(b2nd_plan_from_expr("a + 1", &spec, 1, NULL, NULL, &plan, &err) ==
+         B2ND_EXEC_SUCCESS);
+  b2nd_exec_input_meta_t meta = B2ND_EXEC_INPUT_META_INITIALIZER;
+  meta.dtype = B2ND_DTYPE_FLOAT64;
+  meta.itemsize = sizeof(double);
+  meta.ndim = 1;
+  meta.shape[0] = N;
+  b2nd_schedule_t *schedule = NULL;
+  assert(b2nd_schedule_create(plan, &meta, 1, NULL, &schedule, &err) ==
+         B2ND_EXEC_SUCCESS);
+  assert(b2nd_execute(schedule, &op, 1, &out, NULL, NULL, &err) ==
+         B2ND_EXEC_ERR_UNSUPPORTED);
+
+  double got[N];
+  assert(b2nd_to_cbuffer(output, got, sizeof(got)) == BLOSC2_ERROR_SUCCESS);
+  assert(memcmp(got, values, sizeof(values)) == 0);
+
+  b2nd_schedule_free(schedule);
+  b2nd_plan_free(plan);
+  b2nd_free(input);
+  b2nd_free(output);
+  unlink(alias_path);
+  unlink(path);
+}
+#endif
+
 int main(void) {
   blosc2_init();
   assert(b2nd_exec_available() == BLOSC2_HAVE_COMPUTE);
@@ -756,6 +836,12 @@ int main(void) {
     test_eval_and_reductions();
     test_blizz_output();
     test_graph_compose_lifetimes_and_abi();
+#ifndef _WIN32
+    test_alias_sink_rejection("test_b2nd_exec_alias.b2frame",
+                              "test_b2nd_exec_alias_hard.b2frame", false);
+    test_alias_sink_rejection("test_b2nd_exec_alias.b2frame",
+                              "test_b2nd_exec_alias_sym.b2frame", true);
+#endif
   }
   blosc2_destroy();
   return 0;

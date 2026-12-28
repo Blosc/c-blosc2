@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
 project(exec_storage_contract LANGUAGES C)
 find_package(Blosc2 CONFIG REQUIRED)
+if(NOT TARGET miniexpr::core)
+    find_package(miniexpr CONFIG QUIET)
+endif()
+if(NOT TARGET miniexpr::core)
+    message(FATAL_ERROR "The exec-storage fixtures require the miniexpr::core target")
+endif()
 add_executable(exec_storage ../installed-miniexpr/exec-storage.c
     ../../blosc/b2nd-exec.c ../../blosc/b2nd-exec-storage.c)
 add_executable(exec_storage_faults faults.c ../../blosc/b2nd-exec.c)

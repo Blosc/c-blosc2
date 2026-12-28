@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
 project(exec_stages_contract LANGUAGES C)
 find_package(Blosc2 CONFIG REQUIRED)
+if(NOT TARGET miniexpr::core)
+    find_package(miniexpr CONFIG QUIET)
+endif()
+if(NOT TARGET miniexpr::core)
+    message(FATAL_ERROR "The exec-stages fixtures require the miniexpr::core target")
+endif()
 add_executable(exec_stages ../installed-miniexpr/exec-stages.c
     ../../blosc/b2nd-exec-stages.c ../../blosc/b2nd-exec.c)
 add_executable(exec_stages_faults faults.c ../../blosc/b2nd-exec.c)

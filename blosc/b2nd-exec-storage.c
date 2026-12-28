@@ -1540,13 +1540,7 @@ me_status b2nd_exec_sink_array(const b2nd_exec_schedule *schedule,
         sink.input_widths[i] = meta.itemsize;
         const b2nd_array_t *arr = arrays ? arrays[i] : NULL;
         if (arr) {
-            if (arr == output || arr->sc == output->sc ||
-                (arr->sc->frame && output->sc->frame &&
-                 (arr->sc->frame == output->sc->frame ||
-                  (((const blosc2_frame_s *)arr->sc->frame)->urlpath &&
-                   ((const blosc2_frame_s *)output->sc->frame)->urlpath &&
-                   strcmp(((const blosc2_frame_s *)arr->sc->frame)->urlpath,
-                          ((const blosc2_frame_s *)output->sc->frame)->urlpath) == 0)))) {
+            if (arr == output || (arr->sc && b2nd_array_may_alias(arr, output))) {
                 return storage_error(error, ME_ERR_UNSUPPORTED, "Aliased compressed storage output");
             }
             sink.is_reader[i] = true;
