@@ -30,6 +30,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 // Macros.
 #define CHECK_MULT_EIGHT(n) if (n % 8) return -80;
@@ -74,19 +75,21 @@
 /* Transpose of an array of arbitrarily typed elements. */
 #define TRANS_ELEM_TYPE(in, out, lda, ldb, type_t) {                        \
         size_t ii, jj, kk;                                                  \
-        const type_t* in_type = (const type_t*) in;                                 \
-        type_t* out_type = (type_t*) out;                                   \
+        const uint8_t* src = (const uint8_t*) (in);                         \
+        uint8_t* dst = (uint8_t*) (out);                                    \
+        const size_t width = sizeof(type_t);                                \
         for(ii = 0; ii + 7 < lda; ii += 8) {                                \
             for(jj = 0; jj < ldb; jj++) {                                   \
                 for(kk = 0; kk < 8; kk++) {                                 \
-                    out_type[jj*lda + ii + kk] =                            \
-                        in_type[ii*ldb + kk * ldb + jj];                    \
+                    memcpy(dst + (jj*lda + ii + kk) * width,                \
+                           src + ((ii + kk)*ldb + jj) * width, width);      \
                 }                                                           \
             }                                                               \
         }                                                                   \
         for(ii = lda - lda % 8; ii < lda; ii ++) {                          \
             for(jj = 0; jj < ldb; jj++) {                                   \
-                out_type[jj*lda + ii] = in_type[ii*ldb + jj];                            \
+                memcpy(dst + (jj*lda + ii) * width,                         \
+                       src + (ii*ldb + jj) * width, width);                 \
             }                                                               \
         }                                                                   \
     }

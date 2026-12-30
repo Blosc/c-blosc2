@@ -27,6 +27,14 @@ extern "C" {
 #endif
 
 #include "blosc2.h"
+#if defined(__has_include)
+#  if __has_include(<blosc2/blosc2-features.h>)
+#    include <blosc2/blosc2-features.h>
+#  endif
+#endif
+#ifndef BLOSC2_HAVE_COMPUTE
+#  define BLOSC2_HAVE_COMPUTE 0
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -227,6 +235,317 @@ BLOSC_EXPORT int b2nd_nans(b2nd_context_t *ctx, b2nd_array_t **array);
  */
 BLOSC_EXPORT int b2nd_full(b2nd_context_t *ctx, b2nd_array_t **array, const void *fill_value);
 
+/** Fill a 1-D uint8 destination with repetitions of a nonempty byte pattern.
+ * The final repetition may end at the logical extent. */
+#define B2ND_REPEAT_BYTES_API 1
+BLOSC_EXPORT int b2nd_repeat_bytes(b2nd_context_t *ctx, b2nd_array_t **out,
+                                  const uint8_t *pattern, size_t length);
+
+/** Borrow one 1-D array, contiguous buffer or synchronous span reader.
+ * count is in items. The callback must fill exactly nbytes on success. */
+typedef int (*b2nd_span_read_fn)(void *ctx, size_t start, size_t count, void *dst, size_t nbytes);
+typedef struct {
+  b2nd_array_t *array;
+  const void *data;
+  size_t count;
+  size_t offset;             /* byte offset inside a stored record */
+  b2nd_span_read_fn read;
+  void *ctx;
+} b2nd_span_input;
+
+/** Opaque resident items only. With right=NULL return a hash and a NaN flag
+ * in cmp. Otherwise compare for equality (zero) or order (-1/0/1). */
+typedef int (*b2nd_group_compare_fn)(const void *left, const void *right, bool order,
+                                      uint64_t *hash, int *cmp);
+typedef struct {
+  b2nd_span_input values, valid, offsets;
+  char kind;                  /* b i u f c S U M m, T (UTF8 key or COUNT input), O (opaque) */
+  size_t width;
+  bool swap, skip_nan;
+  const void *sentinel;       /* one stored value, or sentinel_size UTF8 bytes */
+  size_t sentinel_size;
+  const void *labels;         /* optional native UTF32 dictionary for integer codes */
+  size_t nlabels, label_width;
+  b2nd_group_compare_fn compare;
+} b2nd_group_column;
+
+#if BLOSC2_HAVE_COMPUTE
+/**
+ * @brief Create evenly spaced floating-point values in logical C order.
+ *
+ * The number of samples is the product of ctx's shape. With endpoint true,
+ * stop is included (and explicitly stored for more than one sample); otherwise
+ * it is excluded. A zero-sized dimension yields no samples; one sample is start.
+ * A rank-zero context describes one scalar sample.
+ * ctx must specify a NumPy-format float32/float64 dtype with matching typesize.
+ * Parameters and intermediates are doubles, with a final cast to the output
+ * dtype. Non-native byte order is supported. start and stop must be finite.
+ * Storage, filters, codec and threading are taken from ctx without modification.
+ * A user compression prefilter is not supported. No full-array buffer is used.
+ *
+ * @return 0 on success, a negative error code on failure. *array is NULL on
+ * failure. The caller owns the result and frees it with b2nd_free().
+ */
+BLOSC_EXPORT int b2nd_linspace(b2nd_context_t *ctx, b2nd_array_t **array,
+                             double start, double stop, bool endpoint);
+
+/** Fill the context shape in C order with start + flat_index * step. Inputs must
+ * be finite; step may be zero. Dtypes, storage and ownership follow b2nd_linspace. */
+#define B2ND_AFFINE_API 3
+BLOSC_EXPORT int b2nd_affine(b2nd_context_t *ctx, b2nd_array_t **array, double start, double step);
+
+/** Exact integer affine ramp. Results narrow modulo the specified integer dtype. */
+BLOSC_EXPORT int b2nd_integer_affine(b2nd_context_t *ctx, b2nd_array_t **array, int64_t start, int64_t step);
+/** Create a rank-two numeric identity matrix with ones at column - row == k.
+ * Revision 3 also admits binary16 and complex64/128, in either byte order. */
+BLOSC_EXPORT int b2nd_eye(b2nd_context_t *ctx, b2nd_array_t **array, int64_t k);
+/** As b2nd_eye, with an explicit fixed-width value in storage order and zero bytes elsewhere. */
+BLOSC_EXPORT int b2nd_diagonal(b2nd_context_t *ctx, b2nd_array_t **array, int64_t k,
+                               const void *value, size_t width);
+
+/** Compute a batched matrix product into a distinct, preallocated array.
+ * Native-endian equal signed or unsigned integer dtypes are required. Leading
+ * axes broadcast and sums wrap in the storage dtype. A failure after the
+ * first write may leave a partially updated output. */
+#define B2ND_MATMUL_INTEGER_API 1
+BLOSC_EXPORT int b2nd_matmul_integer(const b2nd_array_t *left, const b2nd_array_t *right, b2nd_array_t *out);
+
+/** Fill an existing native-endian float32 or float64 array with PCG64 draws in [0, 1).
+ * Provide one stream per logical chunk in C order. Each stream has four words:
+ * state low/high, then odd increment low/high. States are read-only.
+ * Eligible arrays generate directly in compression blocks and honor the
+ * configured compression worker count. N-D offsets follow each chunk's valid
+ * logical shape; block padding and partial edges consume no draws. The two
+ * chunk buffers share a 64 MiB limit for N-D prefilters. Other settings use
+ * buffered writes.
+ * A failure after the first write may leave a partially updated output. */
+#define B2ND_RANDOM_PCG64_API 2
+BLOSC_EXPORT int b2nd_random_pcg64(b2nd_array_t *out, const uint64_t *states, size_t count);
+
+/** Options for PCG64-derived distributions. The integer range is inclusive,
+ * and offset stores the output dtype's integer bit pattern. Floating samples
+ * use location + scale * U or a standard-normal ziggurat draw. Each logical chunk starts from its supplied state.
+ * Eligible arrays use bounded parallel chunk generation. */
+#define B2ND_RANDOM_SAMPLE_API 3
+typedef enum {
+  B2ND_RANDOM_UNIT_UNIFORM = 0,
+  B2ND_RANDOM_UNIFORM = 1,
+  B2ND_RANDOM_INTEGERS = 2,
+  B2ND_RANDOM_NORMAL = 3,
+  B2ND_RANDOM_STANDARD_NORMAL = 4,
+  B2ND_RANDOM_BETA,
+  B2ND_RANDOM_BINOMIAL,
+  B2ND_RANDOM_CHISQUARE,
+  B2ND_RANDOM_EXPONENTIAL,
+  B2ND_RANDOM_F,
+  B2ND_RANDOM_GAMMA,
+  B2ND_RANDOM_GEOMETRIC,
+  B2ND_RANDOM_GUMBEL,
+  B2ND_RANDOM_HYPERGEOMETRIC,
+  B2ND_RANDOM_LAPLACE,
+  B2ND_RANDOM_LOGISTIC,
+  B2ND_RANDOM_LOGNORMAL,
+  B2ND_RANDOM_LOGSERIES,
+  B2ND_RANDOM_NEGATIVE_BINOMIAL,
+  B2ND_RANDOM_NONCENTRAL_CHISQUARE,
+  B2ND_RANDOM_NONCENTRAL_F,
+  B2ND_RANDOM_PARETO,
+  B2ND_RANDOM_POISSON,
+  B2ND_RANDOM_POWER,
+  B2ND_RANDOM_RAYLEIGH,
+  B2ND_RANDOM_STANDARD_CAUCHY,
+  B2ND_RANDOM_STANDARD_EXPONENTIAL,
+  B2ND_RANDOM_STANDARD_EXPONENTIAL_INV,
+  B2ND_RANDOM_STANDARD_GAMMA,
+  B2ND_RANDOM_STANDARD_T,
+  B2ND_RANDOM_TRIANGULAR,
+  B2ND_RANDOM_VONMISES,
+  B2ND_RANDOM_WALD,
+  B2ND_RANDOM_WEIBULL,
+  B2ND_RANDOM_ZIPF,
+  B2ND_RANDOM_CHOICE,
+  B2ND_RANDOM_DIRICHLET,
+  B2ND_RANDOM_MULTINOMIAL,
+  B2ND_RANDOM_MULTIVARIATE_HYPERGEOMETRIC,
+  B2ND_RANDOM_MULTIVARIATE_NORMAL
+} b2nd_random_kind;
+typedef struct {
+  size_t struct_size;
+  b2nd_random_kind kind;
+  double location, scale;
+  uint64_t offset, range;
+  bool fused; /* Use fma for floating affine conversion when requested. */
+} b2nd_random_options;
+/** Fill a preallocated native float32/64 or int32/64 or uint32/64 array.
+ * API 3 supports multidimensional chunk/block grids. Float32 supports unit
+ * uniform and standard normal draws. Samples follow each chunk's valid
+ * logical C order; block and edge padding never consume random values.
+ * Parameters are checked before writing. Failures after the first write can
+ * leave a partially updated output. Streams are read-only and chunk-local.
+ * The two worker buffers per chunk are bounded together to 64 MiB.
+ * Return 1 for an unsupported storage configuration, before any write. */
+BLOSC_EXPORT int b2nd_random_sample(b2nd_array_t *out, const uint64_t *states, size_t count,
+                                    const b2nd_random_options *options);
+
+/** Reproducible PCG64 stream assignment. Seed words are least significant
+ * first, followed by any spawn key after zero-padding entropy to pool_size.
+ * A zero pool_size selects four words. Each call consumes one stream and
+ * spawns its chunks in logical order, independently of worker count. */
+#define B2ND_RANDOM_SEEDED_API 1
+typedef struct {
+  const uint32_t *words;
+  size_t nwords, pool_size;
+  uint64_t next_call;
+} b2nd_random_seed;
+
+/** Floating scalar parameters in signature order use location, scale and
+ * third. Uniform takes a lower bound and a span. Integers take an offset
+ * and inclusive range. Binomial uses counts[0] and scale, hypergeometric
+ * uses counts[0..2]. Vector draws require an unsplit final axis of length k.
+ * weights[k] holds probabilities, concentrations or means. data holds k
+ * choice records, k int64 color counts or a k-by-k double covariance.
+ * With NULL data, choice draws int64 indices. All inputs are borrowed. */
+typedef struct {
+  b2nd_random_options options;
+  double third;
+  int64_t counts[3];
+  size_t k;
+  const double *weights;
+  const void *data;
+  size_t data_bytes;
+  bool *invalid_covariance; /* Optional non-PSD diagnostic. */
+} b2nd_distribution;
+
+/** Check distribution and output type before creating storage. kind is
+ * the NumPy type code (f, i, u, b or the raw choice record type). */
+BLOSC_EXPORT int b2nd_random_check(const b2nd_distribution *dist, char kind, size_t width);
+/** Generate into a preallocated output. The generator is single-owner.
+ * An execution error can leave a partial output. Do not retry on error. */
+BLOSC_EXPORT int b2nd_random_generate(b2nd_array_t *out, b2nd_random_seed *seed,
+                                      const b2nd_distribution *dist);
+/** Shuffle native records in a contiguous buffer. A negative axis selects
+ * the flattened input. independent shuffles each line separately, otherwise
+ * a single permutation applies to all lines. */
+BLOSC_EXPORT int b2nd_random_shuffle(b2nd_random_seed *seed, void *data, size_t capacity,
+                                     size_t width, int ndim, const int64_t *shape,
+                                     int axis, bool independent);
+/** Materialize one global permutation and write it into out. The source
+ * is either a stored array (possibly out) or a contiguous resident buffer.
+ * With neither input, permute the implicit int64 sequence [0, out->nitems). */
+BLOSC_EXPORT int b2nd_random_permute(b2nd_random_seed *seed, const b2nd_array_t *array,
+                                     const void *values, size_t capacity, int axis,
+                                     bool independent, b2nd_array_t *out);
+
+/** Count rows by native-endian uint8 or uint16 key. Keys are returned in
+ * ascending order as uint16. Optional native float32/64 values exclude NaN
+ * from the counts. Groups with only NaNs remain present with count zero.
+ * An optional Boolean live mask excludes rows entirely.
+ * Supply room for min(number of rows, key domain size) keys and counts.
+ * Each borrowed array needs a decoded chunk within the combined budget. */
+#define B2ND_GROUP_COUNTS_API 1
+BLOSC_EXPORT int b2nd_group_counts(b2nd_array_t *keys, b2nd_array_t *values, b2nd_array_t *live, uint16_t *groups,
+                                  int64_t *counts, size_t capacity, size_t *ngroups, size_t decode_budget);
+
+#define B2ND_GROUP_SUM_MEAN_API 1
+/** Sum or mean native float64 values by uint8/uint16 key, in logical row order.
+ * When skip_nan is true, all-NaN groups have sum and mean NaN. Otherwise
+ * NaN values participate in arithmetic and counts. A Boolean live
+ * mask excludes rows entirely. Keys are returned in ascending order. Supply
+ * room for min(number of rows, key domain size) keys and results. Decode
+ * caches share decode_budget. Dense states occupy 17 bytes per possible key.
+ * Up to eight 65536-row tiles can be decoded concurrently, then folded in row
+ * order. Those additional key/value tile buffers occupy at most 5 MiB. */
+BLOSC_EXPORT int b2nd_group_sum_mean(b2nd_array_t *keys, b2nd_array_t *values, b2nd_array_t *live, bool mean, bool skip_nan,
+                                     uint16_t *groups, double *results, size_t capacity,
+                                     size_t *ngroups, size_t decode_budget);
+
+#define B2ND_GROUP_REDUCE_API 2
+#define B2ND_GROUP_SIZE_DESC 2  /* first aggregate must be SIZE, ties keep encounter order */
+/** Sample without replacement from population true entries of valid.
+ * Write a Boolean mask of the same length, in physical row order. Uses
+ * the root PCG64 stream directly without advancing next_call. Scratch
+ * includes one bit per live row and up to take swap indices. */
+BLOSC_EXPORT int b2nd_sample_rows(const b2nd_random_seed *root, const b2nd_span_input *valid,
+                                  size_t population, size_t take, b2nd_array_t *out);
+
+typedef enum {
+  B2ND_GROUP_SIZE, B2ND_GROUP_COUNT, B2ND_GROUP_SUM, B2ND_GROUP_MEAN, B2ND_GROUP_MIN,
+  B2ND_GROUP_MAX, B2ND_GROUP_ARGMIN, B2ND_GROUP_ARGMAX, B2ND_GROUP_COLLECT
+} b2nd_group_op;
+typedef struct {
+  b2nd_group_op op;
+  size_t column;              /* zero-based in the input columns, ignored for SIZE */
+} b2nd_group_agg;
+typedef struct {
+  const b2nd_group_column *columns;   /* keys first, then values */
+  const b2nd_group_agg *aggs;
+  size_t nkeys, ncolumns, naggs;  /* zero keys produce one group if any rows are live */
+  b2nd_span_input live;      /* optional Boolean physical-row mask */
+  int sort;                   /* 1 ascending, 0 unspecified, -1 auto, B2ND_GROUP_SIZE_DESC */
+  bool dropna;
+  size_t tile_rows, decode_budget;  /* zero uses bounded tiles, one chunk per reader */
+} b2nd_group_request;
+
+typedef struct {
+  void *data;
+  size_t width;
+  uint8_t *valid;            /* NULL means all valid */
+  size_t *offsets;           /* COLLECT and UTF8 only, ngroups+1 item offsets */
+} b2nd_group_output;
+typedef struct {
+  b2nd_group_output *columns; /* keys first, then aggregates in requested order */
+  size_t ngroups, ncolumns;
+} b2nd_group_result;
+
+/** Reduce in live row order, including across unequal chunk grids. Validity
+ * buffers use one byte per row. UTF8 inputs pair native int64 offsets with
+ * byte values. Counts, integer sums and first live arg positions are int64,
+ * means and real sums double, complex sums two doubles. Keys, extrema and
+ * COLLECT retain the input representation. COLLECT packs non-null values in
+ * row order for user callbacks. State scales with groups plus collected data.
+ * Release the owned result with b2nd_group_free. No partial result on error. */
+BLOSC_EXPORT int b2nd_group_reduce(const b2nd_group_request *request, b2nd_group_result *result);
+BLOSC_EXPORT void b2nd_group_free(b2nd_group_result *result);
+
+/** Test count rows of inputs[0] against the distinct non-null values of
+ * inputs[1]. rows specifies physical positions in output order or NULL
+ * for a dense prefix. Both columns must have the same physical scalar or
+ * UTF-8 representation. Missing rows yield match_null. NaNs are unequal.
+ * The caller supplies count disjoint output bytes. */
+BLOSC_EXPORT int b2nd_isin(const b2nd_group_column inputs[2], bool match_null,
+                           const int64_t *rows, uint8_t *out, size_t count);
+
+/** Determine the widest physical UTF-8 value in codepoints (dst=NULL), or
+ * unpack each row into *width UTF-32 units, truncating and zero-padding.
+ * Capacity counts bytes. The destination must be disjoint from the input. */
+BLOSC_EXPORT int b2nd_unpack_utf8(const b2nd_group_column *input, size_t tile_rows,
+                                  uint32_t *dst, size_t capacity, size_t *width, bool swap);
+
+typedef struct b2nd_utf8_dict b2nd_utf8_dict;
+/** Encode count UTF-8 rows into int64 codes. Without history, the vocabulary
+ * is byte-sorted, with a sentinel last. Masked rows get the rank just past
+ * the non-sentinel values, retaining their physical fill in the vocabulary.
+ * For incremental coding pass the address of a NULL dictionary, then reuse
+ * that address. Codes follow first occurrence and only new strings are
+ * returned. This mode requires unmasked input without a sentinel. Discard
+ * the dictionary on error. Release each vocabulary with b2nd_group_free. */
+BLOSC_EXPORT int b2nd_factorize_utf8(const b2nd_group_column *input, size_t start, size_t count,
+                                     int64_t *codes, size_t capacity, b2nd_group_result *vocabulary,
+                                     b2nd_utf8_dict **history);
+BLOSC_EXPORT void b2nd_utf8_dict_free(b2nd_utf8_dict *history);
+
+/**
+ * @brief Create start + i * step values in logical C order, excluding stop.
+ *
+ * The sequence length max(0, ceil((stop - start) / step)) must equal the product
+ * of ctx's shape. Negative steps are supported. All parameters must be finite,
+ * step must be nonzero, and the quotient must be finite.
+ * Dtypes, storage, ownership and errors follow b2nd_linspace().
+ */
+BLOSC_EXPORT int b2nd_arange(b2nd_context_t *ctx, b2nd_array_t **array,
+                           double start, double stop, double step);
+#endif  /* BLOSC2_HAVE_COMPUTE */
+
 /**
  * @brief Free an array.
  *
@@ -362,6 +681,39 @@ BLOSC_EXPORT int b2nd_from_cbuffer(b2nd_context_t *ctx, b2nd_array_t **array, co
  * @return An error code.
  */
 BLOSC_EXPORT int b2nd_to_cbuffer(const b2nd_array_t *array, void *buffer, int64_t buffersize);
+
+#define B2ND_FIELD_READER_API 5
+typedef struct b2nd_field_reader_s b2nd_field_reader_t;
+
+/** Read a fixed-width field from native record bytes by flat logical index.
+ * The reader borrows an open array; hold it stable through reader_free.
+ * Each reader caches an inner stripe of decoded chunks, bounded by budget. The caller supplies
+ * the byte offset and width and interprets the returned field byte order. */
+BLOSC_EXPORT int b2nd_field_reader_open(b2nd_array_t *array, size_t offset, size_t width,
+                                        size_t budget, b2nd_field_reader_t **out);
+BLOSC_EXPORT int b2nd_field_reader_read(b2nd_field_reader_t *reader, const size_t *indices,
+                                        size_t count, void *dst, size_t capacity);
+/** Read a contiguous rank-one range without constructing an index vector.
+ * Also accepts promoted column vectors whose second shape/chunk/block axis is one.
+ * The reader must have no basic-slice selection installed. */
+BLOSC_EXPORT int b2nd_field_reader_read_contiguous(b2nd_field_reader_t *reader,
+                                                  size_t start, size_t count, void *dst, size_t capacity);
+/** Restrict logical indexing to a basic slice. Each vector has array->ndim
+ * entries. Use length=1 for an indexed axis. Valid until replaced or freed. */
+BLOSC_EXPORT int b2nd_field_reader_select(b2nd_field_reader_t *reader, const int64_t *start,
+                                          const int64_t *step, const int64_t *length);
+/** Copy ordered logical rows between distinct rank-one arrays of equal item width.
+ * The caller owns positions and the preallocated output. Writes are batched by
+ * destination chunk, with at most batch_items positions passed to sparse I/O. */
+BLOSC_EXPORT int b2nd_take_rows(b2nd_array_t *src, const int64_t *positions, size_t count,
+                                b2nd_array_t *dst, size_t batch_items);
+/** Synchronous gather of unconverted elements from an external data source. */
+typedef int (*b2nd_gather_fn)(void *context, const size_t *indices, size_t count,
+                              void *values, size_t capacity);
+BLOSC_EXPORT size_t b2nd_field_reader_decodes(const b2nd_field_reader_t *reader);
+BLOSC_EXPORT size_t b2nd_field_reader_cache_bytes(const b2nd_field_reader_t *reader);
+BLOSC_EXPORT size_t b2nd_field_reader_metadata_bytes(const b2nd_field_reader_t *reader);
+BLOSC_EXPORT void b2nd_field_reader_free(b2nd_field_reader_t *reader);
 
 /**
  * @brief Gather items from a b2nd array of any dimensionality by flat logical coordinates.

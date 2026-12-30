@@ -44,6 +44,13 @@
 typedef blosc2_pthread_t pthread_t;
 typedef blosc2_pthread_cond_t pthread_cond_t;
 
+int blosc2_pthread_mutex_init(CRITICAL_SECTION *mutex, const void *unused)
+{
+	PTHREAD_UNUSED_PARAM(unused);
+	InitializeCriticalSection(mutex);
+	return 0;
+}
+
 static unsigned __stdcall win32_start_routine(void *arg)
 {
 	pthread_t *thread = (pthread_t*)arg;

@@ -1,6 +1,23 @@
 Release notes for C-Blosc2
 ==========================
 
+Changes for 4.0
+===============
+
+* Add the optional B2ND compute engine. Configure with
+  `-DBLOSC2_BUILD_COMPUTE=ON` for MiniExpr-backed expressions, reductions,
+  numerical constructors such as `b2nd_linspace()` and `b2nd_arange()`,
+  random sampling, grouping and matrix products. Standalone builds default
+  to compression and storage. Check `BLOSC2_HAVE_COMPUTE` in `b2nd.h` or
+  call `b2nd_exec_available()` at runtime.
+
+* Compute builds also expose bounded readers for sliced arrays and fields,
+  stable ordering, grouped reductions, UTF-8 comparison and membership,
+  PCG64 distributions, norms and general contractions. The installed
+  `b2nd.h`, `b2nd_exec.h` and `b2nd_matmul.h` headers describe the C APIs.
+  The execution API version is 2. Rebuild consumers of the experimental
+  compute headers together with the library.
+
 Changes from 3.10.1 to 3.10.2
 =============================
 

@@ -23,6 +23,14 @@ set(SOURCES_EMBED_STORE embed_store_bench.c)
 
 add_subdirectory(b2nd)
 
+if(BLOSC2_BUILD_COMPUTE AND BUILD_PLUGINS)
+    add_executable(sum_linspace sum_linspace.c)
+    if(NOT TARGET miniexpr::core)
+        target_include_directories(sum_linspace PRIVATE "${BLOSC2_MINIEXPR_INCLUDE_DIR}")
+    endif()
+    target_link_libraries(sum_linspace Blosc2::blosc2 ${BLOSC2_MINIEXPR_TARGET} Threads::Threads ${CMAKE_DL_LIBS})
+endif()
+
 # targets
 add_executable(b2bench ${SOURCES})
 add_executable(delta_schunk ${SOURCES_DELTA})
@@ -75,6 +83,11 @@ target_link_libraries(embed_store_bench blosc_testing)
 
 add_executable(bench_blizz bench_blizz.c)
 target_link_libraries(bench_blizz blosc_testing)
+
+if(BLOSC2_USE_METAL)
+    add_executable(bench_bf16_metal bench_bf16_metal.c)
+    target_link_libraries(bench_bf16_metal blosc_testing)
+endif()
 
 add_executable(bench_compact_tail bench_compact_tail.c)
 target_link_libraries(bench_compact_tail blosc_testing)

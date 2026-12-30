@@ -488,13 +488,12 @@ int64_t bshuf_shuffle_bit_eightelem_SSE(const void* in, void* out, const size_t 
   // in_buf = out_buf safe.
   const char* in_b = (const char*) in;
   char* out_b = (char*) out;
-  uint16_t* out_ui16 = (uint16_t*) out;
 
   size_t ii, jj, kk;
   size_t nbyte = elem_size * size;
 
   __m128i xmm;
-  int32_t bt;
+  uint16_t bt;
 
   if (elem_size <= 2) {
     // Each 8-byte word holds the 8 bit rows of 8 one-byte elements, or of
@@ -520,10 +519,10 @@ int64_t bshuf_shuffle_bit_eightelem_SSE(const void* in, void* out, const size_t 
       for (jj = 0; jj + 15 < 8 * elem_size; jj += 16) {
         xmm = _mm_loadu_si128((__m128i *) &in_b[ii + jj]);
         for (kk = 0; kk < 8; kk++) {
-          bt = _mm_movemask_epi8(xmm);
+          bt = (uint16_t)_mm_movemask_epi8(xmm);
           xmm = _mm_slli_epi16(xmm, 1);
           size_t ind = (ii + jj / 8 + (7 - kk) * elem_size);
-          out_ui16[ind / 2] = bt;
+          memcpy(out_b + ind, &bt, sizeof(bt));
         }
       }
     }

@@ -68,3 +68,13 @@ Finally, the `dtype` section is meant to store the data type information::
 The 0 value for dtype_format means that the dtype_string field follows the NumPy convention
 (e.g. an `int32_t` dtype is represented as "<i4").  For more examples on NumPy dtype specs, see
 https://numpy.org/doc/stable/reference/arrays.dtypes.html#arrays-dtypes-constructing.
+
+BF16 arrays
+-----------
+
+BF16 arrays use the NumPy-format descriptors ``<bfloat16``
+and ``>bfloat16`` with a two-byte typesize. Both byte orders can be
+stored and retrieved. Native matrix and tensor contractions accept native-endian inputs,
+accumulate in FP32, and round once for a BF16 destination. FP32 ingestion uses
+round-to-nearest, ties-to-even. Lossless storage accepts all BF16 bit
+patterns, including signed zeros and NaN payloads.

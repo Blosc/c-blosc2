@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "context.h"
+#include "blosc-parallel.h"
 #include "test_common.h"
 
 #define NITEMS (300 * 1000)
@@ -60,6 +61,26 @@ static void* roundtrip_worker(void *arg) {
   return NULL;
 }
 
+static void nested_roundtrip(void *arg) {
+  worker_state *state = arg;
+  blosc2_cparams cp = BLOSC2_CPARAMS_DEFAULTS;
+  blosc2_dparams dp = BLOSC2_DPARAMS_DEFAULTS;
+  cp.typesize = sizeof(int32_t);
+  cp.nthreads = dp.nthreads = NTHREADS_A;
+  state->cctx = blosc2_create_cctx(cp);
+  state->dctx = blosc2_create_dctx(dp);
+  state->compressed = malloc((size_t)state->compressed_cap);
+  state->decompressed = malloc((size_t)state->src_nbytes);
+  state->rc = -1;
+  if (state->cctx && state->dctx && state->compressed && state->decompressed) {
+    roundtrip_worker(state);
+  }
+  if (state->cctx) blosc2_free_ctx(state->cctx);
+  if (state->dctx) blosc2_free_ctx(state->dctx);
+  free(state->compressed);
+  free(state->decompressed);
+}
+
 static int must_roundtrip(blosc2_context *cctx, blosc2_context *dctx, const int32_t *src,
                           int32_t *dest, uint8_t *compressed, int src_nbytes, int compressed_cap) {
   int cbytes = blosc2_compress_ctx(cctx, src, src_nbytes, compressed, compressed_cap);
@@ -88,6 +109,7 @@ static int must_roundtrip(blosc2_context *cctx, blosc2_context *dctx, const int3
 }
 
 int main(void) {
+  blosc2_init();
   int rc = EXIT_SUCCESS;
   int src_nbytes = NITEMS * (int)sizeof(int32_t);
   int compressed_cap = src_nbytes + BLOSC2_MAX_OVERHEAD;
@@ -113,6 +135,24 @@ int main(void) {
 
   for (int i = 0; i < NITEMS; ++i) {
     src[i] = i * 3 + 1;
+  }
+
+  worker_state nested[NTHREADS_A] = {0};
+  for (int i = 0; i < NTHREADS_A; ++i) {
+    nested[i].src = src;
+    nested[i].src_nbytes = src_nbytes;
+    nested[i].compressed_cap = compressed_cap;
+  }
+  if (blosc2_run_parallel(NTHREADS_A, nested_roundtrip, sizeof(nested[0]), nested) < 0) {
+    rc = EXIT_FAILURE;
+    goto cleanup;
+  }
+  for (int i = 0; i < NTHREADS_A; ++i) {
+    if (nested[i].rc) {
+      printf("Nested managed roundtrip failed: %d\n", nested[i].rc);
+      rc = EXIT_FAILURE;
+      goto cleanup;
+    }
   }
 
   cparams.typesize = sizeof(int32_t);

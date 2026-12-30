@@ -211,6 +211,7 @@ list(APPEND SOURCES
     blosc/blosc2-stdio.c
     blosc/b2nd.c
     blosc/b2nd_utils.c
+    blosc/b2nd-exec-api.c
     blosc/embed-store/embed-store.c
     blosc/utils/hash.c
     blosc/utils/hash_map.c
@@ -383,7 +384,53 @@ if(COMPILER_SUPPORT_ALTIVEC)
             APPEND PROPERTY COMPILE_DEFINITIONS SHUFFLE_ALTIVEC_ENABLED)
 endif()
 
-# add libraries for dependencies that are not CMake targets
+foreach(_target blosc2_shared blosc2_static blosc_testing)
+    if(TARGET ${_target})
+        target_include_directories(${_target} PUBLIC "$<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>")
+    endif()
+endforeach()
+
+if(BLOSC2_BUILD_COMPUTE)
+    list(APPEND SOURCES
+        blosc/b2nd-constructors.c
+        blosc/b2nd-random.c
+        blosc/b2nd-norm.c
+        blosc/b2nd-extended.c
+        blosc/b2nd-cast.c
+        blosc/b2nd-matmul.c
+        blosc/b2nd-matmul-float.c
+        blosc/b2nd-blas.c
+        blosc/b2nd-group.c
+        blosc/b2nd-index.c
+        blosc/b2nd-exec.c
+        blosc/b2nd-exec-storage.c
+        blosc/b2nd-exec-launch.c
+        blosc/b2nd-exec-stages.c)
+    add_compile_definitions(BLOSC2_HAVE_MINIEXPR)
+    list(APPEND LIBS "${BLOSC2_MINIEXPR_TARGET}")
+    if(APPLE)
+        list(APPEND LIBS "-framework Accelerate")
+    endif()
+    if(BLOSC2_USE_METAL)
+        list(APPEND LIBS "-framework Foundation" "-framework Metal")
+        list(APPEND SOURCES blosc/b2nd-metal.m)
+        add_compile_definitions(BLOSC2_USE_METAL)
+        set_source_files_properties(b2nd-metal.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-fvisibility=hidden")
+        # Embed the shader so installed libraries need no external source or Metal toolchain.
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS b2nd-bf16.metal)
+        file(READ b2nd-bf16.metal shader)
+        string(REPLACE "\\" "\\\\" shader "${shader}")
+        string(REPLACE "\"" "\\\"" shader "${shader}")
+        string(REPLACE "\n" "\\n\"\n\"" shader "${shader}")
+        file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/b2nd-shader.h" CONTENT "\"${shader}\"\n")
+    endif()
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        set_property(SOURCE b2nd-constructors.c b2nd-random.c b2nd-norm.c b2nd-extended.c APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
+    elseif(MSVC)
+        set_property(SOURCE b2nd-constructors.c b2nd-random.c b2nd-norm.c b2nd-extended.c APPEND PROPERTY COMPILE_OPTIONS "/fp:precise")
+    endif()
+endif()
+
 if(BUILD_SHARED)
     target_link_libraries(blosc2_shared PRIVATE ${LIBS})
     target_include_directories(blosc2_shared PRIVATE ${BLOSC_INCLUDE_DIRS})
@@ -416,6 +463,9 @@ if(BUILD_STATIC)
     endif()
     if(ZFP_FETCHED AND TARGET zfp)
         list(APPEND BLOSC_BUNDLED_STATIC_TARGETS zfp)
+    endif()
+    if(BLOSC2_BUILD_COMPUTE AND BLOSC2_MINIEXPR_FETCHED AND TARGET miniexpr_static)
+        list(APPEND BLOSC_BUNDLED_STATIC_TARGETS miniexpr_static)
     endif()
 endif()
 
@@ -464,6 +514,9 @@ include([=[${PROJECT_SOURCE_DIR}/cmake/merge_static_libs.cmake]=])
         endif()
         if(ZFP_FETCHED)
             list(APPEND BLOSC_BUNDLED_STATIC_INTERFACE_TARGETS zfp ZFP::zfp zfp::zfp ZFP::ZFP)
+        endif()
+        if(BLOSC2_BUILD_COMPUTE AND BLOSC2_MINIEXPR_FETCHED)
+            list(APPEND BLOSC_BUNDLED_STATIC_INTERFACE_TARGETS miniexpr_static miniexpr::core)
         endif()
         list(REMOVE_DUPLICATES BLOSC_BUNDLED_STATIC_INTERFACE_TARGETS)
         foreach(BLOSC_BUNDLED_STATIC_TARGET IN LISTS BLOSC_BUNDLED_STATIC_INTERFACE_TARGETS)

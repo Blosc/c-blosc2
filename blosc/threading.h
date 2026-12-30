@@ -45,7 +45,7 @@
  */
 #define blosc2_pthread_mutex_t CRITICAL_SECTION
 
-#define blosc2_pthread_mutex_init(a,b) InitializeCriticalSection((a))
+int blosc2_pthread_mutex_init(blosc2_pthread_mutex_t *mutex, const void *unused);
 #define blosc2_pthread_mutex_destroy(a) DeleteCriticalSection((a))
 #define blosc2_pthread_mutex_lock EnterCriticalSection
 #define blosc2_pthread_mutex_unlock LeaveCriticalSection
