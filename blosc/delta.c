@@ -115,6 +115,7 @@ void delta_encoder(const uint8_t* dref, int32_t offset, int32_t nbytes, int32_t 
         }
     }
   }
+  delta_copy_tail(src, dest, nbytes, typesize);
 }
 
 
