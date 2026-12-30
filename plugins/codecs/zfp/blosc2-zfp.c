@@ -278,13 +278,21 @@ int zfp_acc_compress(const uint8_t *input, int32_t input_len, uint8_t *output,
   size_t zfp_maxout = zfp_stream_maximum_size(zfp, field);
   zfp_stream_close(zfp);
   stream_close(stream);
-  if (zfp_maxout == 0 || zfp_maxout > (size_t) INT32_MAX) {
+  if (zfp_maxout == 0) {
     zfp_field_free(field);
     free(shape);
     free(chunkshape);
     free(blockshape);
     BLOSC_TRACE_ERROR("ZFP: invalid auxiliary output buffer size (%zu bytes)", zfp_maxout);
     return BLOSC2_ERROR_FAILURE;
+  }
+  if (zfp_maxout > (size_t) INT32_MAX) {
+    zfp_field_free(field);
+    free(shape);
+    free(chunkshape);
+    free(blockshape);
+    BLOSC_TRACE_INFO("ZFP: auxiliary output buffer size exceeds INT32_MAX (%zu bytes), storing raw", zfp_maxout);
+    return 0;
   }
   uint8_t *aux_out = malloc(zfp_maxout);
   if (aux_out == NULL) {
@@ -590,13 +598,21 @@ int zfp_prec_compress(const uint8_t *input, int32_t input_len, uint8_t *output,
   size_t zfp_maxout = zfp_stream_maximum_size(zfp, field);
   zfp_stream_close(zfp);
   stream_close(stream);
-  if (zfp_maxout == 0 || zfp_maxout > (size_t) INT32_MAX) {
+  if (zfp_maxout == 0) {
     zfp_field_free(field);
     free(shape);
     free(chunkshape);
     free(blockshape);
     BLOSC_TRACE_ERROR("ZFP: invalid auxiliary output buffer size (%zu bytes)", zfp_maxout);
     return BLOSC2_ERROR_FAILURE;
+  }
+  if (zfp_maxout > (size_t) INT32_MAX) {
+    zfp_field_free(field);
+    free(shape);
+    free(chunkshape);
+    free(blockshape);
+    BLOSC_TRACE_INFO("ZFP: auxiliary output buffer size exceeds INT32_MAX (%zu bytes), storing raw", zfp_maxout);
+    return 0;
   }
   uint8_t *aux_out = malloc(zfp_maxout);
   if (aux_out == NULL) {
@@ -913,16 +929,25 @@ int zfp_rate_compress(const uint8_t *input, int32_t input_len, uint8_t *output,
       return BLOSC2_ERROR_FAILURE;
   }
 
+  zfp_stream_set_rate(zfp, rate, type, ndim, zfp_false);
   size_t zfp_maxout = zfp_stream_maximum_size(zfp, field);
   zfp_stream_close(zfp);
   stream_close(stream);
-  if (zfp_maxout == 0 || zfp_maxout > (size_t) INT32_MAX) {
+  if (zfp_maxout == 0) {
     zfp_field_free(field);
     free(shape);
     free(chunkshape);
     free(blockshape);
     BLOSC_TRACE_ERROR("ZFP: invalid auxiliary output buffer size (%zu bytes)", zfp_maxout);
     return BLOSC2_ERROR_FAILURE;
+  }
+  if (zfp_maxout > (size_t) INT32_MAX) {
+    zfp_field_free(field);
+    free(shape);
+    free(chunkshape);
+    free(blockshape);
+    BLOSC_TRACE_INFO("ZFP: auxiliary output buffer size exceeds INT32_MAX (%zu bytes), storing raw", zfp_maxout);
+    return 0;
   }
   uint8_t *aux_out = malloc(zfp_maxout);
   if (aux_out == NULL) {
