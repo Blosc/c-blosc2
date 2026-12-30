@@ -15,21 +15,25 @@
 
 /* Include ALTIVEC-accelerated shuffle implementation if supported by this compiler.
    TODO: Need to also do run-time CPU feature support here. */
-#if defined(SHUFFLE_USE_ALTIVEC)
+#if defined(SHUFFLE_ALTIVEC_ENABLED)
   #include "../blosc/shuffle-altivec.h"
+  #include "../blosc/shuffle-generic.h"
 #else
   #if defined(_MSC_VER)
     #pragma message("ALTIVEC shuffle tests not enabled.")
   #else
     #warning ALTIVEC shuffle tests not enabled.
   #endif
-#endif  /* defined(SHUFFLE_USE_ALTIVEC) */
+#endif  /* defined(SHUFFLE_ALTIVEC_ENABLED) */
 
 
 /** Roundtrip tests for the ALTIVEC-accelerated shuffle/unshuffle. */
 static int test_shuffle_roundtrip_altivec(int32_t type_size, int32_t num_elements,
                                           size_t buffer_alignment, int test_type) {
-#if defined(SHUFFLE_USE_ALTIVEC)
+#if defined(SHUFFLE_ALTIVEC_ENABLED)
+  if (!is_shuffle_altivec) {
+    return EXIT_SUCCESS;
+  }
   int32_t buffer_size = type_size * num_elements;
 
   /* Allocate memory for the test. */
@@ -74,8 +78,12 @@ static int test_shuffle_roundtrip_altivec(int32_t type_size, int32_t num_element
 
   return exit_code;
 #else
+  BLOSC_UNUSED_PARAM(type_size);
+  BLOSC_UNUSED_PARAM(num_elements);
+  BLOSC_UNUSED_PARAM(buffer_alignment);
+  BLOSC_UNUSED_PARAM(test_type);
   return EXIT_SUCCESS;
-#endif /* defined(SHUFFLE_USE_ALTIVEC) */
+#endif /* defined(SHUFFLE_ALTIVEC_ENABLED) */
 }
 
 
