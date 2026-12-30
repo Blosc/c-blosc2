@@ -346,8 +346,8 @@ static int test_ndmean_typesize_validation() {
   int32_t chunkshape[2] = {2, 2};
   int32_t blockshape[2] = {2, 2};
   const int32_t cases[][2] = {
-      {257, 16},
-      {260, 64},
+      {257, 4},
+      {260, 16},
       {1, 4},
   };
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
