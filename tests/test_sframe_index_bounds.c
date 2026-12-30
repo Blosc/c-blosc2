@@ -243,6 +243,77 @@ int main(void) {
                        (int64_t) NCHUNKS * INT32_MAX, 8);
   expect_open_fails("cbytes of NCHUNKS * INT32_MAX + 1", F_CBYTES,
                     (int64_t) NCHUNKS * INT32_MAX + 1, 8);
+  /* A sparse frame with no chunks has no compressed bytes either: one that claimed
+     1 TiB used to open, and an append then rewrote its index before the trailer
+     update rejected the new header, which left the frame unreadable. */
+  clean_dir();
+  {
+    blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+    cparams.typesize = TYPESIZE;
+    cparams.nthreads = 1;
+    blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+    storage.cparams = &cparams;
+    storage.contiguous = false;
+    storage.urlpath = (char *) DIRNAME;
+    blosc2_schunk *schunk = blosc2_schunk_new(&storage);
+    check(schunk != NULL, "empty: the sparse frame is created");
+    if (schunk != NULL) {
+      blosc2_schunk_free(schunk);
+      if (patch_index(F_CBYTES, (int64_t) 1 << 40, 8) == 0) {
+        schunk = blosc2_schunk_open(DIRNAME);
+        check(schunk == NULL, "empty: a cbytes of 1 TiB for no chunks is rejected");
+        if (schunk != NULL) {
+          blosc2_schunk_free(schunk);
+        }
+      }
+    }
+  }
+  /* ... but a sparse frame that only holds a chunk of 0 bytes is written by the
+     library itself with nbytes 0, chunksize 0 and the cbytes of that chunk: it still
+     opens. */
+  clean_dir();
+  {
+    blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+    cparams.typesize = TYPESIZE;
+    cparams.nthreads = 1;
+    blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+    storage.cparams = &cparams;
+    storage.contiguous = false;
+    storage.urlpath = (char *) DIRNAME;
+    blosc2_schunk *schunk = blosc2_schunk_new(&storage);
+    uint8_t none[1] = {0};
+    check(schunk != NULL && blosc2_schunk_append_buffer(schunk, none, 0) == 1,
+          "0-byte chunk: it can be appended to a sparse frame");
+    if (schunk != NULL) {
+      blosc2_schunk_free(schunk);
+    }
+    schunk = blosc2_schunk_open(DIRNAME);
+    check(schunk != NULL, "0-byte chunk: the sparse frame still opens");
+    if (schunk != NULL) {
+      blosc2_schunk_free(schunk);
+    }
+  }
+
+  /* On a 32-bit build, a cbytes the bound allows (4 chunks of up to INT32_MAX bytes)
+     can still exceed what realloc() takes: the copy must not size its buffer from the
+     truncated capacity.  On 64 bits the same copy would ask for 4 GiB, so skip it. */
+  if (sizeof(size_t) < sizeof(int64_t)) {
+    clean_dir();
+    if (make_sframe() == 0 && patch_index(F_CBYTES, (int64_t) 1 << 32, 8) == 0) {
+      blosc2_schunk *schunk = blosc2_schunk_open(DIRNAME);
+      check(schunk != NULL, "32-bit: a cbytes of 2^32 for 4 chunks opens");
+      if (schunk != NULL) {
+        uint8_t *cframe = NULL;
+        bool needs_free = false;
+        int64_t len = blosc2_schunk_to_buffer(schunk, &cframe, &needs_free);
+        check(len < 0, "32-bit: copying it to memory fails instead of truncating the size");
+        if (needs_free && cframe != NULL) {
+          free(cframe);
+        }
+        blosc2_schunk_free(schunk);
+      }
+    }
+  }
 
   /* The same bounds hold for the counters of an already opened super-chunk: they can
      be near INT64_MAX (they come from the header) and must not wrap when a chunk is
@@ -260,11 +331,42 @@ int main(void) {
       if (needs_free && cframe != NULL) {
         free(cframe);
       }
+      /* The chunks must not be all zeros: a zero chunk is coded in its offset (no
+         cbytes), so it would not reach the counter check at all. */
+      const int32_t bigger = CHUNK_BYTES + 100;  /* also turns chunksize variable */
+      uint8_t *buffer = malloc(bigger);
+      for (int i = 0; i < bigger; i++) {
+        buffer[i] = (uint8_t) (i * 13 + 1);
+      }
       schunk->cbytes = INT64_MAX - 10;
-      uint8_t *buffer = calloc(1, CHUNK_BYTES);
+      int64_t nbytes_before = schunk->nbytes;
+      int32_t chunksize_before = schunk->chunksize;
+      uint8_t flags2_before = schunk->flags2;
       int64_t rc = blosc2_schunk_append_buffer(schunk, buffer, CHUNK_BYTES);
       check(rc < 0, "counters: appending a chunk to a huge cbytes fails");
-      check(schunk->nchunks == NCHUNKS, "counters: the failed append changes no counters");
+      rc = blosc2_schunk_append_buffer(schunk, buffer, bigger);
+      check(rc < 0, "counters: appending a larger chunk to a huge cbytes fails");
+      check(schunk->nchunks == NCHUNKS && schunk->nbytes == nbytes_before &&
+            schunk->cbytes == INT64_MAX - 10,
+            "counters: the failed appends change no counters");
+      check(schunk->chunksize == chunksize_before && schunk->flags2 == flags2_before,
+            "counters: the failed appends keep the chunk size and flags");
+
+      blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+      cparams.typesize = TYPESIZE;
+      cparams.nthreads = 1;
+      blosc2_context *cctx = blosc2_create_cctx(cparams);
+      uint8_t *chunk = malloc(CHUNK_BYTES + BLOSC2_MAX_OVERHEAD);
+      int csize = blosc2_compress_ctx(cctx, buffer, CHUNK_BYTES, chunk,
+                                      CHUNK_BYTES + BLOSC2_MAX_OVERHEAD);
+      blosc2_free_ctx(cctx);
+      check(csize > BLOSC2_MAX_OVERHEAD, "counters: a regular (not special) chunk to insert");
+      rc = blosc2_schunk_insert_chunk(schunk, 0, chunk, true);
+      check(rc == BLOSC2_ERROR_CHUNK_INSERT, "counters: inserting into a huge cbytes is an insert error");
+      check(schunk->nchunks == NCHUNKS && schunk->cbytes == INT64_MAX - 10 &&
+            schunk->chunksize == chunksize_before,
+            "counters: the failed insert changes nothing");
+      free(chunk);
       free(buffer);
       blosc2_schunk_free(schunk);
     }

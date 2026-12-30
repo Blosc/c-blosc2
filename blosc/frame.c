@@ -1564,25 +1564,33 @@ int get_header_info(blosc2_frame_s *frame, int32_t *header_len, int64_t *frame_l
       BLOSC_TRACE_ERROR("Negative compressed size (%" PRId64 ") in frame header.", *cbytes);
       return BLOSC2_ERROR_INVALID_HEADER;
     }
-    /* Cross-validate the compressed size against the geometry the same header declares:
-       the cbytes of a chunk is stored as an int32, so a sparse frame of *nchunks chunks
-       cannot be larger than the product, and above it the header is corrupt or crafted.
-       A sparse frame needs this check because its `cbytes` is not a position in any
-       file, so the guards that keep it from overflowing a file offset (see
-       get_coffsets() and get_coffsets_nbytes()) skip it on purpose, and it is later
-       used to size the copy of the frame (frame_fill_from_schunk()) and to accumulate
-       the super-chunk counters.  A contiguous frame is different: its `cbytes` is the
-       length of the payload, which keeps the space of the chunks that were deleted, so
-       a valid frame of few chunks can well exceed nchunks * INT32_MAX.  Its cbytes is
-       bounded against the file positions by the checks of #889 instead. */
-    if (frame->sframe) {
-      int64_t max_cbytes = 0;
-      if (!blosc2_checked_mul_i64_nonneg(*nchunks, (int64_t) INT32_MAX, &max_cbytes) ||
-          *cbytes > max_cbytes) {
-        BLOSC_TRACE_ERROR("Compressed size (%" PRId64 ") does not fit the %" PRId64
-                          " chunks declared in frame header.", *cbytes, *nchunks);
-        return BLOSC2_ERROR_INVALID_HEADER;
-      }
+  }
+  /* Cross-validate the compressed size against the geometry the same header declares:
+     the cbytes of a chunk is stored as an int32, so a sparse frame of *nchunks chunks
+     cannot be larger than the product, and above it the header is corrupt or crafted.
+     A sparse frame needs this check because its `cbytes` is not a position in any
+     file, so the guards that keep it from overflowing a file offset (see
+     get_coffsets() and get_coffsets_nbytes()) skip it on purpose, and it is later
+     used to size the copy of the frame (frame_fill_from_schunk()) and to accumulate
+     the super-chunk counters.  A contiguous frame is different: its `cbytes` is the
+     length of the payload, which keeps the space of the chunks that were deleted, so
+     a valid frame of few chunks can well exceed nchunks * INT32_MAX.  Its cbytes is
+     bounded against the file positions by the checks of #889 instead.
+     With *nchunks == 0 the bound is 0: an append would otherwise rewrite the index
+     of such a frame before frame_update_trailer() rejects its new header, and leave
+     the frame unreadable.  The exception is a header of variable-length chunks
+     (chunksize 0) with nbytes 0: the library writes it for chunks of 0 bytes, which
+     do have a compressed size, and *nchunks is 0 only because it is not counted from
+     the offsets then. */
+  int32_t header_chunksize;  // `chunksize` may be NULL
+  from_big(&header_chunksize, framep + FRAME_CHUNKSIZE, sizeof(header_chunksize));
+  if (frame->sframe && !(*nchunks == 0 && header_chunksize == 0)) {
+    int64_t max_cbytes = 0;
+    if (!blosc2_checked_mul_i64_nonneg(*nchunks, (int64_t) INT32_MAX, &max_cbytes) ||
+        *cbytes > max_cbytes) {
+      BLOSC_TRACE_ERROR("Compressed size (%" PRId64 ") does not fit the %" PRId64
+                        " chunks declared in frame header.", *cbytes, *nchunks);
+      return BLOSC2_ERROR_INVALID_HEADER;
     }
   }
 
@@ -2503,8 +2511,7 @@ static void offsets_swap_le(int64_t* offsets, int64_t nchunks) {
   }
 }
 
-static int32_t compress_offsets(const int64_t* offsets, int32_t off_nbytes, int32_t dest_nbytes,
-                                uint8_t** off_chunk);
+static int32_t compress_offsets(const int64_t* offsets, int32_t off_nbytes, uint8_t** off_chunk);
 
 /* Create a frame out of a super-chunk. */
 int64_t frame_from_schunk(blosc2_schunk *schunk, blosc2_frame_s *frame) {
@@ -2561,8 +2568,7 @@ int64_t frame_from_schunk(blosc2_schunk *schunk, blosc2_frame_s *frame) {
     goto failed;
   }
   if (nchunks > 0) {
-    off_cbytes = compress_offsets((const int64_t*)data_tmp, off_nbytes, off_nbytes + BLOSC2_MAX_OVERHEAD,
-                                  &off_chunk);
+    off_cbytes = compress_offsets((const int64_t*)data_tmp, off_nbytes, &off_chunk);
     if (off_cbytes < 0) {
       rc = off_cbytes;
       goto failed;
@@ -5076,9 +5082,15 @@ int64_t frame_fill_special(blosc2_frame_s* frame, int64_t nitems, int special_va
    (the room given can change the result, so each caller keeps its own).  The
    typesize is always that of the offsets, whatever BLOSC_TYPESIZE says.
    Returns the compressed size, or a negative value on error. */
-static int32_t compress_offsets(const int64_t* offsets, int32_t off_nbytes, int32_t dest_nbytes,
-                                uint8_t** off_chunk) {
+static int32_t compress_offsets(const int64_t* offsets, int32_t off_nbytes, uint8_t** off_chunk) {
   *off_chunk = NULL;
+  // The destination is off_nbytes + BLOSC2_MAX_OVERHEAD, which only fits an int32
+  // (and blosc2_compress_ctx() only takes the source) up to BLOSC2_MAX_BUFFERSIZE
+  if (off_nbytes < 0 || off_nbytes > BLOSC2_MAX_BUFFERSIZE) {
+    BLOSC_TRACE_ERROR("Too many chunks for the offsets representation (%d bytes).", off_nbytes);
+    return BLOSC2_ERROR_DATA;
+  }
+  int32_t dest_nbytes = off_nbytes + BLOSC2_MAX_OVERHEAD;
   blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
   cparams.splitmode = BLOSC_NEVER_SPLIT;
   cparams.typesize = sizeof(int64_t);
@@ -5208,8 +5220,10 @@ void* frame_append_chunk(blosc2_frame_s* frame, void* chunk, blosc2_schunk* schu
 
   // Get the current offsets and add one more
   int32_t off_nbytes;
-  if (nchunks < 0 || !blosc2_nchunks_to_offsets_nbytes(nchunks + 1, &off_nbytes)) {
-    // The offsets plus the room for one more have to fit in the int32 the frame stores
+  if (nchunks < 0 || !blosc2_nchunks_to_offsets_nbytes(nchunks + 1, &off_nbytes) ||
+      off_nbytes > BLOSC2_MAX_BUFFERSIZE) {
+    // The offsets plus the room for one more have to fit in the int32 the frame stores,
+    // and be small enough to compress again (see compress_offsets())
     BLOSC_TRACE_ERROR("Too many chunks for the offsets representation.");
     return NULL;
   }
@@ -5267,8 +5281,7 @@ void* frame_append_chunk(blosc2_frame_s* frame, void* chunk, blosc2_schunk* schu
 
   // Re-compress the offsets again
   uint8_t* off_chunk;
-  int32_t new_off_cbytes = compress_offsets(offsets, off_nbytes, off_nbytes + BLOSC2_MAX_OVERHEAD,
-                                            &off_chunk);
+  int32_t new_off_cbytes = compress_offsets(offsets, off_nbytes, &off_chunk);
   free(offsets);
   if (new_off_cbytes < 0) {
     return NULL;
@@ -5626,6 +5639,13 @@ static int source_read_chunk(chunk_source* s, int64_t nchunk, int32_t cbytes, ui
 static int fill_reserve(blosc2_frame_s* frame, int64_t* capacity, int64_t pos, int32_t len) {
   if (pos + len > *capacity) {
     int64_t new_capacity = (pos + len) + (pos + len) / 2;
+    if ((uint64_t) new_capacity > SIZE_MAX) {
+      new_capacity = pos + len;  // no headroom on a 32-bit build, then
+      if ((uint64_t) new_capacity > SIZE_MAX) {
+        BLOSC_TRACE_ERROR("The frame being copied does not fit in memory.");
+        return BLOSC2_ERROR_MEMORY_ALLOC;
+      }
+    }
     uint8_t* cframe = realloc(frame->cframe, (size_t)new_capacity);
     if (cframe == NULL) {
       BLOSC_TRACE_ERROR("Cannot realloc space for the frame.");
@@ -5687,6 +5707,14 @@ static int fill_from_schunk_unlocked(blosc2_frame_s* frame, blosc2_schunk* schun
       BLOSC_TRACE_ERROR("The size of the frame being copied overflows.");
       free(tally.offsets);
       return BLOSC2_ERROR_INVALID_HEADER;
+    }
+    // On a 32-bit build an int64 capacity can still exceed what realloc() takes: the cast
+    // would truncate it, and fill_reserve() would then trust the full capacity.
+    if ((uint64_t) capacity64 > SIZE_MAX) {
+      BLOSC_TRACE_ERROR("The frame being copied (%" PRId64 " bytes) does not fit in memory.",
+                        capacity64);
+      free(tally.offsets);
+      return BLOSC2_ERROR_MEMORY_ALLOC;
     }
     capacity = capacity64;
     uint8_t* cframe = realloc(frame->cframe, (size_t)capacity);
@@ -5754,8 +5782,7 @@ static int fill_from_schunk_unlocked(blosc2_frame_s* frame, blosc2_schunk* schun
   uint8_t* off_chunk = NULL;
   int32_t off_cbytes = 0;
   if (rc >= 0) {
-    off_cbytes = compress_offsets(tally.offsets, tally.off_nbytes,
-                                  tally.off_nbytes + BLOSC2_MAX_OVERHEAD, &off_chunk);
+    off_cbytes = compress_offsets(tally.offsets, tally.off_nbytes, &off_chunk);
     rc = off_cbytes;
   }
   if (rc >= 0) {
@@ -5877,8 +5904,7 @@ int64_t frame_fill_alloc(blosc2_frame_s* frame, blosc2_schunk* schunk, blosc2_sc
   uint8_t* off_chunk = NULL;
   int32_t off_cbytes = 0;
   if (rc >= 0 && nchunks > 0) {
-    off_cbytes = compress_offsets(tally.offsets, tally.off_nbytes,
-                                  tally.off_nbytes + BLOSC2_MAX_OVERHEAD, &off_chunk);
+    off_cbytes = compress_offsets(tally.offsets, tally.off_nbytes, &off_chunk);
     rc = off_cbytes;
   }
   int64_t len = header_len + tally.cbytes + off_cbytes + trailer_len;
@@ -5963,8 +5989,10 @@ void* frame_insert_chunk(blosc2_frame_s* frame, int64_t nchunk, void* chunk, blo
 
   // Get the current offsets
   int32_t off_nbytes;
-  if (nchunks < 0 || !blosc2_nchunks_to_offsets_nbytes(nchunks + 1, &off_nbytes)) {
-    // The offsets plus the room for one more have to fit in the int32 the frame stores
+  if (nchunks < 0 || !blosc2_nchunks_to_offsets_nbytes(nchunks + 1, &off_nbytes) ||
+      off_nbytes > BLOSC2_MAX_BUFFERSIZE) {
+    // The offsets plus the room for one more have to fit in the int32 the frame stores,
+    // and be small enough to compress again (see compress_offsets())
     BLOSC_TRACE_ERROR("Too many chunks for the offsets representation.");
     return NULL;
   }
@@ -6027,8 +6055,7 @@ void* frame_insert_chunk(blosc2_frame_s* frame, int64_t nchunk, void* chunk, blo
 
   // Re-compress the offsets again
   uint8_t* off_chunk;
-  int32_t new_off_cbytes = compress_offsets(offsets, off_nbytes, off_nbytes + BLOSC2_MAX_OVERHEAD,
-                                            &off_chunk);
+  int32_t new_off_cbytes = compress_offsets(offsets, off_nbytes, &off_chunk);
   free(offsets);
   if (new_off_cbytes < 0) {
     return NULL;
@@ -6482,8 +6509,7 @@ void* frame_update_chunk(blosc2_frame_s* frame, int64_t nchunk, void* chunk, blo
     }
   }
   // Re-compress the offsets again
-  int32_t new_off_cbytes = compress_offsets(offsets, off_nbytes, off_nbytes + BLOSC2_MAX_OVERHEAD,
-                                            &off_chunk);
+  int32_t new_off_cbytes = compress_offsets(offsets, off_nbytes, &off_chunk);
   free(offsets);
   offsets = NULL;
   if (new_off_cbytes < 0) {
@@ -6806,7 +6832,7 @@ static int frame_compact(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   }
   int64_t new_cbytes = cbytes - shifts[nholes];
 
-  int32_t off_cbytes = compress_offsets(offsets, off_nbytes, off_nbytes + BLOSC2_MAX_OVERHEAD, &off_chunk);
+  int32_t off_cbytes = compress_offsets(offsets, off_nbytes, &off_chunk);
   if (off_cbytes < 0) {
     rc = off_cbytes;
     goto out;
@@ -6952,8 +6978,7 @@ void* frame_delete_chunk(blosc2_frame_s* frame, int64_t nchunk, blosc2_schunk* s
   offsets[nchunks - 1] = 0;
 
   // Re-compress the offsets again: one less, in the room of the old ones
-  int32_t new_off_cbytes = compress_offsets(offsets, off_nbytes - (int32_t)sizeof(int64_t),
-                                            off_nbytes + BLOSC2_MAX_OVERHEAD, &off_chunk);
+  int32_t new_off_cbytes = compress_offsets(offsets, off_nbytes - (int32_t)sizeof(int64_t), &off_chunk);
   free(offsets);
   offsets = NULL;
   if (new_off_cbytes < 0) {
@@ -7132,8 +7157,7 @@ int frame_reorder_offsets(blosc2_frame_s* frame, const int64_t* offsets_order, b
 
   // Re-compress the offsets again
   uint8_t* off_chunk;
-  int32_t new_off_cbytes = compress_offsets(offsets, off_nbytes, off_nbytes + BLOSC2_MAX_OVERHEAD,
-                                            &off_chunk);
+  int32_t new_off_cbytes = compress_offsets(offsets, off_nbytes, &off_chunk);
   free(offsets);
   if (new_off_cbytes < 0) {
     return new_off_cbytes;

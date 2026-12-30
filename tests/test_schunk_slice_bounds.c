@@ -154,6 +154,31 @@ CUTEST_TEST_TEST(schunk_slice_bounds) {
     CUTEST_ASSERT("byte written by the slice write", check[i] == write[i]);
   }
 
+  /* A slice that ends past the stored items is refused before anything happens: the
+     index is not sized by `stop` alone, and a write does not update the chunks that
+     come before the missing ones. */
+  start = 0;
+  stop = 17;
+  chunks_idx = NULL;
+  nchunks = blosc2_get_slice_nchunks(items, &start, &stop, &chunks_idx);
+  CUTEST_ASSERT("a slice past the last item must be refused", nchunks < 0);
+  CUTEST_ASSERT("refused slice must not hand back an index array", chunks_idx == NULL);
+  start = 0;
+  stop = (int64_t) 1 << 30;  /* 2^30 chunks of 1 byte: an 8 GiB index */
+  chunks_idx = NULL;
+  nchunks = blosc2_get_slice_nchunks(schunk, &start, &stop, &chunks_idx);
+  CUTEST_ASSERT("a slice of 2^30 items over 4 must be refused", nchunks < 0);
+  CUTEST_ASSERT("refused slice must not hand back an index array", chunks_idx == NULL);
+  uint8_t past[8] = {0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7};
+  CUTEST_ASSERT("a slice write past the last item must fail",
+                blosc2_schunk_set_slice_buffer(items, 12, 20, past) < 0);
+  CUTEST_ASSERT("a slice read past the last item must fail",
+                blosc2_schunk_get_slice_buffer(items, 12, 20, past) < 0);
+  CUTEST_ASSERT("reading the last chunk after the refused write",
+                blosc2_schunk_get_slice_buffer(items, 12, 16, check) == 0);
+  CUTEST_ASSERT("the refused write left the last chunk alone",
+                check[0] == 3 && check[1] == 0 && check[2] == 0 && check[3] == 0);
+
   /* Typesize above BLOSC_MAX_TYPESIZE: chunks record a typesize of 1, and the byte
      accounting of the slice must still follow the super-chunk typesize. */
   blosc2_schunk *big = plain_schunk(1000, 2, 2000);  /* 4 items, 2 per chunk */

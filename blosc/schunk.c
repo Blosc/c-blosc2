@@ -43,7 +43,8 @@
 
 static int schunk_get_chunk_flags2(blosc2_schunk *schunk, int64_t nchunk, uint8_t *chunk_flags2);
 
-/* Byte range that the items [start, stop) of `schunk` cover, when it fits in an int64.
+/* Byte range that the items [start, stop) of `schunk` cover, when it fits in an int64
+   and inside the bytes stored in the super-chunk.
    The slice readers and writers used to compute it with plain multiplications, which
    overflowed (undefined behaviour, and a negative or wrapped length afterwards) for item
    indexes close to INT64_MAX.  Callers must have checked typesize > 0 already. */
@@ -54,6 +55,14 @@ static int slice_byte_range(const blosc2_schunk *schunk, int64_t start, int64_t 
       !blosc2_checked_mul_i64_nonneg(stop, (int64_t) schunk->typesize, &last) || last < first) {
     BLOSC_TRACE_ERROR("The slice [%" PRId64 ", %" PRId64 ") does not fit in the byte range of the "
                       "super-chunk.", start, stop);
+    return BLOSC2_ERROR_INVALID_PARAM;
+  }
+  /* Past the stored data there is nothing to read or update: the readers would fail at
+     the first missing chunk, the writers after updating the chunks before it, and the
+     chunk index would be sized by `stop` alone (8 GiB for stop = 2^30 and 1-byte chunks). */
+  if (last > schunk->nbytes) {
+    BLOSC_TRACE_ERROR("The slice [%" PRId64 ", %" PRId64 ") ends past the %" PRId64 " bytes of "
+                      "the super-chunk.", start, stop, schunk->nbytes);
     return BLOSC2_ERROR_INVALID_PARAM;
   }
   if (byte_start != NULL) {
@@ -80,7 +89,7 @@ static int schunk_counters_add_chunk(blosc2_schunk *schunk, int32_t chunk_nbytes
       !blosc2_checked_add_i64_nonneg(schunk->cbytes, chunk_cbytes, &cbytes)) {
     BLOSC_TRACE_ERROR("The sizes of the super-chunk overflow when adding a chunk of "
                       "%d bytes.", chunk_nbytes);
-    return BLOSC2_ERROR_CHUNK_APPEND;
+    return BLOSC2_ERROR_DATA;  // the callers report it as an append or an insert error
   }
   schunk->nbytes = nbytes;
   schunk->cbytes = cbytes;
@@ -1269,7 +1278,10 @@ static int64_t schunk_append_chunk_unlocked(blosc2_schunk *schunk, uint8_t *chun
                          ? (int64_t) chunk_cbytes : 0;
   int rc_counters = schunk_counters_add_chunk(schunk, chunk_nbytes, cbytes_chunk);
   if (rc_counters < 0) {
-    return rc_counters;
+    // The checks above may have set the chunk size and flags of the first chunk
+    schunk->flags2 = old_flags2;
+    schunk->chunksize = old_chunksize;
+    return BLOSC2_ERROR_CHUNK_APPEND;
   }
   schunk->current_nchunk = nchunks;
   schunk->nchunks = nchunks + 1;
@@ -1413,7 +1425,10 @@ static int64_t schunk_insert_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
                          ? (int64_t) chunk_cbytes : 0;
   int rc_counters = schunk_counters_add_chunk(schunk, chunk_nbytes, cbytes_chunk);
   if (rc_counters < 0) {
-    return rc_counters;
+    // The checks above may have set the chunk size and flags of the first chunk
+    schunk->flags2 = old_flags2;
+    schunk->chunksize = old_chunksize;
+    return BLOSC2_ERROR_CHUNK_INSERT;
   }
   schunk->current_nchunk = nchunk;
   schunk->nchunks = nchunks + 1;
