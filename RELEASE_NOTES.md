@@ -4,6 +4,10 @@ Release notes for C-Blosc2
 Changes for 4.0
 ===============
 
+* **ABI change.** The layouts of `blosc2_cparams` and `blosc2_dparams` have
+  changed. The shared library's `SOVERSION` increases from 10 to 11.
+  Rebuild applications and plugins that link against C-Blosc2.
+
 * Add the optional B2ND compute engine. Configure with
   `-DBLOSC2_BUILD_COMPUTE=ON` for MiniExpr-backed expressions, reductions,
   numerical constructors such as `b2nd_linspace()` and `b2nd_arange()`,
