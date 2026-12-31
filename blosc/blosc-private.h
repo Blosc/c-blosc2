@@ -98,10 +98,12 @@ static inline void endian_handler(bool little, void *dest, const void *pa, int s
  * Security rationale: frame metadata can be attacker-controlled, and the offsets payload
  * eventually flows into APIs that accept int32 byte lengths. This helper enforces a
  * single overflow-checked conversion so callers cannot accidentally truncate
- * nchunks * sizeof(int64_t) into a smaller signed length.
+ * nchunks * sizeof(int64_t) into a smaller signed length, and rejects counts whose
+ * payload would exceed BLOSC2_MAX_BUFFERSIZE (so that adding BLOSC2_MAX_OVERHEAD to
+ * it still fits an int32 and compress_offsets()/decompress_offsets() can handle it).
  */
 static inline bool blosc2_nchunks_to_offsets_nbytes(int64_t nchunks, int32_t *off_nbytes) {
-  const int64_t max_nchunks = INT32_MAX / (int64_t)sizeof(int64_t);
+  const int64_t max_nchunks = BLOSC2_MAX_BUFFERSIZE / (int64_t)sizeof(int64_t);
   if (nchunks < 0 || nchunks > max_nchunks) {
     return false;
   }

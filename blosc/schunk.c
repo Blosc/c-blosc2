@@ -96,6 +96,28 @@ static int schunk_counters_add_chunk(blosc2_schunk *schunk, int32_t chunk_nbytes
   return BLOSC2_ERROR_SUCCESS;
 }
 
+/* Replace the counted sizes of one chunk of `schunk` (or remove it, with new sizes
+   0), refusing to wrap or leave a negative counter.  As with appending, the old
+   counters may come from a frame header, so the deltas cannot be applied with
+   plain signed arithmetic. */
+static int schunk_counters_replace_chunk(blosc2_schunk *schunk,
+                                         int32_t old_nbytes, int64_t old_cbytes,
+                                         int32_t new_nbytes, int64_t new_cbytes) {
+  int64_t nbytes = 0;
+  int64_t cbytes = 0;
+  if (!blosc2_checked_add_i64(schunk->nbytes, (int64_t) new_nbytes - old_nbytes, &nbytes) ||
+      nbytes < 0 ||
+      !blosc2_checked_add_i64(schunk->cbytes, new_cbytes - old_cbytes, &cbytes) ||
+      cbytes < 0) {
+    BLOSC_TRACE_ERROR("The sizes of the super-chunk overflow when replacing a chunk of "
+                      "%d bytes.", old_nbytes);
+    return BLOSC2_ERROR_DATA;
+  }
+  schunk->nbytes = nbytes;
+  schunk->cbytes = cbytes;
+  return BLOSC2_ERROR_SUCCESS;
+}
+
 
 static int validate_nchunk(blosc2_schunk *schunk, int64_t nchunk, bool allow_end, const char *func_name) {
   if (nchunk < 0) {
@@ -1601,20 +1623,19 @@ static int64_t schunk_update_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
     chunk = chunk_copy;
   }
 
-  if (schunk->frame == NULL) {
-    /* Update counters */
-    schunk->nbytes += chunk_nbytes;
-    schunk->nbytes -= chunk_nbytes_old;
-    schunk->cbytes += chunk_cbytes;
-    schunk->cbytes -= chunk_cbytes_old;
-  } else {
-    // A frame codes special chunks in their offsets
-    schunk->nbytes += chunk_nbytes;
-    schunk->nbytes -= chunk_nbytes_old;
-    if (!chunk_special_in_offset(chunk, chunk_cbytes)) {
-      schunk->cbytes += chunk_cbytes;
+  // A frame codes special chunks in their offsets
+  int64_t cbytes_chunk = (frame == NULL || !chunk_special_in_offset(chunk, chunk_cbytes))
+                         ? (int64_t) chunk_cbytes : 0;
+  int rc_counters = schunk_counters_replace_chunk(schunk, chunk_nbytes_old, chunk_cbytes_old,
+                                                  chunk_nbytes, cbytes_chunk);
+  if (rc_counters < 0) {
+    if (private_copy) {
+      free(chunk);
     }
-    schunk->cbytes -= chunk_cbytes_old;
+    schunk->flags2 = old_flags2;
+    schunk->chunksize = old_chunksize;
+    schunk->current_nchunk = old_current_nchunk;
+    return BLOSC2_ERROR_CHUNK_UPDATE;
   }
 
   // Update super-chunk or frame
@@ -1684,23 +1705,16 @@ static int64_t schunk_delete_chunk_unlocked(blosc2_schunk *schunk, int64_t nchun
     BLOSC_TRACE_ERROR("%" PRId64 "chunk can not be obtained from schunk.", nchunk);
     return rc;
   }
-  schunk->current_nchunk = nchunk;
-
   blosc2_frame_s* frame = (blosc2_frame_s*)(schunk->frame);
+  int64_t cbytes_sub = (frame == NULL || frame->sframe) ? (int64_t) chunk_cbytes_old : 0;
+  int rc_counters = schunk_counters_replace_chunk(schunk, chunk_nbytes_old, cbytes_sub, 0, 0);
+  if (rc_counters < 0) {
+    return BLOSC2_ERROR_CHUNK_UPDATE;
+  }
+  schunk->current_nchunk = nchunk;
   schunk->nchunks -= 1;
   if (schunk->nchunks == 0) {
     schunk->flags2 = 0;
-  }
-  if (schunk->frame == NULL) {
-    /* Update counters */
-    schunk->nbytes -= chunk_nbytes_old;
-    schunk->cbytes -= chunk_cbytes_old;
-  } else {
-    // A frame
-    schunk->nbytes -= chunk_nbytes_old;
-    if (frame->sframe) {
-      schunk->cbytes -= chunk_cbytes_old;
-    }
   }
 
   // Update super-chunk or frame

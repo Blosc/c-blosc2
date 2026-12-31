@@ -1450,6 +1450,10 @@ int get_header_info(blosc2_frame_s *frame, int32_t *header_len, int64_t *frame_l
   }
   from_big(nbytes, framep + FRAME_NBYTES, sizeof(*nbytes));
   from_big(cbytes, framep + FRAME_CBYTES, sizeof(*cbytes));
+  if (*nbytes < 0) {
+    BLOSC_TRACE_ERROR("Negative uncompressed size (%" PRId64 ") in frame header.", *nbytes);
+    return BLOSC2_ERROR_INVALID_HEADER;
+  }
   // Validate cbytes here, at header parse time, and not only in the per-chunk checks
   // further down: the offsets chunk sits at header_len + cbytes, and every later
   // "this chunk ends before cbytes" test is only meaningful if that sum is a real
@@ -1560,14 +1564,20 @@ int get_header_info(blosc2_frame_s *frame, int32_t *header_len, int64_t *frame_l
       BLOSC_TRACE_ERROR("Invalid number of chunks in frame header.");
       return BLOSC2_ERROR_INVALID_HEADER;
     }
-    if (*cbytes < 0) {
-      BLOSC_TRACE_ERROR("Negative compressed size (%" PRId64 ") in frame header.", *cbytes);
+  }
+  /* Each chunk stores its nbytes and cbytes as an int32, so the totals cannot be
+     larger than the declared chunk count times INT32_MAX.  The product is
+     checked because both operands come from the header. */
+  if (*nbytes > 0) {
+    int64_t max_nbytes = 0;
+    if (!blosc2_checked_mul_i64_nonneg(*nchunks, (int64_t) INT32_MAX, &max_nbytes) ||
+        *nbytes > max_nbytes) {
+      BLOSC_TRACE_ERROR("Uncompressed size (%" PRId64 ") does not fit the %" PRId64
+                        " chunks declared in frame header.", *nbytes, *nchunks);
       return BLOSC2_ERROR_INVALID_HEADER;
     }
   }
-  /* Cross-validate the compressed size against the geometry the same header declares:
-     the cbytes of a chunk is stored as an int32, so a sparse frame of *nchunks chunks
-     cannot be larger than the product, and above it the header is corrupt or crafted.
+  /* Cross-validate the compressed size against the geometry the same header declares.
      A sparse frame needs this check because its `cbytes` is not a position in any
      file, so the guards that keep it from overflowing a file offset (see
      get_coffsets() and get_coffsets_nbytes()) skip it on purpose, and it is later
@@ -1578,16 +1588,21 @@ int get_header_info(blosc2_frame_s *frame, int32_t *header_len, int64_t *frame_l
      bounded against the file positions by the checks of #889 instead.
      With *nchunks == 0 the bound is 0: an append would otherwise rewrite the index
      of such a frame before frame_update_trailer() rejects its new header, and leave
-     the frame unreadable.  The exception is a header of variable-length chunks
-     (chunksize 0) with nbytes 0: the library writes it for chunks of 0 bytes, which
-     do have a compressed size, and *nchunks is 0 only because it is not counted from
-     the offsets then. */
+     the frame unreadable.  A header of variable-length chunks (chunksize 0) with
+     nbytes 0 is what the library writes for chunks of 0 bytes.  Such a frame does
+     not store an offsets chunk (*nchunks is 0 then), but the one chunk whose header
+     fits has an int32 cbytes, so allow up to INT32_MAX for it instead of 0. */
   int32_t header_chunksize;  // `chunksize` may be NULL
   from_big(&header_chunksize, framep + FRAME_CHUNKSIZE, sizeof(header_chunksize));
-  if (frame->sframe && !(*nchunks == 0 && header_chunksize == 0)) {
+  if (frame->sframe) {
     int64_t max_cbytes = 0;
-    if (!blosc2_checked_mul_i64_nonneg(*nchunks, (int64_t) INT32_MAX, &max_cbytes) ||
-        *cbytes > max_cbytes) {
+    if (*nchunks == 0 && header_chunksize == 0) {
+      max_cbytes = INT32_MAX;
+    }
+    else if (!blosc2_checked_mul_i64_nonneg(*nchunks, (int64_t) INT32_MAX, &max_cbytes)) {
+      max_cbytes = -1;
+    }
+    if (max_cbytes < 0 || *cbytes > max_cbytes) {
       BLOSC_TRACE_ERROR("Compressed size (%" PRId64 ") does not fit the %" PRId64
                         " chunks declared in frame header.", *cbytes, *nchunks);
       return BLOSC2_ERROR_INVALID_HEADER;
@@ -1979,6 +1994,7 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   // Now, deal with variable-length metalayers
   int16_t nvlmetalayers = schunk->nvlmetalayers;
   if (nvlmetalayers < 0 || nvlmetalayers > BLOSC2_MAX_METALAYERS) {
+    free(trailer);
     return -1;
   }
 
@@ -2003,8 +2019,14 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   ptrailer += sizeof(nvlmetalayers);
   current_trailer_len = (int32_t)(ptrailer - trailer);
   int32_t *offtodata = malloc(nvlmetalayers * sizeof(int32_t));
+  if (offtodata == NULL) {
+    free(trailer);
+    return -1;
+  }
   for (int nvlmetalayer = 0; nvlmetalayer < nvlmetalayers; nvlmetalayer++) {
     if (frame == NULL) {
+      free(offtodata);
+      free(trailer);
       return -1;
     }
     blosc2_metalayer *vlmetalayer = schunk->vlmetalayers[nvlmetalayer];
@@ -2014,6 +2036,7 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
     // Store the vlmetalayer
     if (name_len >= (1U << 5U)) {  // metalayer strings cannot be longer than 32 bytes
       free(offtodata);
+      free(trailer);
       return -1;
     }
     *ptrailer = (uint8_t)0xa0 + name_len;  // str
@@ -2029,11 +2052,15 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   }
   int32_t tsize2 = (int32_t)(ptrailer - trailer);
   if (tsize2 != current_trailer_len) {  // sanity check
+    free(offtodata);
+    free(trailer);
     return -1;
   }
 
   // Map size + int16 size
   if ((uint32_t) (tsize2 - tsize) >= (1U << 16U)) {
+    free(offtodata);
+    free(trailer);
     return -1;
   }
   uint16_t map_size = (uint16_t) (tsize2 - tsize);
@@ -2052,6 +2079,8 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   current_trailer_len = (int32_t)(ptrailer - trailer);
   for (int nvlmetalayer = 0; nvlmetalayer < nvlmetalayers; nvlmetalayer++) {
     if (frame == NULL) {
+      free(offtodata);
+      free(trailer);
       return -1;
     }
     blosc2_metalayer *vlmetalayer = schunk->vlmetalayers[nvlmetalayer];
@@ -2071,6 +2100,7 @@ int frame_update_trailer(blosc2_frame_s* frame, blosc2_schunk* schunk) {
   free(offtodata);
   tsize = (int32_t)(ptrailer - trailer);
   if (tsize != current_trailer_len) {  // sanity check
+    free(trailer);
     return -1;
   }
 
@@ -5078,10 +5108,9 @@ int64_t frame_fill_special(blosc2_frame_s* frame, int64_t nitems, int special_va
 
 
 /* Compress the `off_nbytes` bytes of chunk offsets of a frame into a new
-   *off_chunk of `dest_nbytes` bytes, at least off_nbytes + BLOSC2_MAX_OVERHEAD
-   (the room given can change the result, so each caller keeps its own).  The
-   typesize is always that of the offsets, whatever BLOSC_TYPESIZE says.
-   Returns the compressed size, or a negative value on error. */
+   *off_chunk of `off_nbytes + BLOSC2_MAX_OVERHEAD` bytes.  The typesize is
+   always that of the offsets, whatever BLOSC_TYPESIZE says.  Returns the
+   compressed size, or a negative value on error. */
 static int32_t compress_offsets(const int64_t* offsets, int32_t off_nbytes, uint8_t** off_chunk) {
   *off_chunk = NULL;
   // The destination is off_nbytes + BLOSC2_MAX_OVERHEAD, which only fits an int32
@@ -5220,10 +5249,8 @@ void* frame_append_chunk(blosc2_frame_s* frame, void* chunk, blosc2_schunk* schu
 
   // Get the current offsets and add one more
   int32_t off_nbytes;
-  if (nchunks < 0 || !blosc2_nchunks_to_offsets_nbytes(nchunks + 1, &off_nbytes) ||
-      off_nbytes > BLOSC2_MAX_BUFFERSIZE) {
-    // The offsets plus the room for one more have to fit in the int32 the frame stores,
-    // and be small enough to compress again (see compress_offsets())
+  if (nchunks < 0 || nchunks > INT32_MAX ||
+      !blosc2_nchunks_to_offsets_nbytes(nchunks + 1, &off_nbytes)) {
     BLOSC_TRACE_ERROR("Too many chunks for the offsets representation.");
     return NULL;
   }
@@ -5989,10 +6016,8 @@ void* frame_insert_chunk(blosc2_frame_s* frame, int64_t nchunk, void* chunk, blo
 
   // Get the current offsets
   int32_t off_nbytes;
-  if (nchunks < 0 || !blosc2_nchunks_to_offsets_nbytes(nchunks + 1, &off_nbytes) ||
-      off_nbytes > BLOSC2_MAX_BUFFERSIZE) {
-    // The offsets plus the room for one more have to fit in the int32 the frame stores,
-    // and be small enough to compress again (see compress_offsets())
+  if (nchunks < 0 || nchunks > INT32_MAX ||
+      !blosc2_nchunks_to_offsets_nbytes(nchunks + 1, &off_nbytes)) {
     BLOSC_TRACE_ERROR("Too many chunks for the offsets representation.");
     return NULL;
   }

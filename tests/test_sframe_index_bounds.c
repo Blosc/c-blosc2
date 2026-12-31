@@ -110,6 +110,40 @@ static int make_sframe(void) {
   return 0;
 }
 
+/* Create a sparse frame with two chunks of different sizes (variable chunksize) */
+static int make_variable_sframe(void) {
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.typesize = TYPESIZE;
+  cparams.nthreads = 1;
+  cparams.blocksize = CHUNK_BYTES;
+  blosc2_storage storage = BLOSC2_STORAGE_DEFAULTS;
+  storage.cparams = &cparams;
+  storage.contiguous = false;
+  storage.urlpath = (char *) DIRNAME;
+  blosc2_schunk *schunk = blosc2_schunk_new(&storage);
+  if (schunk == NULL) {
+    printf("FAIL: cannot create the variable-chunksize sparse frame\n");
+    failures++;
+    return -1;
+  }
+  uint8_t *buffer = malloc(CHUNK_BYTES + 100);
+  for (int i = 0; i < CHUNK_BYTES + 100; i++) {
+    buffer[i] = (uint8_t) (i * 11 + 3);
+  }
+  if (blosc2_schunk_append_buffer(schunk, buffer, CHUNK_BYTES) < 0 ||
+      blosc2_schunk_append_buffer(schunk, buffer, CHUNK_BYTES + 100) < 0 ||
+      schunk->chunksize != 0) {
+    printf("FAIL: cannot append variable-size chunks\n");
+    failures++;
+    free(buffer);
+    blosc2_schunk_free(schunk);
+    return -1;
+  }
+  free(buffer);
+  blosc2_schunk_free(schunk);
+  return 0;
+}
+
 /* Store `value` as `nbytes` big-endian bytes at `offset` of the frame index */
 static int patch_index(int64_t offset, int64_t value, int nbytes) {
   FILE *fp = fopen(INDEX_PATH, "r+b");
@@ -232,6 +266,25 @@ int main(void) {
 
   /* nbytes and chunksize of an index cannot overflow when checked against each other */
   expect_open_fails("nbytes close to INT64_MAX", F_NBYTES, INT64_MAX - 15, 8);
+  expect_open_fails("negative nbytes", F_NBYTES, -1, 8);
+  /* A variable-chunksize header takes its chunk count from the offsets chunk, so
+     nbytes must still fit the chunks that count declares. */
+  clean_dir();
+  if (make_variable_sframe() == 0 && patch_index(F_NBYTES, INT64_MAX - 15, 8) == 0) {
+    blosc2_schunk *schunk = blosc2_schunk_open(DIRNAME);
+    check(schunk == NULL, "variable chunksize: nbytes close to INT64_MAX is rejected");
+    if (schunk != NULL) {
+      blosc2_schunk_free(schunk);
+    }
+  }
+  clean_dir();
+  if (make_variable_sframe() == 0 && patch_index(F_NBYTES, -1, 8) == 0) {
+    blosc2_schunk *schunk = blosc2_schunk_open(DIRNAME);
+    check(schunk == NULL, "variable chunksize: negative nbytes is rejected");
+    if (schunk != NULL) {
+      blosc2_schunk_free(schunk);
+    }
+  }
   /* ... and cbytes cannot claim more than nchunks chunks can hold */
   expect_open_fails("cbytes of 2^62", F_CBYTES, (int64_t) 1 << 62, 8);
   expect_open_fails("cbytes close to INT64_MAX", F_CBYTES, INT64_MAX - 15, 8);
@@ -292,6 +345,13 @@ int main(void) {
     if (schunk != NULL) {
       blosc2_schunk_free(schunk);
     }
+    if (patch_index(F_CBYTES, (int64_t) 1 << 40, 8) == 0) {
+      schunk = blosc2_schunk_open(DIRNAME);
+      check(schunk == NULL, "0-byte chunk: a cbytes of 1 TiB is rejected too");
+      if (schunk != NULL) {
+        blosc2_schunk_free(schunk);
+      }
+    }
   }
 
   /* On a 32-bit build, a cbytes the bound allows (4 chunks of up to INT32_MAX bytes)
@@ -325,6 +385,7 @@ int main(void) {
     if (schunk != NULL) {
       uint8_t *cframe = NULL;
       bool needs_free = false;
+      int64_t cbytes_orig = schunk->cbytes;
       schunk->cbytes = INT64_MAX - 16;
       int64_t len = blosc2_schunk_to_buffer(schunk, &cframe, &needs_free);
       check(len <= 0, "counters: sizing a copy of the frame from a huge cbytes fails");
@@ -367,6 +428,31 @@ int main(void) {
             schunk->chunksize == chunksize_before,
             "counters: the failed insert changes nothing");
       free(chunk);
+
+      /* Updates replace the old chunk's sizes, so they must apply the delta through
+         checked arithmetic as well (and leave everything as it was on failure). */
+      uint32_t state = 123456789u;
+      for (int i = 0; i < bigger; i++) {
+        state = state * 1664525u + 1013904223u;
+        buffer[i] = (uint8_t) (state >> 24);
+      }
+      schunk->cbytes = cbytes_orig;
+      schunk->nbytes = INT64_MAX - 10;
+      rc = blosc2_schunk_update_buffer(schunk, 0, buffer, bigger);
+      check(rc < 0, "counters: updating a chunk to a huge nbytes fails");
+      check(schunk->nchunks == NCHUNKS && schunk->nbytes == INT64_MAX - 10 &&
+            schunk->cbytes == cbytes_orig && schunk->chunksize == chunksize_before &&
+            schunk->flags2 == flags2_before,
+            "counters: the failed update changes no counters or chunk size");
+      schunk->nbytes = nbytes_before;
+      schunk->cbytes = INT64_MAX - 1;
+      rc = blosc2_schunk_update_buffer(schunk, 0, buffer, bigger);
+      check(rc < 0, "counters: updating a chunk to a huge cbytes fails");
+      check(schunk->nchunks == NCHUNKS && schunk->nbytes == nbytes_before &&
+            schunk->cbytes == INT64_MAX - 1 && schunk->chunksize == chunksize_before &&
+            schunk->flags2 == flags2_before,
+            "counters: the failed update with a huge cbytes changes nothing");
+
       free(buffer);
       blosc2_schunk_free(schunk);
     }
