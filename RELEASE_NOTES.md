@@ -1,8 +1,8 @@
 Release notes for C-Blosc2
 ==========================
 
-Changes from 3.10.1 to 4.0.0.alpha1
-===================================
+Changes from 3.x to 4.0.0.alpha1
+================================
 
 This first 4.0 alpha is a source release for testing. The 3.x series
 remains the stable line. The new APIs and formats may change during
