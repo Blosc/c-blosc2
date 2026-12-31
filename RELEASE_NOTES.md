@@ -1,6 +1,11 @@
 Release notes for C-Blosc2
 ==========================
 
+Changes from 4.0.0.alpha1 to 4.0.0.alpha2
+=========================================
+
+#XXX version-specific blurb XXX#
+
 Changes from 3.x to 4.0.0.alpha1
 ================================
 

@@ -18,8 +18,8 @@ applications with 4.0. We continue to maintain 3.x as the stable series.
 
 ## Trying the alpha
 
-[Download the source](https://github.com/Blosc/c-blosc2/archive/refs/tags/v4.0.0.alpha1.tar.gz)
-and read the [release notes](https://github.com/Blosc/c-blosc2/blob/v4.0.0.alpha1/RELEASE_NOTES.md).
+[Download the source](https://codeberg.org/Blosc/c-blosc2/archive/v4.0.0.alpha1.tar.gz)
+and read the [release notes](https://codeberg.org/Blosc/c-blosc2/src/tag/v4.0.0.alpha1/RELEASE_NOTES.md).
 This alpha is available as source only.
 
 The shared library ABI has changed. Rebuild applications and plugins
@@ -29,7 +29,7 @@ leave secondary compression and block wrapping disabled.
 We especially welcome feedback on reading existing 3.x data, integrating
 the new store APIs and using the optional compute engine. Please share
 your experience on the [Blosc mailing list](https://groups.google.com/g/blosc)
-or [open an issue](https://github.com/Blosc/c-blosc2/issues).
+or [open an issue](https://codeberg.org/Blosc/c-blosc2/issues).
 
 Enjoy Data!
 
