@@ -86,7 +86,7 @@ extern "C" {
 #define BLOSC2_VERSION_RELEASE  0  /* for tweaks, bug-fixes, or development */
 
 #define BLOSC2_VERSION_STRING   "4.0.0.alpha1"  /* string version.  Sync with above! */
-#define BLOSC2_VERSION_DATE     "$Date:: 2026-11-24 #$"    /* date version year-month-day */
+#define BLOSC2_VERSION_DATE     "$Date:: 2026-12-31 #$"    /* date version year-month-day */
 
 
 /* Tracing macros */
@@ -1804,7 +1804,10 @@ BLOSC_EXPORT int blosc2_vlblock_get_nbytes_ctx(blosc2_context* context,
 /**
  * @brief Decompress one VL block into a caller-owned buffer.
  *
- * Parameters have the same meaning as #blosc2_vlblock_get_nbytes_ctx.
+ * @param context Decompression context associated with the owning SChunk for lazy reads.
+ * @param src Compressed or lazy VL chunk.
+ * @param srcsize Actual buffer length in bytes, as in #blosc2_vlblock_get_nbytes_ctx.
+ * @param nblock Zero-based block index.
  * @param dest Caller-provided output buffer, which must not overlap src.
  * @param destsize Capacity of dest in bytes.
  * @return Bytes decompressed, or a negative error code. An insufficient

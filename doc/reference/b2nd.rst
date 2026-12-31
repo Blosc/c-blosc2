@@ -43,11 +43,16 @@ Constructors
 .. doxygenfunction:: b2nd_zeros
 .. doxygenfunction:: b2nd_nans
 .. doxygenfunction:: b2nd_full
+.. doxygenfunction:: b2nd_repeat_bytes
 .. doxygenfunction:: b2nd_linspace
 .. doxygenfunction:: b2nd_arange
+.. doxygenfunction:: b2nd_affine
+.. doxygenfunction:: b2nd_integer_affine
+.. doxygenfunction:: b2nd_eye
+.. doxygenfunction:: b2nd_diagonal
 
 Floating-point sequence constructors
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``b2nd_linspace(ctx, &array, start, stop, endpoint)`` uses the product of the
 context's shape as its sample count. ``b2nd_arange(ctx, &array, start, stop,
@@ -119,6 +124,22 @@ Slicing
 .. doxygenfunction:: b2nd_squeeze
 .. doxygenfunction:: b2nd_squeeze_index
 
+Field readers and row selection
++++++++++++++++++++++++++++++++
+
+Open a reader to reuse decoded chunks across requests for one field.
+Release the reader before freeing the source array.
+
+.. doxygenfunction:: b2nd_field_reader_open
+.. doxygenfunction:: b2nd_field_reader_read
+.. doxygenfunction:: b2nd_field_reader_read_contiguous
+.. doxygenfunction:: b2nd_field_reader_select
+.. doxygenfunction:: b2nd_field_reader_decodes
+.. doxygenfunction:: b2nd_field_reader_cache_bytes
+.. doxygenfunction:: b2nd_field_reader_metadata_bytes
+.. doxygenfunction:: b2nd_field_reader_free
+.. doxygenfunction:: b2nd_take_rows
+
 
 Utils
 +++++
@@ -159,6 +180,89 @@ planning returns ``B2ND_EXEC_ERR_UNSUPPORTED``.
 Applications can include `b2nd_exec.h` and prepare, schedule and run a mean or
 ordered scan with `b2nd_plan_from_graph`, `b2nd_schedule_create` and
 `b2nd_execute`. The inputs can be resident views or compressed arrays.
+
+Availability and API revisions
+++++++++++++++++++++++++++++++
+
+.. doxygenfunction:: b2nd_exec_available
+.. doxygenfunction:: b2nd_exec_mean_api
+.. doxygenfunction:: b2nd_exec_complex_reductions_api
+
+Plans and schedules
++++++++++++++++++++
+
+.. doxygenfunction:: b2nd_plan_from_expr
+.. doxygenfunction:: b2nd_plan_from_graph
+.. doxygenfunction:: b2nd_plan_compose
+.. doxygenfunction:: b2nd_plan_describe
+.. doxygenfunction:: b2nd_plan_describe_stage
+.. doxygenfunction:: b2nd_plan_free
+.. doxygenfunction:: b2nd_schedule_create
+.. doxygenfunction:: b2nd_schedule_describe
+.. doxygenfunction:: b2nd_schedule_describe_stage
+.. doxygenfunction:: b2nd_schedule_admit
+.. doxygenfunction:: b2nd_schedule_free
+
+Evaluation
+++++++++++
+
+.. doxygenfunction:: b2nd_execute
+.. doxygenfunction:: b2nd_eval
+.. doxygenfunction:: b2nd_eval_into
+.. doxygenfunction:: b2nd_eval_extended
+.. doxygenfunction:: b2nd_norm
+
+MiniExpr kernels
+++++++++++++++++
+
+Include ``b2nd_exec_kernel.h`` in compute builds to work with prepared
+MiniExpr kernels directly.
+
+.. doxygenfunction:: b2nd_generate
+.. doxygenfunction:: b2nd_generate_flat
+.. doxygenfunction:: b2nd_plan_from_kernel
+.. doxygenfunction:: b2nd_plan_borrow_map_kernel
+
+Views and projections
++++++++++++++++++++++
+
+.. doxygenfunction:: b2nd_bind_views
+.. doxygenfunction:: b2nd_bind_partitions
+.. doxygenfunction:: b2nd_release_views
+.. doxygenfunction:: b2nd_store_view
+.. doxygenfunction:: b2nd_cast_view
+.. doxygenfunction:: b2nd_pack_float16
+.. doxygenfunction:: b2nd_project_rows
+
+Selection and masks
++++++++++++++++++++
+
+.. doxygenfunction:: b2nd_select
+.. doxygenfunction:: b2nd_select_fields
+.. doxygenfunction:: b2nd_select_views
+.. doxygenfunction:: b2nd_select_extended
+.. doxygenfunction:: b2nd_candidate_segments
+.. doxygenfunction:: b2nd_mask_positions
+.. doxygenfunction:: b2nd_mark_rows
+
+Ordering and indexes
+++++++++++++++++++++
+
+.. doxygenfunction:: b2nd_argsort
+.. doxygenfunction:: b2nd_argsort_extended_available
+.. doxygenfunction:: b2nd_argsort_subset
+.. doxygenfunction:: b2nd_argsort_records
+.. doxygenfunction:: b2nd_argsort_views
+.. doxygenfunction:: b2nd_argsort_rows
+.. doxygenfunction:: b2nd_argsort_rows_by
+.. doxygenfunction:: b2nd_argsort_indexed
+.. doxygenfunction:: b2nd_order_run
+.. doxygenfunction:: b2nd_merge_index_runs
+.. doxygenfunction:: b2nd_index_quantize
+.. doxygenfunction:: b2nd_index_lookup
+.. doxygenfunction:: b2nd_index_free
+.. doxygenfunction:: b2nd_summarize
+.. doxygenfunction:: b2nd_summary_candidates
 
 Integer-accumulator means
 +++++++++++++++++++++++++
@@ -252,6 +356,8 @@ operands of rank two or higher. Leading axes broadcast. Products and sums
 wrap at the dtype width. The kernel reads bounded tiles and accumulates each
 output tile before writing it. The caller supplies distinct output storage.
 
+.. doxygenfunction:: b2nd_matmul_integer
+
 `b2nd_random_pcg64` writes float32 or float64 uniform samples into an existing
 array. Pass the four input words per logical chunk in C order. The generator
 starts each chunk from its own state and increment. The sequence uses high
@@ -262,6 +368,36 @@ for a float, with the low half consumed first.
 order. It can count all live rows or count rows with a non-NaN float value.
 An optional Boolean array supplies row validity. The arrays can have
 different chunk grids.
+
+Random sampling and permutations
+++++++++++++++++++++++++++++++++
+
+.. doxygenfunction:: b2nd_random_pcg64
+.. doxygenfunction:: b2nd_random_sample
+.. doxygenfunction:: b2nd_random_check
+.. doxygenfunction:: b2nd_random_generate
+.. doxygenfunction:: b2nd_random_shuffle
+.. doxygenfunction:: b2nd_random_permute
+.. doxygenfunction:: b2nd_sample_rows
+
+Grouping and membership
++++++++++++++++++++++++
+
+.. doxygenfunction:: b2nd_group_counts
+.. doxygenfunction:: b2nd_group_sum_mean
+.. doxygenfunction:: b2nd_group_reduce
+.. doxygenfunction:: b2nd_group_free
+.. doxygenfunction:: b2nd_isin
+
+Text and UTF-8 dictionaries
++++++++++++++++++++++++++++
+
+.. doxygenfunction:: b2nd_bind_text
+.. doxygenfunction:: b2nd_compare_utf8
+.. doxygenfunction:: b2nd_eval_utf8
+.. doxygenfunction:: b2nd_unpack_utf8
+.. doxygenfunction:: b2nd_factorize_utf8
+.. doxygenfunction:: b2nd_utf8_dict_free
 
 
 Floating matrix products
@@ -345,3 +481,46 @@ bound scaled by input precision, contraction length and summed product
 magnitudes. The standalone client covers both precisions, both GEMV directions,
 resident/compressed combinations, independent padded grids, limited cache
 budgets, worker limits, frame storage and empty dimensions.
+
+Matrix products and contractions
+++++++++++++++++++++++++++++++++
+
+.. doxygenfunction:: b2nd_matmul_float
+.. doxygenfunction:: b2nd_matmul_float_views
+.. doxygenfunction:: b2nd_contract
+
+BF16 operations
++++++++++++++++
+
+.. doxygenfunction:: b2nd_has_bfdot
+.. doxygenfunction:: b2nd_gemv_bf16
+.. doxygenfunction:: b2nd_matmul_bf16_views
+.. doxygenfunction:: b2nd_tensordot_bf16
+.. doxygenfunction:: b2nd_bf16_to_float
+.. doxygenfunction:: b2nd_float_to_bf16
+
+Backend selection
++++++++++++++++++
+
+Configure the backend before starting any matrix products.  Keep it fixed
+while operations are running.
+
+.. doxygenfunction:: b2nd_has_accelerate
+.. doxygenfunction:: b2nd_has_cblas
+.. doxygenfunction:: b2nd_clear_cblas_candidates
+.. doxygenfunction:: b2nd_add_cblas_candidate
+.. doxygenfunction:: b2nd_init_cblas
+.. doxygenfunction:: b2nd_set_matmul_backend
+.. doxygenfunction:: b2nd_get_matmul_backend
+.. doxygenfunction:: b2nd_get_selected_matmul_backend
+.. doxygenfunction:: b2nd_get_matmul_backend_name
+.. doxygenfunction:: b2nd_get_selected_matmul_backend_name
+.. doxygenfunction:: b2nd_get_loaded_cblas_path
+
+Direct matrix multiplication
+++++++++++++++++++++++++++++
+
+.. doxygenfunction:: b2nd_gemm_accelerate_f32
+.. doxygenfunction:: b2nd_gemm_accelerate_f64
+.. doxygenfunction:: b2nd_gemm_cblas_f32
+.. doxygenfunction:: b2nd_gemm_cblas_f64

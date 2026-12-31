@@ -52,3 +52,4 @@ using the global lock.
 .. doxygenfunction:: blosc2_get_blosc2_dparams_defaults
 
 .. doxygenfunction:: blosc2_error_string
+.. doxygenfunction:: print_error

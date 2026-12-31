@@ -1,1 +1,1 @@
-.. include:: ../../README_EXTENSION_FILENAMES.rst
+.. include:: ../../specs/README_EXTENSION_FILENAMES.rst

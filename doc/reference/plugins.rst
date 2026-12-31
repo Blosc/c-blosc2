@@ -54,3 +54,31 @@ IO backends
 .. doxygenfunction:: blosc2_register_io_cb
 
 .. doxygenfunction:: blosc2_get_io_cb
+
+Standard file callbacks
++++++++++++++++++++++++
+
+The default file backend uses these callbacks for streams opened through
+``blosc2_io``.  The read and write positions are byte offsets in the file.
+
+.. doxygenfunction:: blosc2_stdio_open
+.. doxygenfunction:: blosc2_stdio_size
+.. doxygenfunction:: blosc2_stdio_read
+.. doxygenfunction:: blosc2_stdio_write
+.. doxygenfunction:: blosc2_stdio_truncate
+.. doxygenfunction:: blosc2_stdio_close
+.. doxygenfunction:: blosc2_stdio_destroy
+
+Memory-mapped file callbacks
+++++++++++++++++++++++++++++
+
+Use the memory-mapped backend with ``blosc2_stdio_mmap`` parameters.
+Keep the mapping alive while accessing data borrowed from the file.
+
+.. doxygenfunction:: blosc2_stdio_mmap_open
+.. doxygenfunction:: blosc2_stdio_mmap_size
+.. doxygenfunction:: blosc2_stdio_mmap_read
+.. doxygenfunction:: blosc2_stdio_mmap_write
+.. doxygenfunction:: blosc2_stdio_mmap_truncate
+.. doxygenfunction:: blosc2_stdio_mmap_close
+.. doxygenfunction:: blosc2_stdio_mmap_destroy

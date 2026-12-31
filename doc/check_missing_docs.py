@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check that all public functions in blosc2.h and b2nd.h appear in the docs.
+"""Check that all public functions in the installed headers appear in the docs.
 
-Compares BLOSC_EXPORT / static inline declarations in the public headers
+Compares exported and inline declarations in the public headers
 against doxygenfunction directives in doc/reference/*.rst.
 
 Exit 0 if all are covered, 1 with a report otherwise.
@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-HEADERS = [ROOT / "include" / "blosc2.h", ROOT / "include" / "b2nd.h"]
+HEADERS = sorted((ROOT / "include").rglob("*.h"))
 RST_DIR = ROOT / "doc" / "reference"
 
 # Functions that are deliberately excluded from the reference docs
@@ -32,8 +32,9 @@ def parse_header_functions(path: Path) -> set[str]:
     text = path.read_text()
     funcs: set[str] = set()
     for m in re.finditer(
-        r"(?:BLOSC_EXPORT|static inline)\s+(?:const\s+)?\w+\s*\*?\s+(\w+)\s*\(",
+        r"^(?:BLOSC_EXPORT|BLOSC2_ALWAYS_INLINE|static inline)\s+[\w\s*]+?\b(\w+)\s*\(",
         text,
+        re.MULTILINE,
     ):
         funcs.add(m.group(1))
     return funcs

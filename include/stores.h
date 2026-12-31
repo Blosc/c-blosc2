@@ -1129,6 +1129,8 @@ BLOSC_EXPORT bool blosc2_tree_store_contains_key(const blosc2_tree_store* tstore
 /**
  * @brief Retrieve the value at key, relative to the handle's root.
  *
+ * @param tstore TreeStore or subtree view to read.
+ * @param key Path to the value.
  * @param value Output value. Release successful results with
  * blosc2_store_value_free(); needs_free distinguishes owned from borrowed data.
  * @return BLOSC2_ERROR_SUCCESS, BLOSC2_ERROR_NOT_FOUND for a missing value or
@@ -1242,6 +1244,7 @@ BLOSC_EXPORT blosc2_store_open_mode blosc2_tree_store_get_open_mode(const blosc2
 /**
  * @brief Serialize a sparse memory owner to a newly allocated ZIP buffer.
  *
+ * @param tstore In-memory TreeStore to serialize.
  * @param pbuffer Output buffer; the caller must free() it.
  * @param psize Output size in bytes.
  * @return BLOSC2_ERROR_SUCCESS on success, or a negative error code.
@@ -1254,6 +1257,7 @@ BLOSC_EXPORT int blosc2_tree_store_to_buffer(const blosc2_tree_store* tstore, vo
 /**
  * @brief Export a TreeStore to a new B2Z archive.
  *
+ * @param tstore TreeStore or subtree view to export.
  * @param destination_urlpath A new path ending in .b2z.
  * Supports memory owners and conversion between B2D and B2Z.
  * Views export only their visible values, with the view prefix rebased to '/'.
@@ -1296,6 +1300,8 @@ BLOSC_EXPORT int blosc2_tree_store_from_buffer(blosc2_tree_store** tstore, void*
  * @brief List direct child paths under prefix, including implicit groups.
  *
  * Paths returned by a view are relative to that view's root, not to prefix.
+ * @param tstore TreeStore or subtree view to query.
+ * @param prefix Path of the parent node.
  * @param node_names Output array of allocated NUL-terminated paths. The caller
  * must free() each string and then the array. Ordering is not guaranteed.
  * @param size Number of returned paths.
@@ -1317,6 +1323,8 @@ BLOSC_EXPORT int blosc2_tree_store_get_descendants(const blosc2_tree_store* tsto
 /**
  * @brief Create a mutable borrowed view. The owner must outlive all its views.
  *
+ * @param tstore TreeStore or subtree view to borrow from.
+ * @param prefix Path to the new view's root.
  * @param subtree Output handle; release with blosc2_tree_store_free().
  * The prefix is relative to the current view, even when it starts with '/'.
  * It need not exist. Freeing or closing a view does not free or close its owner.
@@ -1352,6 +1360,7 @@ BLOSC_EXPORT int blosc2_tree_store_member_window(blosc2_tree_store* tstore, cons
 /**
  * @brief Create a walker over the indexed trie under root.
  *
+ * @param tstore TreeStore or subtree view to traverse.
  * @param root Start path, relative to the handle's root.
  * @param topdown true for pre-order, false for post-order.
  * @return Walker to free with blosc2_tree_store_walker_free(), or NULL on error.
@@ -1384,6 +1393,7 @@ BLOSC_EXPORT const uint8_t* blosc2_tree_store_walker_get_current_path(const blos
 
 /**
  * @brief Get the current node's direct child group names (not full paths).
+ * @param walker Walker positioned on the parent node.
  * @param size Output number of names; must be non-NULL.
  * @return Borrowed array of borrowed strings. NULL is valid when size is zero.
  * Valid after successful next(), until the next advance or walker destruction.

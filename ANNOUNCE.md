@@ -1,62 +1,36 @@
-# Announcing C-Blosc2 3.10.1
-A fast, compressed, and persistent binary data store library for C.
+# Announcing C-Blosc2 4.0.0.alpha1
+
+We are pleased to share the first alpha of C-Blosc2 4.0. This
+release is for developers who want to try the new C APIs and test their
+applications with 4.0. We continue to maintain 3.x as the stable series.
 
 ## What is new?
 
-C-Blosc2 3.10.1 is a maintenance and bug-fix release improving tiled B2ND
-write performance with Blizz, fixing alignment and memory-safety bugs, and
-improving `pkg-config` support for static builds:
+- **Native stores.** Organize compressed data as key/value pairs or a
+  hierarchy of groups and leaves. EmbedStore, DictStore and TreeStore are
+  now available from C through `stores.h`.
+- **Computing on compressed arrays.** Configure CMake with
+  `-DBLOSC2_BUILD_COMPUTE=ON` to try expressions, reductions, grouping,
+  random sampling and matrix products. The default build keeps the focus
+  on compression and storage.
+- **Optional second compression pass.** Try a second codec on the output
+  of the first. C-Blosc2 keeps the result only when the whole chunk shrinks.
 
-- **Parallel Blizz block assembly for tiled B2ND writes**: tiled B2ND writes
-  using Blizz (including large partial updates) now assemble blocks in
-  parallel with no change to the stored format.
-- **Strict-alignment fix for lazychunk trailers** (#910): use `memcpy` when
-  writing lazychunk trailer fields in `frame_get_lazychunk()`, fixing
-  `SIGBUS` crashes on strict-alignment RISC-V systems.
-- **Use-after-free fix in `ndcell` and `ndmean` filters** (#911): log invalid
-  `blockshape` diagnostics before freeing the buffer.
-- **Static `pkg-config` metadata in `blosc2.pc`** (#902): populate private
-  static link dependencies when `BUILD_STATIC=ON` and use `libblosc2` for
-  MSVC static-only builds.
+## Trying the alpha
 
-There are no public API, ABI, or on-disk format changes in this release.
+[Download the source](https://github.com/Blosc/c-blosc2/archive/refs/tags/v4.0.0.alpha1.tar.gz)
+and read the [release notes](https://github.com/Blosc/c-blosc2/blob/v4.0.0.alpha1/RELEASE_NOTES.md).
+This alpha is available as source only.
 
-Thanks to our external contributors **Billy Robert O'Neal III**
-(@BillyONeal), **SunBlack** (@SunBlack), **carlos** (@carlosqwqqwq), and
-@requirebuzz.
+The shared library ABI has changed. Rebuild applications and plugins
+against the 4.0 headers and library. To share data with 3.x readers,
+leave secondary compression and block wrapping disabled.
 
-For more info, see the release notes in:
-
-https://github.com/Blosc/c-blosc2/blob/main/RELEASE_NOTES.md
-
-## What is it?
-
-Blosc2 is a high-performance data container optimized for binary data.
-Blosc2 is the next generation of Blosc, an
-[award-winning library](https://www.blosc.org/posts/prize-push-Blosc2)
-that has been around for almost two decades trying to make things lighter :-)
-
-Blosc2 expands the capabilities of Blosc by providing a higher level
-container that is able to store many chunks on it (hence the super-chunk name).
-It supports storing data on both memory and disk using the same API.
-Also, it adds more compressors and filters.
-
-## Download sources
-
-The github repository is over here:
-
-https://github.com/Blosc/c-blosc2
-
-Blosc is distributed using the BSD license, see LICENSE.txt
-for details.
-
-## Mailing list
-
-There is an official Blosc mailing list at:
-
-blosc@googlegroups.com
-https://groups.google.com/g/blosc
-
+We especially welcome feedback on reading existing 3.x data, integrating
+the new store APIs and using the optional compute engine. Please share
+your experience on the [Blosc mailing list](https://groups.google.com/g/blosc)
+or [open an issue](https://github.com/Blosc/c-blosc2/issues).
 
 Enjoy Data!
-- The Blosc Development Team
+
+The Blosc Development Team

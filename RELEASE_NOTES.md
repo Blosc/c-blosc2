@@ -1,31 +1,49 @@
 Release notes for C-Blosc2
 ==========================
 
-Changes for 4.0
-===============
+Changes from 3.10.1 to 4.0.0.alpha1
+===================================
+
+This first 4.0 alpha is a source release for testing. The 3.x series
+remains the stable line. The new APIs and formats may change during
+the alpha cycle.
 
 * **ABI change.** The layouts of `blosc2_cparams` and `blosc2_dparams` have
   changed. The shared library's `SOVERSION` increases from 10 to 11.
-  Rebuild applications and plugins that link against C-Blosc2.
+  Rebuild applications and plugins against the 4.0 headers and library.
+  Start with `BLOSC2_CPARAMS_DEFAULTS` and `BLOSC2_DPARAMS_DEFAULTS` when
+  setting individual options.
 
-* Add the optional B2ND compute engine. Configure with
-  `-DBLOSC2_BUILD_COMPUTE=ON` for MiniExpr-backed expressions, reductions,
-  numerical constructors such as `b2nd_linspace()` and `b2nd_arange()`,
+* **Native stores.** Use `stores.h` to keep key/value pairs in a super-chunk
+  with EmbedStore, manage a flat dictionary with DictStore or traverse a
+  hierarchy with TreeStore. DictStore and TreeStore support memory,
+  `.b2d` directories and `.b2z` archives. TreeStore also provides borrowed
+  subtree views and a walker for visiting groups and leaves.
+
+* **Optional B2ND compute engine.** Configure with `-DBLOSC2_BUILD_COMPUTE=ON`
+  for MiniExpr-backed expressions, reductions, numerical constructors,
   random sampling, grouping and matrix products. Standalone builds default
   to compression and storage. Check `BLOSC2_HAVE_COMPUTE` in `b2nd.h` or
   call `b2nd_exec_available()` at runtime.
 
-* Compute builds also expose bounded readers for sliced arrays and fields,
-  stable ordering, grouped reductions, UTF-8 comparison and membership,
-  PCG64 distributions, norms and general contractions. The installed
-  `b2nd.h`, `b2nd_exec.h` and `b2nd_matmul.h` headers describe the C APIs.
-  The execution API version is 2. Rebuild consumers of the experimental
-  compute headers together with the library.
+* **Array operations.** Read selected fields and rows, sort values stably,
+  compare UTF-8 data and run grouped reductions. Compute builds support
+  PCG64 distributions, norms, matrix products and general contractions.
+  The execution API in `b2nd_exec.h` is at revision 2. See the
+  [developer notes](README_DEVELOPERS.md) for MiniExpr, BLAS and
+  experimental Metal build options.
 
-Changes from 3.10.1 to 3.10.2
-=============================
+* **Secondary compression and wrapping.** Set `blosc2_cparams.second_codec`
+  to try a second compression pass with BloscLZ, LZ4, LZ4HC, zlib or Zstd.
+  The writer keeps the second pass only when it reduces the whole chunk.
+  Registered outer codecs can also wrap regular and variable-length blocks.
 
-#XXX version-specific blurb XXX#
+* **File compatibility.** The 4.0 reader supports existing 3.x chunks and
+  frames. Chunks that use secondary compression or wrapping require chunk
+  format v7 and their frames require frame format v4. Keep both options
+  disabled when writing data for 3.x readers. See the
+  [chunk](specs/README_CHUNK_FORMAT.rst) and
+  [frame](specs/README_CFRAME_FORMAT.rst) specifications.
 
 Changes from 3.10.0 to 3.10.1
 =============================

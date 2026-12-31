@@ -55,6 +55,11 @@ Values
 .. doxygenstruct:: blosc2_store_value
    :members:
 
+Use these helpers to set the value's tag, pointers and ownership flag.
+The setters store the supplied pointers without copying the data.
+
+.. doxygenfunction:: blosc2_store_value_set_schunk
+.. doxygenfunction:: blosc2_store_value_set_remote
 .. doxygenfunction:: blosc2_store_value_free
 
 .. doxygenenumvalue:: BLOSC2_STORE_VALUE_SCHUNK
@@ -154,6 +159,8 @@ EmbedStore
 .. doxygendefine:: BLOSC2_EMBED_STORE_DEFAULT_BLOCKSIZE
 
 .. doxygenfunction:: blosc2_embed_store_new
+
+.. doxygenfunction:: blosc2_embed_store_flush
 
 .. doxygenfunction:: blosc2_embed_store_free
 
@@ -368,6 +375,8 @@ Store API
 .. doxygenfunction:: blosc2_tree_store_from_buffer
 
 .. doxygenfunction:: blosc2_tree_store_get_length
+
+.. doxygenfunction:: blosc2_tree_store_get_open_mode
 
 .. doxygenfunction:: blosc2_tree_store_member_window
 

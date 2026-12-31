@@ -1,1 +1,1 @@
-.. include:: ../../README_SFRAME_FORMAT.rst
+.. include:: ../../specs/README_SFRAME_FORMAT.rst
