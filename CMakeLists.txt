@@ -180,6 +180,7 @@ if(ENABLE_SANITIZERS)
     endif()
     message(STATUS "Enabling ASan and UBSan")
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=undefined")
+    add_link_options(-fsanitize=address,undefined)
 endif()
 
 if(BUILD_PLUGINS AND BUILD_LITE)
