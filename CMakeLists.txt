@@ -39,6 +39,7 @@
 #       set WITH_OPTIM when building the fetched zlib-ng library; setting OFF is useful for wasm32 targets
 #   ENABLE_SANITIZERS: default OFF
 #       enable ASan and UBSan with alignment checks excluded
+#       (ENABLE_ASAN is a deprecated alias for ENABLE_SANITIZERS)
 #   PREFER_EXTERNAL_LZ4: default OFF
 #       when found, use the installed LZ4 libs instead of fetching upstream sources
 #   PREFER_EXTERNAL_ZLIB: default OFF
@@ -140,6 +141,11 @@ option(WITH_ZLIB_OPTIM
 option(ENABLE_SANITIZERS
     "Enable AddressSanitizer (ASan) and UndefinedBehaviorSanitizer (UBSan), excluding alignment checks" OFF)
 
+if(ENABLE_ASAN)
+    message(WARNING "ENABLE_ASAN is deprecated; use ENABLE_SANITIZERS=ON instead.")
+    set(ENABLE_SANITIZERS ON)
+endif()
+
 set(BLOSC_DEPENDENCY_MODE "BUNDLED" CACHE STRING
     "Dependency resolution mode: BUNDLED uses fetched dependencies, EXTERNAL requires system dependencies, AUTO tries system dependencies before fetching.")
 set_property(CACHE BLOSC_DEPENDENCY_MODE PROPERTY STRINGS BUNDLED EXTERNAL AUTO)
@@ -174,13 +180,32 @@ if(MINGW)
     endif()
 endif()
 
+set(BLOSC_SANITIZER_COMPILE_OPTIONS)
+set(BLOSC_SANITIZER_LINK_OPTIONS)
 if(ENABLE_SANITIZERS)
     if(MSVC)
         message(FATAL_ERROR "ENABLE_SANITIZERS requires a compiler supporting GNU-style ASan and UBSan flags; MSVC is not supported.")
     endif()
+    include(CheckCSourceCompiles)
+    set(BLOSC_SAVED_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS}")
+    set(BLOSC_SAVED_REQUIRED_LINK_OPTIONS "${CMAKE_REQUIRED_LINK_OPTIONS}")
+    set(CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS} -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=undefined")
+    set(CMAKE_REQUIRED_LINK_OPTIONS ${CMAKE_REQUIRED_LINK_OPTIONS} -fsanitize=address,undefined)
+    check_c_source_compiles("int main(void) { return 0; }" BLOSC_CC_SUPPORTS_SANITIZERS)
+    set(CMAKE_REQUIRED_FLAGS "${BLOSC_SAVED_REQUIRED_FLAGS}")
+    set(CMAKE_REQUIRED_LINK_OPTIONS "${BLOSC_SAVED_REQUIRED_LINK_OPTIONS}")
+    unset(BLOSC_SAVED_REQUIRED_FLAGS)
+    unset(BLOSC_SAVED_REQUIRED_LINK_OPTIONS)
+    if(NOT BLOSC_CC_SUPPORTS_SANITIZERS)
+        message(FATAL_ERROR "ENABLE_SANITIZERS requires a compiler supporting GNU-style ASan and UBSan flags.")
+    endif()
     message(STATUS "Enabling ASan and UBSan")
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=undefined")
-    add_link_options(-fsanitize=address,undefined)
+    # Keep sanitizer flags out of global CMAKE_C_FLAGS/add_link_options: they are
+    # applied only to Blosc targets after fetched dependencies are configured.
+    list(APPEND BLOSC_SANITIZER_COMPILE_OPTIONS
+        -g -fno-omit-frame-pointer -fsanitize=address,undefined
+        -fno-sanitize=alignment -fno-sanitize-recover=undefined)
+    list(APPEND BLOSC_SANITIZER_LINK_OPTIONS -fsanitize=address,undefined)
 endif()
 
 if(BUILD_PLUGINS AND BUILD_LITE)
@@ -806,6 +831,61 @@ endif()
 
 if(BUILD_EXAMPLES)
     add_subdirectory(examples)
+endif()
+
+if(ENABLE_SANITIZERS)
+    # Apply the sanitizer flags only to Blosc targets, not to fetched third-party
+    # dependencies (bundled lz4, zstd, zlib-ng and zfp).  Targets whose source tree
+    # belongs to one of those dependencies are skipped.
+    set(BLOSC_SANITIZER_EXCLUDED_SOURCE_DIRS)
+    foreach(dep_var LZ4_SOURCE_DIR zlib_ng_SOURCE_DIR ZSTD_SOURCE_DIR ZFP_SOURCE_DIR)
+        if(DEFINED ${dep_var})
+            get_filename_component(dep_dir "${${dep_var}}" ABSOLUTE)
+            list(APPEND BLOSC_SANITIZER_EXCLUDED_SOURCE_DIRS "${dep_dir}")
+        endif()
+    endforeach()
+
+    function(blosc_apply_sanitizers_to_dir dir)
+        get_property(targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+        foreach(target IN LISTS targets)
+            if(target MATCHES "::" OR target MATCHES "^blosc2_plugin_info_")
+                # The plugin_info fixtures intentionally export the same `info`
+                # global from several DSOs; leave them uninstrumented so dlopen()
+                # reloads do not confuse the sanitizer's global metadata.
+                continue()
+            endif()
+            get_target_property(target_type ${target} TYPE)
+            if(NOT target_type MATCHES "^(STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY|EXECUTABLE)$")
+                continue()
+            endif()
+            get_target_property(is_imported ${target} IMPORTED)
+            if(is_imported)
+                continue()
+            endif()
+            get_target_property(source_dir ${target} SOURCE_DIR)
+            set(is_third_party FALSE)
+            foreach(dep_dir IN LISTS BLOSC_SANITIZER_EXCLUDED_SOURCE_DIRS)
+                file(RELATIVE_PATH rel "${dep_dir}" "${source_dir}")
+                if(NOT rel MATCHES "^\\.\\.")
+                    set(is_third_party TRUE)
+                    break()
+                endif()
+            endforeach()
+            if(is_third_party)
+                continue()
+            endif()
+            target_compile_options(${target} PRIVATE ${BLOSC_SANITIZER_COMPILE_OPTIONS})
+            if(target_type MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY)$")
+                target_link_options(${target} PRIVATE ${BLOSC_SANITIZER_LINK_OPTIONS})
+            endif()
+        endforeach()
+        get_property(subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+        foreach(subdir IN LISTS subdirs)
+            blosc_apply_sanitizers_to_dir("${subdir}")
+        endforeach()
+    endfunction()
+
+    blosc_apply_sanitizers_to_dir("${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
 # collecting SOURCES is now complete
