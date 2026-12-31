@@ -149,6 +149,37 @@ static int check_compressor(const char *name, zfp_compress_fn compress_fn, uint8
   return 0;
 }
 
+static int check_wrapping_blockshape(void) {
+  /* 4 * a * b * 4 * 4 == 64 (mod 2^64), which wraps int64_t back to input_len
+   * without checked multiplication. */
+  int64_t shape[4] = { 4, 4, 4, 4 };
+  int32_t chunkshape[4] = { 4, 4, 4, 4 };
+  int32_t blockshape[4] = { (1 << 29) + (1 << 15) + 1, (1 << 29) - (1 << 15) + 1, 4, 4 };
+  blosc2_schunk *schunk = make_schunk(4, shape, chunkshape, blockshape);
+  if (schunk == NULL) {
+    printf("  wrapping blockshape: could not build schunk -- FAIL\n");
+    return -1;
+  }
+  uint8_t input[64] = { 0 };
+  uint8_t output[64] = { 0 };
+  blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+  cparams.typesize = TYPESIZE;
+  cparams.schunk = schunk;
+
+  int rc_acc = zfp_acc_compress(input, sizeof(input), output, sizeof(output), 1, &cparams, NULL);
+  int rc_prec = zfp_prec_compress(input, sizeof(input), output, sizeof(output), 12, &cparams, NULL);
+  int rc_rate = zfp_rate_compress(input, sizeof(input), output, sizeof(output), 50, &cparams, NULL);
+  blosc2_schunk_free(schunk);
+
+  if (rc_acc != 0 || rc_prec != 0 || rc_rate != 0) {
+    printf("  wrapping blockshape: expected 0 (got acc=%d prec=%d rate=%d) -- FAIL\n",
+           rc_acc, rc_prec, rc_rate);
+    return -1;
+  }
+  printf("  wrapping blockshape: rejected in all 3 compressors -- OK\n");
+  return 0;
+}
+
 int main(void) {
   int result = 0;
   blosc2_init();
@@ -185,6 +216,7 @@ int main(void) {
                              (const uint8_t *) input_vals, input_len, &cparams);
 
   blosc2_schunk_free(schunk);
+  result |= check_wrapping_blockshape();
   if (result == 0) {
     printf("All ZFP compressor output_len bounds checks passed.\n");
   }
