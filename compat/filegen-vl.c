@@ -141,6 +141,24 @@ static const vl_chunk_data variable_chunks[] = {
     },
 };
 
+static const vl_chunk_data unequal_chunks[] = {
+    {
+        .blocks = {"a", "mercury-venus", "abcdefghijklmnopqrstuvwx"},
+        .sizes = {1, 13, 24},
+        .nblocks = 3,
+    },
+    {
+        .blocks = {
+            "the-quick-brown-fox-jumps-over-the-lazy-dog-finis",
+            "0123456789-0123456789-0123456789-01",
+            "pack-my-box-with-five-dozen-liquor-jugs-and-bread",
+            "blue",
+        },
+        .sizes = {49, 35, 44, 4},
+        .nblocks = 4,
+    },
+};
+
 static const vl_frame_data fixed_frame = {
     .chunks = fixed_chunks,
     .nchunks = (int32_t)(sizeof(fixed_chunks) / sizeof(fixed_chunks[0])),
@@ -150,6 +168,12 @@ static const vl_frame_data fixed_frame = {
 static const vl_frame_data variable_frame = {
     .chunks = variable_chunks,
     .nchunks = (int32_t)(sizeof(variable_chunks) / sizeof(variable_chunks[0])),
+    .variable_chunks = true,
+};
+
+static const vl_frame_data unequal_frame = {
+    .chunks = unequal_chunks,
+    .nchunks = (int32_t)(sizeof(unequal_chunks) / sizeof(unequal_chunks[0])),
     .variable_chunks = true,
 };
 
@@ -179,10 +203,6 @@ static op_t parse_op(const char *op) {
 
   printf("Unknown operation: %s\n", op);
   exit(EXIT_FAILURE);
-}
-
-static const vl_frame_data *get_frame_data(bool variable_chunks_) {
-  return variable_chunks_ ? &variable_frame : &fixed_frame;
 }
 
 static int32_t total_nbytes(const vl_chunk_data *chunk) {
@@ -252,8 +272,7 @@ static int verify_contiguous_buffer(char **ref_blocks, const int32_t *ref_sizes,
   return 0;
 }
 
-static int compress_frame(const char *compname, const char *urlpath, bool variable_chunks_) {
-  const vl_frame_data *frame_data = get_frame_data(variable_chunks_);
+static int compress_frame(const char *compname, const char *urlpath, const vl_frame_data *frame_data) {
   int compcode = blosc2_compname_to_compcode(compname);
   if (compcode < 0) {
     printf("Unknown compressor: %s\n", compname);
@@ -375,7 +394,10 @@ static int decompress_frame(const char *urlpath) {
     return EXIT_FAILURE;
   }
 
-  frame_data = get_frame_data(schunk->chunksize == 0);
+  frame_data = &fixed_frame;
+  if (schunk->chunksize == 0) {
+    frame_data = schunk->nchunks == unequal_frame.nchunks ? &unequal_frame : &variable_frame;
+  }
 
   if (schunk->nchunks != frame_data->nchunks) {
     printf("Unexpected number of chunks: %lld\n", (long long)schunk->nchunks);
@@ -680,12 +702,12 @@ static bool peek_is_vl_schunk(const char *urlpath) {
 
 int main(int argc, char *argv[]) {
   int exit_code = EXIT_FAILURE;
-  bool variable_chunks_ = false;
+  const vl_frame_data *frame_data = &fixed_frame;
   bool regular_ = false;
 
   if (argc < 3 || argc > 5) {
     printf("Usage:\n");
-    printf("%s compress <compressor> <output_file> [--variable-chunks|--regular]\n", argv[0]);
+    printf("%s compress <compressor> <output_file> [--variable-chunks|--unequal-blocks|--regular]\n", argv[0]);
     printf("%s decompress <input_file>\n", argv[0]);
     return EXIT_FAILURE;
   }
@@ -693,7 +715,10 @@ int main(int argc, char *argv[]) {
   op_t operation = parse_op(argv[1]);
   if (operation == OP_COMPRESS && argc == 5) {
     if (strcmp(argv[4], "--variable-chunks") == 0) {
-      variable_chunks_ = true;
+      frame_data = &variable_frame;
+    }
+    else if (strcmp(argv[4], "--unequal-blocks") == 0) {
+      frame_data = &unequal_frame;
     }
     else if (strcmp(argv[4], "--regular") == 0) {
       regular_ = true;
@@ -710,7 +735,7 @@ int main(int argc, char *argv[]) {
   }
   if (operation == OP_COMPRESS && argc < 4) {
     printf("Usage:\n");
-    printf("%s compress <compressor> <output_file> [--variable-chunks|--regular]\n", argv[0]);
+    printf("%s compress <compressor> <output_file> [--variable-chunks|--unequal-blocks|--regular]\n", argv[0]);
     return EXIT_FAILURE;
   }
 
@@ -722,7 +747,7 @@ int main(int argc, char *argv[]) {
       exit_code = compress_regular_frame(argv[2], argv[3]);
     }
     else {
-      exit_code = compress_frame(argv[2], argv[3], variable_chunks_);
+      exit_code = compress_frame(argv[2], argv[3], frame_data);
     }
   }
   else {
